@@ -97,7 +97,6 @@ private final class InputView: NSView {
     private var gesture: (window: DesktopWindow, start: CGPoint, edges: Edges, down: NSEvent)?
     private var proposed: CGRect?
     private var lastUpdate: TimeInterval = 0
-    private var previous: [Int: CGRect] = [:]
     private var geometry: DesktopGeometry { DesktopGeometry(desktop.area.size) }
     private var scale: CGFloat { bounds.width / desktop.area.width }
     private var enabled: Bool { control && state.canControl(id) && state.prompt == nil }
@@ -133,6 +132,7 @@ private final class InputView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard enabled, let w = selectedWindow else { return }
+        if proposed == nil, desktop.arrangement?.action == .restore { return }
         let frame = proposed ?? w.frame
         let r = rect(frame).intersection(bounds.insetBy(dx: 1.5, dy: 1.5))
         guard r.width > 0, r.height > 0 else { return }
@@ -258,12 +258,9 @@ private final class InputView: NSView {
         guard let g = gesture else { return }
         if let frame = proposed {
             state.model.recorder.adjustWindow(g.window.id, on: id, to: frame)
-            previous[g.window.id] = nil
         } else if g.edges.isEmpty {
             if e.clickCount == 2 && g.window.resizable {
-                let target = previous.removeValue(forKey: g.window.id)
-                if target == nil { previous[g.window.id] = g.window.frame }
-                state.model.recorder.adjustWindow(g.window.id, on: id, to: target ?? CGRect(origin: .zero, size: desktop.area.size))
+                state.arrange(on: id, zoom: g.window.id)
             } else {
                 post(g.down, to: g.window, at: g.start)
                 post(e, to: g.window, at: point(e))

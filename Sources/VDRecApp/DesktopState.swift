@@ -188,6 +188,13 @@ final class DesktopState: ObservableObject {
         move(item, to: id)
     }
 
+    func arrange(on id: String, matching plan: DesktopArrangement? = nil, zoom window: Int? = nil) {
+        run {
+            guard self.canControl(id), self.prompt == nil, !self.model.busy else { return }
+            try await self.model.recorder.arrangeWindows(on: id, matching: plan, zoom: window)
+        }
+    }
+
     func focus(_ window: DesktopWindow) {
         guard let current, canControl(current) else { return }
         if model.recorder.adjustWindow(window.id, on: current, raise: true) {

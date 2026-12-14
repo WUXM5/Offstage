@@ -23,6 +23,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.4.1", month: 12, day: 14, items: [
+            .init(title: L("一键铺满或分屏", "Fill or split a display"),
+                  detail: L("在「操作」模式下，右下角的按钮能将单个窗口铺满虚拟屏，或将两个窗口左右等分。鼠标停在按钮上可以预览位置。",
+                            "In Control, use the bottom-right button to fill the display with one window or split it between two. Hover to preview where each window will go.")),
+            .init(title: L("一键还原布局", "Restore your layout"),
+                  detail: L("点「还原」回到上一次排列前的位置和大小。单个窗口也可以双击标题栏来回切换。",
+                            "Click Restore to bring back the previous window sizes and positions. You can also double-click a title bar to fill or restore a window.")),
+        ]),
         ReleaseNote(version: "0.4.0", month: 12, day: 14, items: [
             .init(title: L("先建虚拟屏，随时再录", "Create a display and record when ready"),
                   detail: L("从菜单栏新建虚拟屏，先把窗口摆好。点「录制」才开始录，停止后桌面和窗口都保留。",

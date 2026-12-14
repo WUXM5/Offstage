@@ -24,6 +24,8 @@ vdrec：让 VDRec 把窗口挪到看不见的虚拟屏上录，录完放回（�
   vdrec screen remove s1                               移除，上面的窗口放回原处
   vdrec screen list
 
+在「虚拟屏总览」中切到「操作」，可铺满单个窗口、左右分屏、平铺或还原布局。脚本用 --frame 指定位置。
+
 结果是一行 JSON，ok 为 false 时退出码是 1。VDRec 没开会自动打开。
 不写 -o 时存到 VDRec 设置里的文件夹（默认 ~/Movies/VDRec）。
 -s 是窗口大小（点）。-s laptop 和这台 Mac 的笔记本屏幕一样大，合盖时也按笔记本屏幕算，没有内建屏的 Mac 用 1920x1080。
@@ -52,6 +54,8 @@ Standing displays (create without recording, keep after stop, remove to return w
   vdrec screen place s1 <a window> [--frame x,y,w,h]   put a window on it (points, from the top-left corner); fills the screen without --frame
   vdrec screen remove s1                               remove it and put its windows back
   vdrec screen list
+
+In Display Overview, choose Control to fill, split, tile, or restore windows. Use --frame for scripted placement.
 
 Every command prints one line of JSON; when ok is false the exit code is 1. VDRec is opened if it is not running.
 Without -o the file goes to the folder set in VDRec (by default ~/Movies/VDRec).

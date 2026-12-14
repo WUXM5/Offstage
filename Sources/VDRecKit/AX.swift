@@ -29,6 +29,19 @@ public enum AX {
         AXUIElementSetAttributeValue(e, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &s)!)
     }
 
+    /// macOS 会按当前原点限制最大尺寸，也会按当前尺寸限制移动。先缩短越界的边，
+    /// 在新旧位置都容得下的尺寸下移动，再扩展到目标尺寸。固定窗口只改位置。
+    static func arrange(_ e: AXUIElement, from current: CGRect, to target: CGRect, resizable: Bool) {
+        var size = CGSize(width: min(current.width, target.width), height: min(current.height, target.height))
+        if resizable, size != current.size { set(e, kAXSizeAttribute, AXValueCreate(.cgSize, &size)!) }
+        var origin = target.origin
+        if origin != current.origin { set(e, kAXPositionAttribute, AXValueCreate(.cgPoint, &origin)!) }
+        if resizable, size != target.size {
+            size = target.size
+            set(e, kAXSizeAttribute, AXValueCreate(.cgSize, &size)!)
+        }
+    }
+
     public static func settable(_ e: AXUIElement, _ attr: String) -> Bool {
         var ok: DarwinBoolean = false
         AXUIElementIsAttributeSettable(e, attr as CFString, &ok)

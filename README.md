@@ -37,9 +37,11 @@ Click the menu bar icon, pick a window, and click Record. Stop from the same pan
 
 1. In the menu bar, choose **New Display**. Give it an optional name, choose a size and click **Create Display**. The display opens ready for use. Recording stays off.
 2. Drag a Mac window from the sidebar onto the picture, or click it to move it in. **This Mac** shows a gallery of windows you can drag to a display thumbnail or the plus sign. For a standing display, you can also drag a standard Mac window by its actual title bar and release it over the picture in a pinned monitor. This drop target is unavailable during an Agent recording.
-3. **View** lets you watch. Double-click the picture or choose **Control** to interact. Drag a title bar to move a window, drag edges or corners to resize, or choose **Tile**. Click in an app before typing. Press Esc to return to View. Entering an Agent recording requires confirmation and leaves the agent running.
-4. Drag a window by its title bar to another standing display or **This Mac**. The return arrow sends one window back. The display menu lets you rename the display, return all its windows, or remove it.
-5. **Record** captures the display. Closing the overview or monitor lets the recording continue. **Stop** keeps the display and layout. Stop before removing a display.
+3. **View** lets you watch. Double-click the picture or choose **Control** to interact. Drag a title bar to move a window or drag an edge or corner to resize. Click in an app before typing. Press Esc to return to View. Entering an Agent recording requires confirmation and leaves the agent running.
+4. Use **Fill** for one window or **Split** for two. Hover over the button at the bottom right to preview the layout. The first window you moved in goes on the left. If one app needs more than half the width, VDRec gives the other window the remaining space. If both cannot fit, VDRec restores the previous layout. With more windows, choose **Tile**. Fixed-size windows can only move.
+5. Click **Restore** to return to the previous sizes and positions. You can also double-click a title bar to fill or restore one window. Each display remembers its own layout until you change the windows or adjust them manually.
+6. Drag a window by its title bar to another standing display or **This Mac**. The return arrow sends one window back. The display menu lets you rename the display, return all its windows, or remove it.
+7. **Record** captures the display. Closing the overview or monitor lets the recording continue. **Stop** keeps the display and layout. Stop before removing a display.
 
 ## For AI agents
 

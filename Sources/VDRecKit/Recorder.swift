@@ -116,6 +116,7 @@ public final class Recorder {
         /// 跟着一段录制建的，录完就移除；不出现在 screens 里
         let temporary: Bool
         var placed: [Placed] = []
+        var arranger = DesktopArranger()
 
         /// 画面区域（全局坐标）：菜单栏以下、宽高是要的大小。插拔显示器时虚拟屏会被挪开，所以每次现算
         var area: CGRect {
@@ -252,12 +253,46 @@ public final class Recorder {
         }
     }
 
-    public func tileWindows(on id: String) async throws {
+    /// 工具栏与标题栏双击使用同一个还原记录。只调整已在屏内的窗口，避免逐扇执行跨屏搬移。
+    public func arrangeWindows(on id: String, matching expected: DesktopArrangement? = nil, zoom window: Int? = nil) async throws {
         try await exclusive {
+            try self.checkAccessibility()
             let (stage, area) = try self.desktop(id)
-            for (p, cell) in zip(stage.placed, Self.tile(stage.placed.count, in: area.size)) {
-                _ = try await self.position(p.window, on: stage, at: cell)
+            let windows = self.desktopWindows(stage, in: area)
+            guard windows.count == stage.placed.count else { throw Self.windowGone }
+            let before = windows.filter { window == nil || $0.id == window }
+            guard before.allSatisfy({ CGRect(origin: .zero, size: area.size).intersects($0.frame) }) else { throw Self.windowGone }
+            guard let plan = stage.arranger.plan(before, in: area.size), plan.enabled else { return }
+            // 排队期间若屏内的窗口或可执行的动作变了，刷新界面，让用户重新选择。
+            if let expected, expected.action != plan.action || expected.targets.map(\.id) != plan.targets.map(\.id) { return }
+            let placed = stage.placed.filter { window == nil || $0.id == window }
+            var actual = before
+            func global(_ frame: CGRect) -> CGRect { frame.offsetBy(dx: area.minX, dy: area.minY) }
+            @MainActor func move(_ i: Int, to frame: CGRect) throws {
+                let p = placed[i], old = actual[i]
+                guard old.frame != frame else { return }
+                AX.arrange(p.window, from: global(old.frame), to: global(frame), resizable: old.resizable)
+                guard let result = AX.frame(p.window) else { throw Self.windowGone }
+                actual[i].frame = result.offsetBy(dx: -area.minX, dy: -area.minY)
             }
+            do {
+                for i in actual.indices { try move(i, to: plan.targets[i].frame) }
+                if plan.action == .split {
+                    let conflict = VDRecError(L("窗口的最小宽度超过屏幕可用空间。请换一块更宽的虚拟屏。", "The windows need more room side by side. Try a wider display."))
+                    // 应用实际接受的宽度可能大于半屏。把多出的宽度从另一侧扣除。
+                    let left = actual[0].frame, right = actual[1].frame
+                    if let cells = DesktopArranger.fitSplit(left: left, right: right, in: area.size) {
+                        for i in actual.indices { try move(i, to: cells[i]) }
+                    }
+                    guard actual[0].frame.maxX <= actual[1].frame.minX, actual[1].frame.maxX <= area.width else { throw conflict }
+                }
+            } catch {
+                for i in before.indices where actual[i].frame != before[i].frame {
+                    AX.arrange(placed[i].window, from: global(actual[i].frame), to: global(before[i].frame), resizable: before[i].resizable)
+                }
+                throw error
+            }
+            stage.arranger.record(plan.action, before: before, after: actual)
         }
     }
 
@@ -462,9 +497,25 @@ public final class Recorder {
               let main = NSScreen.screens.first, let host = NSScreen.screens.first(where: { !VirtualScreen.owns($0) }) else { return }
         let visible = host.visibleFrame
         let hostArea = CGRect(x: visible.minX, y: main.frame.maxY - visible.maxY, width: visible.width, height: visible.height)
+        let entries = Windows.visibleWindows()
+        var changed = false
+        // 应用也能自行移回实体屏。仅在窗口服务器和辅助功能都确认移出后解除归属，
+        // 不让随后的一键分屏把已移走的窗口拉回来。最小化和暂时无响应的窗口仍保留。
+        if !CGEventSource.buttonState(.combinedSessionState, button: .left) {
+            let physical = NSScreen.screens.filter { !VirtualScreen.owns($0) }.map(\.frame)
+            for stage in stages where !stage.temporary {
+                let bounds = stage.display.bounds
+                stage.placed.removeAll { p in
+                    guard let seen = entries[p.id], !bounds.intersects(seen.frame),
+                          let actual = AX.frame(p.window), !bounds.intersects(actual),
+                          physical.contains(where: { $0.contains(CGPoint(x: actual.midX, y: main.frame.maxY - actual.midY)) }) else { return false }
+                    changed = true
+                    return true
+                }
+            }
+        }
         let held = busyWindows
-        var added = false
-        for (id, entry) in Windows.visibleWindows() where !held.contains(id) {
+        for (id, entry) in entries where !held.contains(id) {
             let center = CGPoint(x: entry.frame.midX, y: entry.frame.midY)
             guard let stage = stages.first(where: { !$0.temporary && $0.area.contains(center) }),
                   NSRunningApplication(processIdentifier: entry.pid)?.activationPolicy == .regular else { continue }
@@ -477,27 +528,35 @@ public final class Recorder {
             let r = DesktopGeometry(hostArea.size).fit(CGRect(x: 30 + offset, y: 30 + offset, width: actual.width, height: actual.height),
                                                        fixed: !AX.settable(window, kAXSizeAttribute))
             stage.placed.append(Placed(window: window, id: id, original: r.offsetBy(dx: hostArea.minX, dy: hostArea.minY), minimizeAfter: false))
-            added = true
+            changed = true
         }
-        if added {
+        if changed {
             watchStandingWindows()
             onChange?()
         }
     }
 
-    /// 画面坐标与 previewSource 同源。窗口前后顺序用 WindowServer 的实时顺序，不用摆放次序。
-    public func layout(_ id: String) -> DesktopLayout? {
-        guard let (stage, area) = try? desktop(id) else { return nil }
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] ?? []
-        let ranks = list.compactMap { $0[kCGWindowNumber as String] as? Int }
+    private func desktopWindows(_ stage: Stage, in area: CGRect) -> [DesktopWindow] {
         let windows = stage.placed.compactMap { p -> DesktopWindow? in
             guard let f = AX.frame(p.window) else { return nil }
             let pid = Windows.pid(of: p.window)
             let name = AX.title(p.window)
             return DesktopWindow(id: p.id, pid: pid, title: name.isEmpty ? (NSRunningApplication(processIdentifier: pid)?.localizedName ?? "") : name,
                                  frame: f.offsetBy(dx: -area.minX, dy: -area.minY), resizable: AX.settable(p.window, kAXSizeAttribute))
-        }.sorted { (ranks.firstIndex(of: $0.id) ?? Int.max) < (ranks.firstIndex(of: $1.id) ?? Int.max) }
-        return DesktopLayout(area: area, windows: windows, temporary: stage.temporary)
+        }
+        if windows.count == stage.placed.count { stage.arranger.reconcile(windows) }
+        return windows
+    }
+
+    /// 画面坐标与 previewSource 同源。命中测试按前后顺序，布局和悬停预览按移入顺序。
+    public func layout(_ id: String) -> DesktopLayout? {
+        guard let (stage, area) = try? desktop(id) else { return nil }
+        let windows = desktopWindows(stage, in: area)
+        let plan = windows.count == stage.placed.count ? stage.arranger.plan(windows, in: area.size) : nil
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] ?? []
+        let ranks = list.compactMap { $0[kCGWindowNumber as String] as? Int }
+        let ordered = windows.sorted { (ranks.firstIndex(of: $0.id) ?? Int.max) < (ranks.firstIndex(of: $1.id) ?? Int.max) }
+        return DesktopLayout(area: area, windows: ordered, temporary: stage.temporary, arrangement: plan)
     }
 
     /// 连续拖动不排一串过期坐标。仅在串行队列空闲时同步写当前窗口，期间没有悬挂点。
@@ -705,12 +764,7 @@ public final class Recorder {
 
     /// n 个窗口在画面里怎么排（相对画面左上角）：三个以内排一行，再多按方阵。
     public static func tile(_ n: Int, in size: CGSize) -> [CGRect] {
-        // 面板里清空选择的那一刻会用 0 个来问（2026-12-06 虚拟机里除以零崩过）
-        guard n > 0 else { return [] }
-        let cols = n <= 3 ? n : Int(Double(n).squareRoot().rounded(.up))
-        let rows = (n + cols - 1) / cols
-        let w = (size.width / CGFloat(cols)).rounded(.down), h = (size.height / CGFloat(rows)).rounded(.down)
-        return (0..<n).map { CGRect(x: CGFloat($0 % cols) * w, y: CGFloat($0 / cols) * h, width: w, height: h) }
+        DesktopArranger.cells(n, in: size)
     }
 
     static func defaultOutput(in folder: URL, name: String) -> URL {

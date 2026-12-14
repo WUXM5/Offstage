@@ -8,6 +8,7 @@ struct DesktopView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var filter = ""
+    @State private var previewLayout = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -25,6 +26,12 @@ struct DesktopView: View {
                         DesktopCanvas(state: state, id: id, layout: layout, control: state.canControl(id))
                             .id(id)
                             .frame(width: frame.width, height: frame.height)
+                            .overlay {
+                                if previewLayout, state.canControl(id), !m.busy, state.prompt == nil,
+                                   let plan = layout.arrangement, plan.showsPreview {
+                                    placementPreview(plan, scale: frame.width / layout.area.width)
+                                }
+                            }
                             .position(x: geo.size.width / 2, y: geo.size.height / 2)
                     }.padding(.horizontal, 14)
                     footer(id, layout)
@@ -341,23 +348,58 @@ struct DesktopView: View {
         }.buttonStyle(.plain)
     }
 
+    private func placementPreview(_ plan: DesktopArrangement, scale: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(plan.targets) { target in
+                let app = NSRunningApplication(processIdentifier: target.pid)
+                RoundedRectangle(cornerRadius: 9)
+                    .fill(Theme.teal.opacity(0.21))
+                    .strokeBorder(.white.opacity(0.94), lineWidth: 1.5)
+                    .overlay {
+                        HStack(spacing: 6) {
+                            icon(target.pid, 23)
+                            Text(app?.localizedName ?? target.title)
+                                .font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                        }
+                        .padding(.vertical, 6).padding(.leading, 7).padding(.trailing, 11)
+                        .background(Theme.panel, in: RoundedRectangle(cornerRadius: 10))
+                        .shadow(color: .black.opacity(0.16), radius: 5, y: 2)
+                    }
+                    .padding(.vertical, 7)
+                    .padding(.leading, target.frame.minX == 0 ? 7 : 3)
+                    .padding(.trailing, target.id == plan.targets.last?.id ? 7 : 3)
+                    .frame(width: target.frame.width * scale, height: target.frame.height * scale)
+                    .offset(x: target.frame.minX * scale, y: target.frame.minY * scale)
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .allowsHitTesting(false).accessibilityHidden(true)
+    }
+
+    private func hint(_ layout: DesktopLayout, control: Bool) -> String {
+        if !control { return L("仅预览 · 双击画面进入操作", "View only · Double-click to control") }
+        if layout.windows.contains(where: { !$0.resizable }) {
+            return layout.windows.count == 1
+                ? L("窗口大小固定，仅可移动", "Fixed size · Drag the title bar to move")
+                : L("平铺时，固定大小的窗口只移动", "Tiling keeps fixed-size windows at their original size")
+        }
+        return L("拖动标题栏移动，拖动边角缩放", "Drag a title bar to move, or an edge to resize")
+    }
+
     private func footer(_ id: String, _ layout: DesktopLayout) -> some View {
         let control = state.canControl(id)
         return HStack(spacing: 9) {
-            Label(control ? L("拖动标题栏移动，拖动边角缩放", "Drag a title bar to move, or an edge to resize")
-                  : L("仅预览 · 双击画面进入操作", "View only · Double-click to control"), systemImage: control ? "cursorarrow" : "eye")
+            Label(hint(layout, control: control), systemImage: control ? "cursorarrow" : "eye")
                 .lineLimit(1)
             if control {
                 Text(verbatim: "esc").font(.system(size: 10)).padding(.horizontal, 4)
                     .background(Theme.fill, in: RoundedRectangle(cornerRadius: 4))
             }
             Spacer()
-            if control && layout.windows.count > 1 {
-                Button {
-                    state.run { try await m.recorder.tileWindows(on: id) }
-                } label: {
-                    Label(L("平铺", "Tile"), systemImage: "rectangle.split.2x1")
-                }.buttonStyle(.plain).disabled(m.busy)
+            if control, let plan = layout.arrangement {
+                ArrangementButton(plan: plan, preview: $previewLayout) {
+                    state.arrange(on: id, matching: plan)
+                }.id(id).disabled(m.busy)
+                Divider().frame(height: 15)
             }
             IconButton(symbol: "pip", kind: .bare, help: L("缩到监视窗", "Show monitor")) {
                 state.viewOnly()
@@ -365,8 +407,58 @@ struct DesktopView: View {
                 dismissWindow(id: "desktop")
             }
             IconButton(symbol: state.expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                       kind: .bare, help: L("放大或还原", "Zoom or restore")) { state.expanded.toggle() }
+                       kind: .bare, help: state.expanded ? L("还原预览大小", "Restore preview size") : L("放大预览", "Enlarge preview")) {
+                state.expanded.toggle()
+            }
         }.font(.system(size: 11.5)).foregroundStyle(Theme.text2).padding(.horizontal, 16).frame(height: 40)
+    }
+}
+
+private struct ArrangementButton: View {
+    let plan: DesktopArrangement
+    @Binding var preview: Bool
+    let perform: () -> Void
+    @State private var hovered = false
+    @Environment(\.isEnabled) private var enabled
+
+    private var label: (String, String) {
+        switch plan.action {
+        case .fill: (L("铺满", "Fill"), "rectangle.inset.filled")
+        case .split: (L("左右分屏", "Split"), "rectangle.split.2x1")
+        case .tile: (L("平铺", "Tile"), "rectangle.split.2x2")
+        case .restore: (L("还原", "Restore"), "arrow.uturn.backward")
+        }
+    }
+
+    var body: some View {
+        let accent = plan.enabled && (plan.action != .restore || hovered)
+        let text = label
+        Button {
+            hovered = false
+            preview = false
+            perform()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: text.1).font(.system(size: 13, weight: .medium))
+                Text(text.0).fontWeight(.medium)
+            }
+            .frame(width: 84, height: 26)
+            .foregroundStyle(accent ? Theme.tealInk : Theme.text2)
+            .background(accent ? Theme.tealInk.opacity(hovered ? 0.15 : 0.09) : Theme.fill,
+                        in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(text.0)
+        .disabled(!plan.enabled)
+        .onHover { hovered = $0 }
+        .task(id: hovered && enabled && plan.showsPreview) {
+            preview = false
+            guard hovered, enabled, plan.showsPreview else { return }
+            do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
+            withAnimation(.easeOut(duration: 0.14)) { preview = true }
+        }
+        .onDisappear { preview = false }
     }
 }
 
