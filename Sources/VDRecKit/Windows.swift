@@ -132,6 +132,25 @@ public enum Windows {
         return NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != me }
     }
 
+    struct VisibleWindow {
+        let pid: pid_t
+        let frame: CGRect
+    }
+
+    /// 只比对建屏前后仍在显示的应用窗口，不唤醒最小化和其他桌面的窗口。
+    static func visibleWindows() -> [Int: VisibleWindow] {
+        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] ?? []
+        var out: [Int: VisibleWindow] = [:]
+        for row in rows {
+            guard row[kCGWindowLayer as String] as? Int == 0,
+                  let pid = row[kCGWindowOwnerPID as String] as? pid_t, pid != ProcessInfo.processInfo.processIdentifier,
+                  let id = row[kCGWindowNumber as String] as? Int, let data = row[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: data) else { continue }
+            out[id] = VisibleWindow(pid: pid, frame: frame)
+        }
+        return out
+    }
+
     /// 所有应用的标准窗口：同一个应用的排在一起，屏幕上靠前的排前面，最小化的排最后。
     public static func list() -> [WindowInfo] {
         var out = apps().flatMap { app in standard(app.processIdentifier).compactMap { info($0, app) } }

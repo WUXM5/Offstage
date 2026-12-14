@@ -10,7 +10,7 @@ public struct PreviewSource {
     public let size: CGSize
 }
 
-/// 只看不能点的实时画面：另开一路低负担的采集，和录制互不影响。
+/// 实时画面与控制层分离：另开一路低负担的采集，和录制互不影响。
 /// 预览窗口用 1 倍像素、每秒 30 帧；面板里的小画面更小更慢。
 public final class Preview: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     /// 画面画在这一层上
@@ -59,8 +59,9 @@ public final class Preview: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     /// （2026-12-06 虚拟机里面板上的小画面一直黑过）。已经来过帧、或者已经停了，就不动。
     @MainActor
     public func seed(_ source: PreviewSource, width: Int? = nil) async {
+        guard let owner = stream else { return }
         let still = try? await SCScreenshotManager.captureImage(contentFilter: source.filter, configuration: Self.config(source, fps: 1, width: width))
-        if let still, stream != nil, !live { layer.contents = still }
+        if let still, stream === owner, !live { layer.contents = still }
     }
 
     @MainActor
@@ -78,7 +79,7 @@ public final class Preview: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 // 停了以后才到的帧不要
-                guard self.stream != nil else { return }
+                guard self.stream === stream else { return }
                 self.layer.contents = frame
                 self.live = true
             }
@@ -86,6 +87,10 @@ public final class Preview: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
-        DispatchQueue.main.async { MainActor.assumeIsolated { self.onEnd?() } }
+        DispatchQueue.main.async { MainActor.assumeIsolated {
+            guard self.stream === stream else { return }
+            self.stop()
+            self.onEnd?()
+        } }
     }
 }

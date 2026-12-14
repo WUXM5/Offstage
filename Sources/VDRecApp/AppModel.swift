@@ -131,6 +131,23 @@ final class AppModel: ObservableObject {
     @Published var audio: Bool { didSet { UserDefaults.standard.set(audio, forKey: "audio") } }
 
     let recorder = Recorder()
+    lazy var desktop = DesktopState(model: self)
+    @Published var screenNames: [String: String] = [:]
+
+    var desktopIDs: [String] {
+        screens.map(\.id) + recordings.filter { $0.screen == nil }.map(\.id)
+    }
+
+    func recordingOn(_ id: String) -> RecordingInfo? {
+        recordings.first { $0.screen == id || $0.id == id }
+    }
+
+    func screenName(_ id: String) -> String {
+        if let name = screenNames[id] { return name }
+        if let r = recordingOn(id), r.screen == nil { return r.target }
+        return L("虚拟屏 ", "Display ") + String(id.dropFirst())
+    }
+
     private var server: ControlServer?
     private var refreshing = false
     private var refreshAgain = false
@@ -189,6 +206,7 @@ final class AppModel: ObservableObject {
         }
         if screens != recorder.screens {
             screens = recorder.screens
+            screenNames = screenNames.filter { key, _ in screens.contains { $0.id == key } }
             changed = true
         }
         // 停录后窗口要过一会儿才放回来：按「哪些窗口在虚拟屏上」也看一遍
@@ -197,6 +215,7 @@ final class AppModel: ObservableObject {
             changed = true
         }
         // agent 用命令行开录、停录、摆窗口时面板可能正开着：能选的对象跟着变
+        if changed { desktop.sync() }
         if changed, panelVisible { Task { await refreshTargets() } }
         let files = Set(recorder.recordings.map(\.output)).union(recorder.finishing)
         if writing != files {

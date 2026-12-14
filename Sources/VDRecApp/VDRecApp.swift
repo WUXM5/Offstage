@@ -25,6 +25,14 @@ struct VDRecApp: App {
         }
         .menuBarExtraStyle(.window)
 
+        Window(L("虚拟屏总览", "Display Overview"), id: "desktop") {
+            DesktopView(state: model.desktop).environmentObject(model)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1060, height: 670)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+
         Window(L("VDRec 设置", "VDRec Settings"), id: "settings") {
             SettingsView().environmentObject(model)
         }
@@ -52,7 +60,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ChangelogModel.shared.launch()
             AppModel.shared.launch()
             AppUpdater.shared.start()
+            for event in [NSWindow.didBecomeKeyNotification, NSWindow.didChangeScreenNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(keepControlsVisible(_:)), name: event, object: nil)
+            }
         }
+    }
+
+    // 操作后台应用后，系统可能把新开的监视窗放进它自己正在监看的屏。
+    @MainActor @objc private func keepControlsVisible(_ note: Notification) {
+        guard let window = note.object as? NSWindow, window.canBecomeKey, window.sheetParent == nil,
+              let screen = window.screen, VirtualScreen.owns(screen) else { return }
+        let real = NSScreen.screens.filter { !VirtualScreen.owns($0) }
+        guard let target = real.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? real.first else { return }
+        let frame = target.visibleFrame
+        window.setFrameOrigin(NSPoint(x: frame.midX - window.frame.width / 2, y: frame.midY - window.frame.height / 2))
     }
 
     /// 退出前把在录的停好（视频存完整）、窗口放回原处；不然窗口会被系统随手挪到别的屏上。

@@ -7,7 +7,7 @@ description: Record a video of any app window on this Mac (a browser, an Electro
 
 `vdrec` asks the VDRec app to record a window. VDRec moves the window onto an invisible virtual display, records only that window, and puts it back when you stop. The user's own screens are not used, and the window is never covered by other windows.
 
-While it is recorded, the window is on a display nobody can see or click. Drive it in ways that don't need the real mouse pointer: CDP or Playwright, a browser automation CLI, accessibility actions, AppleScript, `simctl`, `tmux send-keys`. Don't use tools that move the system pointer.
+While it is recorded, the window is on a separate display. The user can watch it in VDRec and explicitly enter Control mode. This does not pause your work. Drive it in ways that don't need the real mouse pointer: CDP or Playwright, a browser automation CLI, accessibility actions, AppleScript, `simctl`, `tmux send-keys`. Don't use tools that move the system pointer.
 
 If `vdrec` is not on PATH, use `~/.local/bin/vdrec` or `/Applications/VDRec.app/Contents/Helpers/vdrec`.
 
@@ -61,7 +61,7 @@ vdrec screen remove s1                                    # puts the windows bac
 
 - `origin` is the screen's top-left corner in global coordinates. If you launch an app yourself you can open its window there directly (for Chrome: `--window-position=x,y`), so it never appears on the user's screens.
 - Arrange the windows before `start` so the video doesn't show the setup.
-- **Always run `vdrec screen remove` when you are done.** A screen you leave behind stays connected to the user's Mac like a real display.
+- **Remove the screens you create for a recording when you are done**, unless the user wants to keep them. VDRec also lists displays created by the user. Do not remove their displays. Stopping a recording leaves a standing display and its windows in place.
 - With `--screen`, `--audio` records the sound of the whole Mac.
 
 ## Recording your work in ego lite
@@ -81,7 +81,7 @@ When the space is not open on screen, VDRec opens it in its own window: it bring
 ## What the user will notice
 
 - The recorded window leaves their screen for the duration of the recording and comes back to the same place afterwards. Tell the user before you record a window they are looking at.
-- While only you are recording, VDRec's menu bar icon is a dark pill with ✦ and the number of recordings (a red pill with a timer when the user records). VDRec's panel shows each recording as a card with a live picture, marks yours "✦ Agent", and lets the user stop it or open a floating monitor window. When a recording ends, the panel shows the finished video.
+- While only you are recording, VDRec's menu bar icon is a dark pill with ✦ and the number of recordings (a red pill with a timer when the user records). VDRec's panel shows each recording as a card with a live picture, marks yours "✦ Agent", and lets the user stop it or open a floating monitor window. Display Overview opens in View mode for an Agent recording. A confirmation is required before the user can control that recording. When a recording ends, the panel shows the finished video.
 - Only ego lite draws an agent cursor. In other apps the video shows no pointer unless your automation tool draws one.
 - A window VDRec opened or restored for the recording is minimized to the Dock afterwards.
 

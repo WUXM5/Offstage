@@ -2,8 +2,7 @@ import AppKit
 import SwiftUI
 import VDRecKit
 
-/// 监视窗：浮在别的窗口上面，实时看一段录制或一块虚拟屏上的画面，只看不能点。顶上一条是时间、名字、置顶和停止。
-/// 录制停了、虚拟屏移除了就自己关。
+/// 监视窗本身只读。进入操作时把同一块屏交给总览。
 struct PreviewView: View {
     let id: String
     @EnvironmentObject var m: AppModel
@@ -12,8 +11,10 @@ struct PreviewView: View {
     @State private var ratio: CGFloat = 16.0 / 9
     @State private var failure: String?
     @State private var pinned = true
+    @State private var targeted = false
+    @Environment(\.openWindow) private var openWindow
 
-    static let bar: CGFloat = 30
+    static let bar: CGFloat = 36
 
     var body: some View {
         // 看的是一块常驻屏、它又正在录：顶上照样显示那一段的时间和停止键
@@ -22,18 +23,34 @@ struct PreviewView: View {
             // 顶栏永远是深色的：里面的灰字按深色取
             hud(info).frame(height: Self.bar).environment(\.colorScheme, .dark).focusEffectDisabled()
             ZStack {
-                LayerHost(layer: preview.layer)
+                LayerHost(layer: preview.layer).allowsHitTesting(false)
+                if pinned, m.screens.contains(where: { $0.id == id }), m.desktop.agent(on: id) == nil,
+                   let size = m.recorder.desktopSize(id), failure == nil {
+                    MonitorDrop(size: size, accept: { window, original, at in
+                        m.desktop.move(WindowDrag(window), to: id, point: at, original: original)
+                    }, targeted: $targeted)
+                }
+                if targeted {
+                    RoundedRectangle(cornerRadius: 11).strokeBorder(Theme.cyan, lineWidth: 4)
+                        .background(Theme.teal.opacity(0.17))
+                        .overlay {
+                            Text(L("松开移入虚拟屏", "Release to move to display")).foregroundStyle(.white)
+                                .padding(10).background(.black.opacity(0.7), in: Capsule())
+                        }
+                }
                 if let failure {
                     Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.white).padding()
                 }
             }
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) { overview(control: true) }
             .overlay(alignment: .bottomTrailing) {
-                Text(spec(info)).font(.system(size: 10)).monospacedDigit().foregroundStyle(.white.opacity(0.8))
+                Text(L("仅预览 · ", "View only · ") + spec(info)).font(.system(size: 10)).monospacedDigit().foregroundStyle(.white.opacity(0.8))
                     .padding(.horizontal, 5).frame(height: 16)
                     .background(RoundedRectangle(cornerRadius: 4).fill(.black.opacity(0.45))).padding(7)
             }
         }
-        .frame(minWidth: 380, maxWidth: .infinity, minHeight: 200, maxHeight: .infinity)
+        .frame(minWidth: 360, maxWidth: .infinity, minHeight: 200, maxHeight: .infinity)
         .background(Theme.bezel)
         .overlay(RoundedRectangle(cornerRadius: corner).strokeBorder(Theme.teal.opacity(0.65), lineWidth: 1).allowsHitTesting(false))
         .ignoresSafeArea()
@@ -41,9 +58,11 @@ struct PreviewView: View {
         .task {
             do {
                 let source = try await m.recorder.previewSource(id)
+                try Task.checkCancellation()
                 ratio = source.size.width / source.size.height
                 preview.onEnd = { dismissWindow(id: "preview", value: id) }
                 try await preview.start(source)
+                await preview.seed(source)
             } catch {
                 failure = error.localizedDescription
             }
@@ -56,6 +75,13 @@ struct PreviewView: View {
 
     /// 系统窗口的圆角：macOS 26 起更圆
     private var corner: CGFloat { if #available(macOS 26, *) { 16 } else { 10 } }
+
+    private func overview(control: Bool) {
+        m.desktop.open(id: id, control: control)
+        NSApp.activate(ignoringOtherApps: true)
+        openWindow(id: "desktop")
+        dismissWindow(id: "preview", value: id)
+    }
 
     private func hud(_ info: RecordingInfo?) -> some View {
         HStack(spacing: 7) {
@@ -78,45 +104,29 @@ struct PreviewView: View {
                 Text(L("待机", "Standby")).font(.system(size: 10, weight: .medium)).foregroundStyle(Theme.cyan)
                     .padding(.horizontal, 5).frame(height: 15).background(Capsule().fill(Theme.cyan.opacity(0.16)))
             }
-            Text(info?.target ?? L("常驻虚拟屏 \(id)", "Screen \(id)"))
+            Text(m.screenName(id))
                 .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white).lineLimit(1).truncationMode(.middle)
             if let info, m.byAgent.contains(info.id) {
                 Text("✦ Agent").font(.system(size: 10, weight: .medium)).foregroundStyle(Theme.cyan)
                     .padding(.horizontal, 5).frame(height: 15).background(Capsule().fill(Theme.cyan.opacity(0.16))).fixedSize()
             }
             Spacer(minLength: 4)
-            HStack(spacing: 3) {
-                Image(systemName: "eye").font(.system(size: 9))
-                Text(L("仅监视", "View Only")).font(.system(size: 10.5))
+            Button { overview(control: true) } label: {
+                Label(L("进入操作", "Control"), systemImage: "cursorarrow")
+                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.cyan)
+                    .padding(.horizontal, 7).frame(height: 23)
+                    .background(Theme.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
+            }.buttonStyle(.plain).fixedSize()
+            IconButton(symbol: "square.grid.2x2", kind: .bare, help: L("虚拟屏总览", "Display Overview")) {
+                overview(control: false)
             }
-            .foregroundStyle(.white.opacity(0.62))
-            .padding(.horizontal, 6)
-            .frame(height: 18)
-            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 1))
-            .fixedSize()
-            .help(L("这里只能看，点不到画面里的东西", "This is a view only: clicks do not reach what is shown"))
             Button { pinned.toggle() } label: {
                 Image(systemName: pinned ? "pin.fill" : "pin").font(.system(size: 10)).foregroundStyle(pinned ? Theme.cyan : .white.opacity(0.5))
                     .frame(width: 20, height: 20).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(pinned ? L("已置顶，点一下取消", "Always on top. Click to turn off") : L("置顶", "Keep on top"))
-            if let info {
-                Button { m.stopRecording(info.id) } label: {
-                    HStack(spacing: 4) {
-                        RoundedRectangle(cornerRadius: 1.2).frame(width: 7, height: 7)
-                        Text(L("停止", "Stop")).font(.system(size: 11, weight: .semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 8)
-                    .frame(height: 20)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.red))
-                    .fixedSize()
-                }
-                .buttonStyle(.plain)
-                .disabled(m.stopping.contains(info.id))
-                .accessibilityLabel(L("停止录制", "Stop recording"))
-            }
+            ScreenRecordButton(id: id, compact: true)
         }
         .padding(.horizontal, 8)
     }
@@ -157,8 +167,11 @@ struct WindowTuner: NSViewRepresentable {
         func snap() {
             guard let window, ratio > 0 else { return }
             var frame = window.frame
-            let height = (frame.width / ratio).rounded() + chrome
-            guard abs(frame.height - height) > 0.5 else { return }
+            let maxHeight = window.screen?.visibleFrame.height ?? .greatestFiniteMagnitude
+            let width = max(window.contentMinSize.width, min(frame.width, (maxHeight - chrome) * ratio))
+            let height = min(maxHeight, (width / ratio).rounded() + chrome)
+            frame.size.width = width
+            guard abs(frame.height - height) > 0.5 || abs(window.frame.width - width) > 0.5 else { return }
             // 顶边不动
             frame.origin.y += frame.height - height
             frame.size.height = height

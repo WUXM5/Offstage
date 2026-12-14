@@ -9,7 +9,7 @@ public enum RecordTarget: Sendable {
     case space(String)
     /// ego-browser 里的空间 id
     case spaceID(Int)
-    /// 一块常驻的虚拟屏（vdrec screen create 建的），录它的整块画面
+    /// 一块常驻的虚拟屏，录它的整块画面
     case screen(String)
 }
 
@@ -104,6 +104,7 @@ public final class Recorder {
     private var lastRecording = 0
     private var lastScreen = 0
     private var tail: Task<Void, Never>?
+    private var windowWatch: Task<Void, Never>?
 
     /// 一块虚拟屏和摆在上面的窗口
     private final class Stage {
@@ -202,17 +203,61 @@ public final class Recorder {
             try self.checkAccessibility()
             let stage = try self.screen(id)
             let (window, opened) = try await self.resolve(target)
-            do {
-                _ = try await self.put(window, on: stage, at: cell, opened: opened)
-            } catch {
-                if let i = stage.placed.firstIndex(where: { CFEqual($0.window, window) }) {
-                    await self.restore(stage.placed.remove(at: i))
-                } else if opened {
-                    AX.set(window, kAXMinimizedAttribute, kCFBooleanTrue)
-                }
-                throw error
-            }
+            _ = try await self.put(window, on: stage, at: cell, opened: opened)
             return self.info(stage)
+        }
+    }
+
+    /// 常驻屏之间移动时直接转交 Placed，保留最初的本机位置和最小化状态。
+    public func transfer(_ id: Int, from source: String?, to destination: String?, at point: CGPoint?,
+                         original: CGRect? = nil) async throws {
+        try await exclusive {
+            try self.checkAccessibility()
+            let old = try source.map(self.screen)
+            let next = try destination.map(self.screen)
+            if let old, let i = old.placed.firstIndex(where: { $0.id == id }) {
+                let p = old.placed[i]
+                guard let now = AX.frame(p.window) else { throw Self.windowGone }
+                if let next {
+                    guard old !== next else { return }
+                    let cell = self.dropCell(p.window, size: now.size, point: point, on: next)
+                    do { _ = try await self.position(p.window, on: next, at: cell) }
+                    catch { AX.setFrame(p.window, now); throw error }
+                    next.placed.append(p)
+                } else {
+                    await self.restore(p)
+                }
+                old.placed.remove(at: i)
+                self.onChange?()
+            } else if old == nil, let next, !self.busyWindows.contains(id) {
+                let (window, _) = try await self.resolve(.window(WindowQuery(id: id)))
+                guard let now = AX.frame(window) else { throw Self.windowGone }
+                let cell = self.dropCell(window, size: now.size, point: point, on: next)
+                _ = try await self.put(window, on: next, at: cell, opened: false, original: original)
+            } else { throw Self.windowGone }
+        }
+    }
+
+    private func dropCell(_ window: AXUIElement, size: CGSize, point: CGPoint?, on stage: Stage) -> CGRect {
+        DesktopGeometry(stage.size).placement(at: point, window: size, index: stage.placed.count,
+                                              fixed: !AX.settable(window, kAXSizeAttribute))
+    }
+
+    public func restoreWindows(on id: String) async throws {
+        try await exclusive {
+            let stage = try self.screen(id)
+            for p in stage.placed { await self.restore(p) }
+            stage.placed.removeAll()
+            self.onChange?()
+        }
+    }
+
+    public func tileWindows(on id: String) async throws {
+        try await exclusive {
+            let (stage, area) = try self.desktop(id)
+            for (p, cell) in zip(stage.placed, Self.tile(stage.placed.count, in: area.size)) {
+                _ = try await self.position(p.window, on: stage, at: cell)
+            }
         }
     }
 
@@ -395,6 +440,85 @@ public final class Recorder {
 
     // MARK: 虚拟屏和窗口
 
+    private static var windowGone: VDRecError {
+        VDRecError(L("窗口已关闭或已移到别处", "The window was closed or moved to another display"))
+    }
+
+    private func desktop(_ id: String) throws -> (Stage, CGRect) {
+        if let s = sessions.first(where: { $0.info.id == id }) {
+            let b = s.stage.display.bounds
+            return (s.stage, s.source.rect.offsetBy(dx: b.minX, dy: b.minY))
+        }
+        let stage = try screen(id)
+        return (stage, stage.area)
+    }
+
+    public func desktopSize(_ id: String) -> CGSize? { (try? desktop(id))?.1.size }
+
+    /// 应用可在常驻屏上直接新建窗口。打开总览时将这些标准窗口纳入同一套归属和恢复逻辑。
+    /// 它们没有移入前的位置，送回时放在实体屏可见范围内。
+    public func discoverDesktopWindows() {
+        guard pending == 0, stages.contains(where: { !$0.temporary }),
+              let main = NSScreen.screens.first, let host = NSScreen.screens.first(where: { !VirtualScreen.owns($0) }) else { return }
+        let visible = host.visibleFrame
+        let hostArea = CGRect(x: visible.minX, y: main.frame.maxY - visible.maxY, width: visible.width, height: visible.height)
+        let held = busyWindows
+        var added = false
+        for (id, entry) in Windows.visibleWindows() where !held.contains(id) {
+            let center = CGPoint(x: entry.frame.midX, y: entry.frame.midY)
+            guard let stage = stages.first(where: { !$0.temporary && $0.area.contains(center) }),
+                  NSRunningApplication(processIdentifier: entry.pid)?.activationPolicy == .regular else { continue }
+            let app = AXUIElementCreateApplication(entry.pid)
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            guard let windows = AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self),
+                  let window = windows.first(where: { Windows.id(of: $0) == id }), Windows.isNormal(window),
+                  let actual = AX.frame(window), stage.area.contains(CGPoint(x: actual.midX, y: actual.midY)) else { continue }
+            let offset = CGFloat(stage.placed.count % 5) * 24
+            let r = DesktopGeometry(hostArea.size).fit(CGRect(x: 30 + offset, y: 30 + offset, width: actual.width, height: actual.height),
+                                                       fixed: !AX.settable(window, kAXSizeAttribute))
+            stage.placed.append(Placed(window: window, id: id, original: r.offsetBy(dx: hostArea.minX, dy: hostArea.minY), minimizeAfter: false))
+            added = true
+        }
+        if added {
+            watchStandingWindows()
+            onChange?()
+        }
+    }
+
+    /// 画面坐标与 previewSource 同源。窗口前后顺序用 WindowServer 的实时顺序，不用摆放次序。
+    public func layout(_ id: String) -> DesktopLayout? {
+        guard let (stage, area) = try? desktop(id) else { return nil }
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] ?? []
+        let ranks = list.compactMap { $0[kCGWindowNumber as String] as? Int }
+        let windows = stage.placed.compactMap { p -> DesktopWindow? in
+            guard let f = AX.frame(p.window) else { return nil }
+            let pid = Windows.pid(of: p.window)
+            let name = AX.title(p.window)
+            return DesktopWindow(id: p.id, pid: pid, title: name.isEmpty ? (NSRunningApplication(processIdentifier: pid)?.localizedName ?? "") : name,
+                                 frame: f.offsetBy(dx: -area.minX, dy: -area.minY), resizable: AX.settable(p.window, kAXSizeAttribute))
+        }.sorted { (ranks.firstIndex(of: $0.id) ?? Int.max) < (ranks.firstIndex(of: $1.id) ?? Int.max) }
+        return DesktopLayout(area: area, windows: windows, temporary: stage.temporary)
+    }
+
+    /// 连续拖动不排一串过期坐标。仅在串行队列空闲时同步写当前窗口，期间没有悬挂点。
+    @discardableResult
+    public func adjustWindow(_ window: Int, on id: String, to frame: CGRect? = nil, raise: Bool = false) -> Bool {
+        guard pending == 0, let (stage, area) = try? desktop(id),
+              let p = stage.placed.first(where: { $0.id == window }) else { return false }
+        if raise {
+            if AX.value(p.window, kAXMinimizedAttribute, as: Bool.self) == true {
+                AX.set(p.window, kAXMinimizedAttribute, kCFBooleanFalse)
+            }
+            AXUIElementPerformAction(p.window, kAXRaiseAction as CFString)
+            AX.set(p.window, kAXMainAttribute, kCFBooleanTrue)
+        }
+        if let frame {
+            let r = DesktopGeometry(area.size).fit(frame, fixed: !AX.settable(p.window, kAXSizeAttribute))
+            AX.setFrame(p.window, r.offsetBy(dx: area.minX, dy: area.minY))
+        }
+        return true
+    }
+
     private func screen(_ id: String) throws -> Stage {
         guard let s = stages.first(where: { $0.id == id && !$0.temporary }) else {
             throw VDRecError(L("没有 id 为 \(id) 的虚拟屏（用 vdrec screen list 看有哪些）", "No screen with id \(id) (run vdrec screen list to see them)"))
@@ -403,9 +527,11 @@ public final class Recorder {
     }
 
     private func makeStage(width: Int, height: Int, temporary: Bool) async throws -> Stage {
+        let before = Windows.visibleWindows()
         // 虚拟屏比画面高 80 点，留给它自己的菜单栏
         let display = try await VirtualScreen(width: width, height: height + 80)
         let top = await display.menuBarHeight()
+        await restoreDisplacedWindows(before)
         if !temporary { lastScreen += 1 }
         let stage = Stage(id: temporary ? "" : "s\(lastScreen)", display: display, top: top,
                           size: CGSize(width: width, height: height), temporary: temporary)
@@ -413,10 +539,25 @@ public final class Recorder {
         return stage
     }
 
+    /// 系统会恢复上一次同一组显示器的布局，既可能把其他窗口带到新屏，也可能
+    /// 把已归位的窗口在本机再次挪走。只复原切换前后确实发生变化的同一扇普通窗口。
+    private func restoreDisplacedWindows(_ before: [Int: Windows.VisibleWindow]) async {
+        for (id, now) in Windows.visibleWindows() {
+            guard let old = before[id], old.pid == now.pid, old.frame != now.frame,
+                  !CGEventSource.buttonState(.combinedSessionState, button: .left),
+                  NSRunningApplication(processIdentifier: now.pid)?.activationPolicy == .regular,
+                  let window = try? Windows.find(WindowQuery(id: id)), Windows.pid(of: window) == now.pid,
+                  AX.value(window, "AXFullScreen", as: Bool.self) != true,
+                  let actual = AX.frame(window), actual == now.frame else { continue }
+            await restore(Placed(window: window, id: id, original: old.frame, minimizeAfter: false))
+        }
+    }
+
     /// 把窗口摆到虚拟屏上，返回它实际落下的位置（全局坐标）。固定大小的窗口保持原来的大小。
-    private func put(_ window: AXUIElement, on stage: Stage, at cell: CGRect?, opened: Bool) async throws -> CGRect {
+    private func put(_ window: AXUIElement, on stage: Stage, at cell: CGRect?, opened: Bool, original: CGRect? = nil) async throws -> CGRect {
         let name = AX.title(window)
-        if !stage.placed.contains(where: { CFEqual($0.window, window) }) {
+        let adding = !stage.placed.contains(where: { CFEqual($0.window, window) })
+        if adding {
             if stages.contains(where: { $0.placed.contains { CFEqual($0.window, window) } }) {
                 throw VDRecError(L("窗口「\(name)」已经在别的录制或虚拟屏上了", "Window “\(name)” is already in another recording or on another screen"))
             }
@@ -427,7 +568,7 @@ public final class Recorder {
                 _ = await waitUntil(3) { AX.value(window, kAXMinimizedAttribute, as: Bool.self) != true }
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
-            guard let original = AX.frame(window) else {
+            guard let original = original ?? AX.frame(window) else {
                 throw VDRecError(L("读不到窗口「\(name)」的位置", "Could not read the position of window “\(name)”"))
             }
             if AX.value(window, "AXFullScreen", as: Bool.self) == true {
@@ -436,9 +577,22 @@ public final class Recorder {
                 try? await Task.sleep(nanoseconds: 800_000_000)
             }
             stage.placed.append(Placed(window: window, id: Windows.id(of: window), original: original, minimizeAfter: opened || wasMinimized))
+            if !stage.temporary { watchStandingWindows() }
             onChange?()
         }
 
+        do {
+            return try await position(window, on: stage, at: cell)
+        } catch {
+            if adding, let i = stage.placed.firstIndex(where: { CFEqual($0.window, window) }) {
+                await restore(stage.placed.remove(at: i))
+                onChange?()
+            }
+            throw error
+        }
+    }
+
+    private func position(_ window: AXUIElement, on stage: Stage, at cell: CGRect?) async throws -> CGRect {
         var wanted = (cell ?? CGRect(origin: .zero, size: stage.area.size)).offsetBy(dx: stage.area.minX, dy: stage.area.minY)
         if !AX.settable(window, kAXSizeAttribute), let now = AX.frame(window) { wanted.size = now.size }
         let bounds = stage.display.bounds
@@ -448,13 +602,42 @@ public final class Recorder {
         if !landed { AX.setFrame(window, wanted) }
         try? await Task.sleep(nanoseconds: 500_000_000)  // 等内容按新大小重排
         guard let frame = AX.frame(window), bounds.contains(frame.origin) else {
+            let name = AX.title(window)
             throw VDRecError(L("窗口「\(name)」没能移到虚拟屏上", "Could not move window “\(name)” onto the virtual screen"))
         }
         return frame.intersection(bounds)
     }
 
+    /// 用户现在能在桌面上直接关闭应用窗口。只有 AX 明确报告元素已失效才解除归属，
+    /// 应用在忙、暂时不响应或最小化都要保留归位信息。
+    private func watchStandingWindows() {
+        guard windowWatch == nil else { return }
+        windowWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self else { return }
+                guard pending == 0 else { continue }
+                var changed = false
+                let standing = stages.filter { !$0.temporary }
+                for stage in standing {
+                    let count = stage.placed.count
+                    stage.placed.removeAll { p in
+                        var role: CFTypeRef?
+                        return AXUIElementCopyAttributeValue(p.window, kAXRoleAttribute as CFString, &role) == .invalidUIElement
+                    }
+                    if count != stage.placed.count { changed = true }
+                }
+                if changed { onChange?() }
+                if standing.allSatisfy({ $0.placed.isEmpty }) { windowWatch = nil; return }
+            }
+        }
+    }
+
     private func restore(_ p: Placed) async {
         guard AX.frame(p.window) != nil else { return }  // 窗口已经关了
+        // 先用原大小再设位置，否则平铺后的大窗会被当前屏底边顶回去。
+        var size = p.original.size
+        if let value = AXValueCreate(.cgSize, &size) { AX.set(p.window, kAXSizeAttribute, value) }
         AX.setFrame(p.window, p.original)
         _ = await waitUntil(2) { AX.frame(p.window).map { p.original.contains($0.origin) || $0.equalTo(p.original) } ?? true }
         guard p.minimizeAfter else { return }
@@ -468,10 +651,25 @@ public final class Recorder {
 
     /// 窗口都放回原处，移除虚拟屏。
     private func remove(_ stage: Stage) async {
-        for p in stage.placed { await restore(p) }
+        let placed = stage.placed
+        for p in placed { await restore(p) }
+        let before = Windows.visibleWindows()
         stage.placed = []
+        let displayID = stage.display.displayID
         stage.display.remove()
         stages.removeAll { $0 === stage }
+        // 标题栏实拖后，macOS 拔屏时会重新应用松手处的位置，覆盖上面的归位。
+        // 等拔屏完成，只校正仍由这块屏管理、且被系统再次挪动的普通窗口。
+        _ = await waitUntil(2) {
+            VirtualScreen.origins()[displayID] == nil && !NSScreen.screens.contains {
+                $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID == displayID
+            }
+        }
+        let returning = Set(placed.map(\.id))
+        await restoreDisplacedWindows(before.filter { !returning.contains($0.key) })
+        for p in placed where !p.minimizeAfter {
+            if let frame = AX.frame(p.window), frame != p.original { await restore(p) }
+        }
     }
 
     private func resolve(_ target: RecordTarget) async throws -> (window: AXUIElement, opened: Bool) {

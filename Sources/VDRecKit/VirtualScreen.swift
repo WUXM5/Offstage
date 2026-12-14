@@ -64,6 +64,11 @@ public final class VirtualScreen {
     // 虚拟屏挪到整个排列最右下那块屏的右下角外面：只碰一个角、不共用边。
 
     private static let live = NSHashTable<VirtualScreen>.weakObjects()
+    public static func owns(_ screen: NSScreen) -> Bool {
+        let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+        return live.allObjects.contains { $0.displayID == id }
+    }
+
     private static var watching = false
     private static var settle: Task<Void, Never>?
 

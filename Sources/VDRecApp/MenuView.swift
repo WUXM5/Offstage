@@ -16,7 +16,7 @@ struct MenuView: View {
         VStack(alignment: .leading, spacing: 0) {
             ChangelogHint()
             if m.axOK && m.screenOK {
-                if cards > 0 { MonitorDeck(standby: standby, preview: preview) }
+                MonitorDeck(standby: standby, preview: preview)
                 if let done = m.finished { DoneZone(item: done) }
                 TargetSections(maxRows: cards == 0 && m.finished == nil ? 9 : cards >= 3 ? 4 : 6)
                 if m.selected.count > 1 { StageDock() } else { ActionBar(openSettings: settings) }
@@ -73,6 +73,7 @@ struct MenuView: View {
     }
 
     private func preview(_ id: String) {
+        NSApp.currentEvent?.window?.orderOut(nil)
         NSApp.activate()
         openWindow(id: "preview", value: id)
     }
@@ -122,33 +123,56 @@ struct PanelSizer: NSViewRepresentable {
 
 // MARK: 监视区
 
-/// 在录的每一段、常驻的每块虚拟屏各一张卡：左边是这块屏上的实时小画面。有 agent 的录制或常驻屏时整块是青色调，只有人自己录时是红色调。
+/// 待机时也能直接进入桌面或创建新屏。
 struct MonitorDeck: View {
     @EnvironmentObject var m: AppModel
+    @Environment(\.openWindow) private var openWindow
     let standby: [ScreenInfo]
     let preview: (String) -> Void
 
     var body: some View {
-        let n = m.recordings.count
-        let agent = !standby.isEmpty || m.recordings.contains { m.byAgent.contains($0.id) }
         VStack(alignment: .leading, spacing: 6) {
-            SecHead(title: agent ? L("后台虚拟屏", "Virtual Screens") : L("后台虚拟屏录制中", "Recording on a Virtual Screen"),
-                    meta: agent ? [n > 0 ? L("\(n) 路录制", "\(n) recording") : nil,
-                                   standby.isEmpty ? nil : L("\(standby.count) 块常驻", "\(standby.count) standing")].compactMap { $0 }.joined(separator: " · ")
-                                : L("\(n) 路", n == 1 ? "1 recording" : "\(n) recordings"),
-                    color: agent ? Theme.tealDeep : Theme.redText)
-            ForEach(m.recordings) { info in
-                RecordingCard(info: info, large: n == 1 && standby.isEmpty) { preview(info.id) }
+            HStack {
+                Button {
+                    openDesktop(create: false)
+                } label: {
+                    Label(L("虚拟屏总览", "Display Overview"), systemImage: "square.grid.2x2")
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.tealInk)
+                }.buttonStyle(.plain)
+                Spacer()
+                Button {
+                    openDesktop(create: true)
+                } label: {
+                    Label(L("新建虚拟屏", "New Display"), systemImage: "plus")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 9).frame(height: 26)
+                        .background(RoundedRectangle(cornerRadius: 7).fill(Theme.tealFill))
+                }.buttonStyle(.plain).disabled(m.busy)
             }
-            ForEach(standby) { s in
-                StandbyCard(screen: s) { preview(s.id) }
+            if m.recordings.count + standby.count > 3 {
+                ScrollView { VStack(spacing: 6) { cards } }.frame(height: 192)
+            } else {
+                cards
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(LinearGradient(colors: [(agent ? Theme.teal : Theme.red).opacity(0.10), (agent ? Theme.teal : Theme.red).opacity(0.03)],
-                                   startPoint: .top, endPoint: .bottom))
+        .background(LinearGradient(colors: [Theme.teal.opacity(0.10), Theme.teal.opacity(0.03)], startPoint: .top, endPoint: .bottom))
         .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
+    }
+
+    private func openDesktop(create: Bool) {
+        NSApp.currentEvent?.window?.orderOut(nil)
+        m.desktop.open(create: create)
+        NSApp.activate(ignoringOtherApps: true)
+        openWindow(id: "desktop")
+    }
+
+    @ViewBuilder private var cards: some View {
+        ForEach(m.recordings) { info in
+            RecordingCard(info: info, large: m.recordings.count == 1 && standby.isEmpty) { preview(info.screen ?? info.id) }
+        }
+        ForEach(standby) { s in StandbyCard(screen: s) { preview(s.id) } }
     }
 }
 
@@ -188,16 +212,18 @@ struct MiniScreen: View {
 
 /// 一段录制或一块虚拟屏的实时画面，很小很慢（每秒 5 帧），只在面板开着时采集。
 struct LiveTile: View {
+    var inOverview = false
     let id: String
     @EnvironmentObject var m: AppModel
     @State private var preview = Preview()
 
     var body: some View {
         LayerHost(layer: preview.layer)
-            .task(id: m.panelVisible) {
-                guard m.panelVisible else { return preview.stop() }
+            .task(id: inOverview || m.panelVisible) {
+                guard inOverview || m.panelVisible else { return preview.stop() }
                 // 画面出不来就留着黑屏：卡片上别的信息照常能用
                 guard let source = try? await m.recorder.previewSource(id) else { return }
+                guard !Task.isCancelled else { return }
                 try? await preview.start(source, fps: 5, width: 240)
                 // 画面不动时一帧都不来：先截一张垫着；刚开始录时窗口可能还在就位，两秒后再垫一张
                 await preview.seed(source, width: 240)
@@ -221,7 +247,7 @@ struct RecordingCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     RecordingIcon(info: info).frame(width: 14, height: 14)
-                    Text(info.target).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
+                    Text(info.screen.map(m.screenName) ?? info.target).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
                     if agent { Pill.agent.help(L("agent 发起的录制", "Started by an agent")) }
                 }
                 HStack(spacing: 4) {
@@ -271,6 +297,7 @@ struct RecordingCard: View {
 
 /// 一块常驻的虚拟屏（agent 用 vdrec screen create 建的），没在录：能看画面、直接录、移除。
 struct StandbyCard: View {
+    @Environment(\.openWindow) private var openWindow
     @EnvironmentObject var m: AppModel
     let screen: ScreenInfo
     let preview: () -> Void
@@ -280,7 +307,7 @@ struct StandbyCard: View {
             MiniScreen(id: screen.id, led: Theme.cyan, open: preview)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
-                    Text(L("常驻虚拟屏 \(screen.id)", "Screen \(screen.id)"))
+                    Text(m.screenName(screen.id))
                         .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
                     Pill(text: L("待机", "Standby"), fg: Theme.tealDeep, bg: Theme.tealTint, height: 15)
                 }
@@ -305,7 +332,11 @@ struct StandbyCard: View {
                 IconButton(symbol: "circle.fill", kind: .record, help: L("录制此虚拟屏", "Record this screen")) { m.recordScreen(screen.id) }
                     .disabled(m.busy)
                 IconButton(symbol: "eject.fill", kind: .eject, help: L("移除虚拟屏并放回窗口", "Remove the screen and put its windows back")) {
-                    m.removeScreen(screen.id)
+                    NSApp.currentEvent?.window?.orderOut(nil)
+                    m.desktop.open(id: screen.id)
+                    m.desktop.prompt = .remove(screen.id)
+                    NSApp.activate(ignoringOtherApps: true)
+                    openWindow(id: "desktop")
                 }
             }
         }

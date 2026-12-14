@@ -18,7 +18,7 @@ vdrec：让 VDRec 把窗口挪到看不见的虚拟屏上录，录完放回（�
   --screen s1                          一块常驻虚拟屏的整块画面
 符合的窗口不止一个时报错并列出候选，不会替你挑。
 
-几个窗口一起录：
+常驻虚拟屏（创建时不录制，停录后仍保留，移除时放回窗口）：
   vdrec screen create [-s laptop|宽x高]                 建一块常驻的虚拟屏，返回 id 和画面左上角的全局坐标
   vdrec screen place s1 <哪个窗口> [--frame x,y,宽,高]   把窗口摆上去（相对画面左上角，点）；不写 --frame 就占满
   vdrec screen remove s1                               移除，上面的窗口放回原处
@@ -47,7 +47,7 @@ What to record (pick one):
   --screen s1                          everything on a standing virtual screen
 If more than one window matches, the command fails and lists them; it never picks for you.
 
-Several windows together:
+Standing displays (create without recording, keep after stop, remove to return windows):
   vdrec screen create [-s laptop|WxH]                  make a standing virtual screen; prints its id and the global position of its top-left corner
   vdrec screen place s1 <a window> [--frame x,y,w,h]   put a window on it (points, from the top-left corner); fills the screen without --frame
   vdrec screen remove s1                               remove it and put its windows back

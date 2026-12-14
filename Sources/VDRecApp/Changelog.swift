@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.4.0", month: 12, day: 14, items: [
+            .init(title: L("先建虚拟屏，随时再录", "Create a display and record when ready"),
+                  detail: L("从菜单栏新建虚拟屏，先把窗口摆好。点「录制」才开始录，停止后桌面和窗口都保留。",
+                            "Create a virtual display from the menu bar and arrange your windows. Click Record when ready. Stop keeps the display and its windows in place.")),
+            .init(title: L("把窗口拖进虚拟屏", "Drag windows between displays"),
+                  detail: L("在「虚拟屏总览」里拖动窗口、调整大小或平铺。也可以把本机窗口的标题栏拖到置顶监视窗里，随时移回本机。",
+                            "Move, resize, or tile windows in Display Overview. You can also drag a window by its title bar onto a pinned monitor and send it back to your Mac later.")),
+            .init(title: L("双击预览进入操作", "Double-click a preview to take control"),
+                  detail: L("点进画面就能操作应用，按 Esc 回到预览。操作 Agent 正在录制的屏幕前会请你确认，Agent 会继续运行。",
+                            "Click and type in the app, then press Esc to return to View. VDRec asks before you control an Agent recording. The agent keeps running.")),
+        ]),
         ReleaseNote(version: "0.3.1", month: 12, day: 12, items: [
             .init(title: L("接外接显示器时不再挡鼠标", "No more lost pointer with external displays"),
                   detail: L("录制用的虚拟屏以前可能插到你两台显示器中间、把一台挤开，指针过去时会消失在看不见的屏上。现在它放在所有屏幕的右下角外面，你的显示器排列保持原样。",

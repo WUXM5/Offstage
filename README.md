@@ -1,8 +1,8 @@
 # VDRec
 
-Record any app window on an invisible virtual display, without giving up one of your screens.
+Keep and control app windows on a virtual display. Record a single window or a whole desktop when you want a video.
 
-VDRec is a macOS menu bar app. It creates an invisible virtual display, moves the window you want to record onto it, records only that window, and puts it back when you stop. The window is never covered by other windows, it has exactly the size you asked for, and your own screens stay free.
+VDRec is a macOS menu bar app. Create a standing display for a workspace, or select a window and click Record to use a temporary display. Stopping a quick recording puts the window back where it started. A standing display stays connected until you remove it or quit VDRec.
 
 People pick a window in the menu bar. AI agents (Claude Code, Codex, pi) start and stop recordings on their own with the bundled `vdrec` command, for example to record the browser, app or terminal they are driving.
 
@@ -28,10 +28,18 @@ Click the menu bar icon, pick a window, and click Record. Stop from the same pan
 - **Any app.** The panel lists the windows of every app with a thumbnail, including minimized ones and windows on other desktops. While ego lite is running, its agent task spaces are listed first.
 - **Several windows in one video.** Click the ring at the start of each row (or ⌘-click the rows). The numbers in the rings are the left-to-right order; a small preview shows the layout, and Record Together records them side by side on one virtual display.
 - **Several recordings at once.** Start another recording while one is running; each gets its own virtual display.
-- **Watch it live.** A recorded window is not on your screens. Each recording is a card in the panel with a small live picture; click it for a floating monitor window (view only) with a timer and a Stop button. Recordings started by an agent are marked ✦ Agent.
+- **Watch it live.** Click a live thumbnail for a floating monitor. Double-click the picture or choose Control to work in Display Overview. The monitor stays read-only. Agent recordings are marked ✦ Agent.
 - **When it's done**, the panel shows the finished video with Play and Show in Finder. The three most recent videos are listed below.
 - **The menu bar icon** turns into a red pill with a timer while you record, and into a dark pill with ✦ and a count while only agents record.
 - **Settings**: the output folder, the window size (by default the same size as the Mac's built-in screen), the frame rate, H.264 or HEVC, video pixels at 2× or 1× the window size, the system pointer, and the app's sound.
+
+### Use a desktop without recording
+
+1. In the menu bar, choose **New Display**. Give it an optional name, choose a size and click **Create Display**. The display opens ready for use. Recording stays off.
+2. Drag a Mac window from the sidebar onto the picture, or click it to move it in. **This Mac** shows a gallery of windows you can drag to a display thumbnail or the plus sign. For a standing display, you can also drag a standard Mac window by its actual title bar and release it over the picture in a pinned monitor. This drop target is unavailable during an Agent recording.
+3. **View** lets you watch. Double-click the picture or choose **Control** to interact. Drag a title bar to move a window, drag edges or corners to resize, or choose **Tile**. Click in an app before typing. Press Esc to return to View. Entering an Agent recording requires confirmation and leaves the agent running.
+4. Drag a window by its title bar to another standing display or **This Mac**. The return arrow sends one window back. The display menu lets you rename the display, return all its windows, or remove it.
+5. **Record** captures the display. Closing the overview or monitor lets the recording continue. **Stop** keeps the display and layout. Stop before removing a display.
 
 ## For AI agents
 
@@ -57,7 +65,7 @@ vdrec screen remove s1                                 # windows go back where t
 
 Each command prints one line of JSON. On failure it has `"ok": false` and an `error`, and exits with code 1. If more than one window matches, the command fails and lists the candidates instead of picking one. If VDRec isn't running, the command opens it. Run `vdrec --help` for every option; the full instructions for agents are in [Resources/SKILL.md](Resources/SKILL.md).
 
-A recorded window sits on a display nobody can click, so an agent has to drive it without the real mouse pointer: CDP or Playwright, accessibility actions, AppleScript, `simctl`, `tmux send-keys`.
+An agent should drive its window independently of the system pointer using CDP or Playwright, accessibility actions, AppleScript, `simctl`, `tmux send-keys`.
 
 ## Updates
 
@@ -82,7 +90,8 @@ Releases are always signed with the same certificate, so macOS keeps the Screen 
 ## Limitations
 
 - VDRec relies on private macOS interfaces (`CGVirtualDisplay`, and a few accessibility and window-server calls for finding windows). They may stop working after a macOS update.
-- While recording, the window is on the virtual display: you won't see it on your own screens, and whatever drives it can't use the real pointer.
+- Control targets the selected app window. It uses Accessibility and sends input to that process. Apps that require the real system pointer or foreground focus may behave differently. Support for complex input methods, system shortcuts, and auxiliary windows varies. Esc is reserved for leaving Control.
+- The display size stays fixed during recording. Resizing a window changes its layout within the captured area. Fixed-size windows can only move.
 - Only ego lite draws an agent cursor. In other apps the video shows no pointer unless the automation tool draws one.
 - The virtual display touches your screens only at one corner. Whether a fast flick of the pointer into that corner can get onto it has not been tested.
 - Windows on other desktops are found among the first 1000 accessibility elements of an app. A long-running app that has opened very many windows may have windows VDRec can't find until you switch to their desktop.
