@@ -7,7 +7,7 @@ extension DesktopCLI {
     private static let groups: [(String, String, [String])] = [
         ("session", "Request a scoped desktop, inspect it, send heartbeats, pause or close.",
             ["open","status","heartbeat","pause","resume","close","action"]),
-        ("window", "Bind the granted window, launch the approved app, or inspect session windows.",
+        ("window", "Bind the selected window, launch the specified app, or inspect session windows.",
             ["bind","launch","windows","controls","capabilities","position"]),
         ("input", "Use display points or one recent capture ID. Set target to the window reference. Verify posted actions separately.",
             ["move","relative","down","up","drag","click","scroll","text","key","key-down","key-up","press","set-value","verify"]),

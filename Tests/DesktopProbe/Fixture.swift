@@ -73,6 +73,7 @@ final class Fixture {
     private var keysAt: [Int64] = []
     private var firstFrame: CGRect?
     private var testScreen: CGRect?
+    private var dialog: NSPanel?
 
     init(seat: Bool) { self.seat = seat }
 
@@ -138,6 +139,27 @@ final class Fixture {
 
     func run(_ c: Command) async throws -> Report {
         switch c.op {
+        case "dialog", "emptyDialog", "sheet":
+            guard testScreen != nil, dialog == nil else { throw OffstageError("Expected a fresh background fixture") }
+            let parent = documents[0].window
+            // Same geometry as the AppKit sharing badge, but an ordinary dialog.
+            let frame = CGRect(x: parent.frame.minX + 12, y: parent.frame.maxY - 33, width: 66, height: 20)
+            let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                                backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            panel.setFrame(frame, display: false)
+            if c.op != "emptyDialog" {
+                let button = NSButton(title: "OK", target: nil, action: nil)
+                button.frame = CGRect(origin: .zero, size: frame.size)
+                panel.contentView?.addSubview(button)
+            }
+            dialog = panel
+            if c.op == "sheet" { parent.beginSheet(panel, completionHandler: nil) }
+            else {
+                panel.setAccessibilitySubrole(.dialog)
+                panel.orderFrontRegardless()
+            }
+            return ["window": panel.windowNumber]
         case "firstDocument":
             guard !seat, documents.count == 1 else { throw OffstageError("Expected one document") }
             return ["a": documents[0].summary(), "active": NSApp.isActive, "keysAt": keysAt, "keys": inputKeys,
@@ -209,6 +231,10 @@ final class Fixture {
     }
 
     func stop() {
+        if let dialog {
+            dialog.sheetParent?.endSheet(dialog)
+            dialog.close()
+        }
         human?.stop()
         observers.forEach(NotificationCenter.default.removeObserver)
         if let monitor { NSEvent.removeMonitor(monitor) }

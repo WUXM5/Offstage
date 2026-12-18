@@ -1,5 +1,30 @@
 import AppKit
 import ApplicationServices
+import OSLog
+
+private let windowLog = Logger(subsystem: "Offstage", category: "DesktopWindows")
+private struct ScannedWindow {
+    let id: Int
+    let element: AXUIElement
+    let normal: Bool
+}
+
+/// Some AppKit versions publish the sharing badge as a separate AXDialog.
+/// Its button can appear a few frames after the window itself.
+enum SharingIndicator {
+    case confirmed, pending, unrelated
+
+    static func identify(frame: CGRect, targets: [CGRect], modal: Bool?, main: Bool?, focused: Bool?,
+                         children: Int, sharingButton: Bool) -> Self {
+        guard modal == false, main == false, focused == false, !frame.isEmpty,
+              targets.contains(where: { target in
+                  target.contains(frame) && frame.minY - target.minY <= frame.height &&
+                      frame.minX - target.minX <= frame.height
+              }) else { return .unrelated }
+        if children == 0 { return .pending }
+        return children == 1 && sharingButton ? .confirmed : .unrelated
+    }
+}
 
 extension DesktopService {
     func connect(_ cmd: DesktopRequest, _ s: DesktopSession) async throws {
@@ -97,32 +122,35 @@ extension DesktopService {
         defer { s.scanning = false; s.lastScan = now }
         let pid = app.processIdentifier
         let epoch = s.gate.generation
-        guard !app.isTerminated, birth == ProcessBirth(pid) else { try detach(s); return }
-        guard !app.isActive else { throw DesktopError("ISOLATION_BREACH") }
-        try s.displayCheck(recorder)
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.3)
-        guard let windows = AX.value(root, kAXWindowsAttribute, as: [AXUIElement].self) else {
-            if !s.targets.isEmpty { throw DesktopError("STALE_TARGET") }
-            return
+        var windows: [ScannedWindow]
+        var visible: [Int: Windows.VisibleWindow]
+        let deadline = now + 0.45
+        while true {
+            try s.gate.check(epoch)
+            guard !app.isTerminated, birth == ProcessBirth(pid) else { try detach(s); return }
+            guard !app.isActive else { throw DesktopError("ISOLATION_BREACH") }
+            try s.displayCheck(recorder)
+            guard let list = AX.value(root, kAXWindowsAttribute, as: [AXUIElement].self) else {
+                if !s.targets.isEmpty { throw DesktopError("STALE_TARGET") }
+                return
+            }
+            windows = list.compactMap { el in
+                let id = Windows.id(of: el)
+                guard id > 0, Windows.pid(of: el) == pid else { return nil }
+                return ScannedWindow(id: id, element: el, normal: Windows.isNormal(el))
+            }
+            visible = Windows.visibleWindows()
+            if try checkDialogs(windows, visible: visible, pid: pid, session: s, deadline: deadline) { break }
+            // Keep input gated and repeat the entire census. Never admit an empty dialog on timeout.
+            try await Task.sleep(for: .milliseconds(35))
         }
-        let visible = Windows.visibleWindows()
         let gated: Bool
         if case .peer = s.scope { gated = true } else { gated = false }
         var candidates: [(Int, AXUIElement)] = []
-        for el in windows {
-            let id = Windows.id(of: el)
-            guard id > 0, Windows.pid(of: el) == pid else { continue }
-            if AX.value(el, kAXModalAttribute, as: Bool.self) == true ||
-                AX.children(el).contains(where: { AX.role($0) == kAXSheetRole }) {
-                throw DesktopError("UNSAFE_DIALOG")
-            }
-            guard Windows.isNormal(el) else {
-                if visible[id] != nil && AX.value(el, kAXSubroleAttribute, as: String.self) == kAXDialogSubrole {
-                    throw DesktopError("UNSAFE_DIALOG")
-                }
-                continue
-            }
+        for window in windows where window.normal {
+            let id = window.id, el = window.element
             if let target = s.targets[id] {
                 if gated, let rect = AX.frame(el), rect != target.frame, s.initialArea.contains(rect),
                    visible[id]?.frame == rect {
@@ -138,7 +166,7 @@ extension DesktopService {
             if !AX.isMinimized(el) && visible[id]?.pid != pid { continue }
             candidates.append((id, el))
         }
-        for (id, target) in s.targets where !windows.contains(where: { Windows.id(of: $0) == id }) {
+        for (id, target) in s.targets where !windows.contains(where: { $0.id == id }) {
             guard visible[id] == nil, Windows.id(of: target.element) != id else { throw DesktopError("STALE_TARGET") }
             s.changeLayout()
             s.targets[id] = nil
@@ -196,6 +224,54 @@ extension DesktopService {
             onChange?()
         }
         guard !s.journal.pendingRelease || s.device != nil else { throw DesktopError("RELEASE_UNKNOWN") }
+    }
+
+    private func checkDialogs(_ windows: [ScannedWindow], visible: [Int: Windows.VisibleWindow],
+                              pid: pid_t, session s: DesktopSession, deadline: Double) throws -> Bool {
+        var ready = true
+        for window in windows {
+            let id = window.id, el = window.element
+            let modal = AX.value(el, kAXModalAttribute, as: Bool.self)
+            let children = modal == true ? [] : AX.children(el)
+            let cause: String
+            if modal == true {
+                cause = "AXModal"
+            } else if children.contains(where: { AX.role($0) == kAXSheetRole }) {
+                cause = "AXSheet"
+            } else if !window.normal, let row = visible[id],
+                      AX.value(el, kAXSubroleAttribute, as: String.self) == kAXDialogSubrole {
+                if row.pid == pid, s.targets[id] == nil, AX.role(el) == kAXWindowRole {
+                    let button = children.count == 1 && Windows.pid(of: children[0]) == pid &&
+                        AX.role(children[0]) == kAXButtonRole && AX.title(children[0]) == "WindowSharingSessionButton"
+                    let match = SharingIndicator.identify(frame: row.frame, targets: s.targets.values.map(\.frame),
+                        modal: modal, main: AX.value(el, kAXMainAttribute), focused: AX.value(el, kAXFocusedAttribute),
+                        children: children.count, sharingButton: button)
+                    switch match {
+                    case .confirmed: continue
+                    case .pending where now < deadline:
+                        ready = false
+                        continue
+                    default: break
+                    }
+                }
+                cause = "AXDialog"
+            } else { continue }
+
+            // Structural diagnostics only. Titles, field values and session credentials stay private.
+            let role = AX.role(el)
+            let subrole = AX.value(el, kAXSubroleAttribute, as: String.self) ?? "unknown"
+            let size = AX.frame(el).map { NSStringFromSize($0.size) } ?? "unknown"
+            let modalState = modal.map(String.init) ?? "unknown"
+            let capture = s.movieFile != nil ? "record" : s.stream != nil ? "subscribe" : "none"
+            windowLog.error("""
+                UNSAFE_DIALOG cause=\(cause, privacy: .public) pid=\(pid) window=\(id) \
+                role=\(role, privacy: .public) subrole=\(subrole, privacy: .public) modal=\(modalState, privacy: .public) \
+                visible=\(visible[id] != nil) bound=\(s.targets[id] != nil) size=\(size, privacy: .public) \
+                feed=\(capture, privacy: .public)
+                """)
+            throw DesktopError("UNSAFE_DIALOG")
+        }
+        return ready
     }
 
     private func restore(_ item: ReturnPoint) async throws {
@@ -275,9 +351,6 @@ extension DesktopService {
     func recover(_ cmd: DesktopRequest) async throws -> DesktopFields {
         guard let id = cmd.session.flatMap(UUID.init(uuidString:)), sessions[id] == nil,
               var entry = try store.load().first(where: { $0.session == id }) else { throw DesktopError("NO_RECOVERY") }
-        guard await approve(id.uuidString, L("恢复原窗口，检查未完成的录制和按键释放。", "Restore original windows and review unfinished recording or input.")) else {
-            throw DesktopError("NOT_AUTHORIZED")
-        }
         try cmd.validate(now: Date().timeIntervalSince1970)
         if let pid = entry.launched, ProcessBirth(pid) == entry.birth { throw DesktopError("APP_STILL_OPEN") }
         entry.launched = nil

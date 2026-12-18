@@ -159,10 +159,10 @@ enum DesktopProbe {
         var server: ControlServer?
         var desktops: DesktopService?
         if mode == "service" {
-            // This unattended approval fixture exists only inside an isolated test VM.
+            // The test service owns a separate socket lifecycle inside the guest.
             guard inGuest(), !FileManager.default.fileExists(atPath: Control.socketPath) else { exit(3) }
             app.setActivationPolicy(.prohibited)
-            let service = DesktopService(recorder: display.recorder) { _, _ in true }
+            let service = DesktopService(recorder: display.recorder)
             desktops = service
             let listener = ControlServer { request in
                 guard request.cmd == "desktop", let command = request.desktop else { return ControlResponse(ok: false) }

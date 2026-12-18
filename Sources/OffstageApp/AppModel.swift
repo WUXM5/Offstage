@@ -134,14 +134,7 @@ final class AppModel: ObservableObject {
     @Published var audio: Bool { didSet { UserDefaults.standard.set(audio, forKey: "audio") } }
 
     let recorder = Recorder()
-    lazy var desktops = DesktopService(recorder: recorder) { task, scope in
-        let alert = NSAlert()
-        alert.messageText = L("允许这次虚拟桌面操作吗？", "Allow this desktop request?")
-        alert.informativeText = "\(task)\n\(scope)\n\n" + L("允许读取窗口、发送输入和按需录制。普通应用启动时可能出现在前台。", "Allows window capture, input and requested recordings. Standard apps may appear in front when launched.")
-        alert.addButton(withTitle: L("取消", "Cancel"))
-        alert.addButton(withTitle: L("允许", "Allow"))
-        return alert.runModal() == .alertSecondButtonReturn
-    }
+    lazy var desktops = DesktopService(recorder: recorder)
     lazy var desktop = DesktopState(model: self)
     @Published var screenNames: [String: String] = [:]
 

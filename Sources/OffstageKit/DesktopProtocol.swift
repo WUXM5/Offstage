@@ -108,7 +108,8 @@ package struct DesktopError: LocalizedError, Equatable {
     package init(_ code: String) { self.code = code }
     package var errorDescription: String? {
         switch code {
-        case "NOT_AUTHORIZED": return L("会话凭证无效或用户未授权。", "The session credential is invalid or access was not granted.")
+        case "NOT_AUTHORIZED": return L("会话凭证无效或缺失。", "The session credential is missing or invalid.")
+        case "UNSAFE_DIALOG": return L("检测到对话框，已暂停自动操作。请先检查目标应用。", "Automation paused for a dialog. Check the target app before continuing.")
         case "PERMISSION_REQUIRED": return L("请先确认屏幕录制和辅助功能权限。", "Check Screen Recording and Accessibility permissions first.")
         case "OCCUPIED": return L("屏幕、进程或控制权已被占用。", "The display, process or controller is already in use.")
         case "CONTROL_REVOKED": return L("控制权已变化，请重新读取会话状态。", "Control changed. Refresh the session state.")
@@ -120,7 +121,7 @@ package struct DesktopError: LocalizedError, Equatable {
         case "CLEANUP_PENDING": return L("仍有待处理的资源，请检查恢复记录。", "Some resources still need attention. Check recovery records.")
         case "DISPLAY_CHANGED": return L("屏幕配置已变，输入已暂停。", "Display configuration changed. Input is paused.")
         case "RESERVATION_REVOKED": return L("常驻屏授权已失效，请关闭后重新申请。", "The display reservation expired or was revoked. Close it before requesting a new one.")
-        case "INSTANCE_MISMATCH": return L("测试实例与获准的可执行文件不匹配。", "The test instance does not match the approved executable.")
+        case "INSTANCE_MISMATCH": return L("测试实例与指定的可执行文件不匹配。", "The test instance does not match the specified executable.")
         case "DEADLINE": return L("请求已过期。", "The request expired.")
         case "UNSUPPORTED_BACKGROUND": return L("此动作不支持后台操作。", "Background delivery is unavailable for this action.")
         default: return L("虚拟桌面请求被拒绝（\(code)）。", "Desktop request refused (\(code)).")

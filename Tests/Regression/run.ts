@@ -17,7 +17,8 @@ assert(process.platform === "darwin" &&
 const bin = resolve(process.argv[2] ?? ".");
 const tool = join(bin, "DesktopProbe");
 const cli = resolve(process.argv[4] ?? join(bin, "offstage"));
-const rounds = Number(process.argv[3] ?? "4");
+const dialogs = process.argv[3] === "dialogs";
+const rounds = dialogs ? 1 : Number(process.argv[3] ?? "4");
 assert(Number.isInteger(rounds) && rounds >= 1 && rounds <= 10);
 assert(existsSync(tool) && existsSync(cli));
 const socket = join(homedir(), "Library/Application Support/Offstage/offstage.sock");
@@ -25,7 +26,7 @@ assert(!existsSync(socket), "An existing desktop service owns the socket");
 
 type Rect = { x: number; y: number; width: number; height: number };
 type Result = {
-	ok: boolean; code: string; session: string; generation: number; state: string; reservation: string;
+	ok: boolean; code: string; session: string; generation: number; state: string; reason?: string; reservation: string;
 	area: Rect; display: number; windows: { target: string; window: number; frame: Rect }[];
 	position: { x: number; y: number } | null; pressed: boolean; keysHeld: number; interruptions: number;
 	closed: boolean; reusable: boolean; cursor: boolean; pixelWidth: number; pixelHeight: number; sha256: string;
@@ -156,6 +157,35 @@ async function runCase(seat: Probe, batch: Result, round: number, scenario: "edi
 	assert.equal(rpc("status", batch.session).state, "idle");
 }
 
+async function testDialogs() {
+	const service = await start(tool, "service");
+	const seat = await start(tool, "seat");
+	for (const kind of ["dialog", "emptyDialog", "sheet"]) {
+		const task = rpc("open", undefined, { task: kind, executable: tool, strict: true, ...area });
+		const peer = await start(tool, "peer", task.display);
+		try {
+			const initial = await document(peer);
+			const { windows } = rpc("attach", task.session, { pid: peer.pid, window: initial.a.id });
+			await peer.ask(kind);
+			let state = rpc("status", task.session);
+			for (let i = 0; i < 40 && state.state === "running"; i++) {
+				await delay(100);
+				state = rpc("status", task.session);
+			}
+			assert.equal(state.state, "paused", kind);
+			assert.equal(state.reason, "UNSAFE_DIALOG", kind);
+			rpc("key", task.session, { target: windows[0].target, code: 0 }, "CONTROL_REVOKED");
+			assert.equal((await document(peer)).keys, 0);
+			log("blocked", { kind, reason: state.reason });
+		} finally { await peer.close(); }
+		assert(rpc("close", task.session).closed);
+	}
+	assert.equal(rpc("list").pixels, 0);
+	await seat.close();
+	await service.close();
+	assert(!existsSync(socket));
+}
+
 async function test() {
 	const service = await start(tool, "service");
 	const batch = rpc("reserve", undefined, { task: "Background tests", executable: tool, ...area, ttl: 90 });
@@ -205,7 +235,8 @@ async function test() {
 }
 
 try {
-	await test();
+	if (dialogs) await testDialogs();
+	else await test();
 } catch (error) {
 	const failures: unknown[] = [error];
 	for (const close of [...pending].reverse()) {

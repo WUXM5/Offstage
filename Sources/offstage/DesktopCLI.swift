@@ -29,6 +29,7 @@ final class DesktopCLI {
       drag --to-x X --to-y Y，scroll --dx X --dy Y，key --code 编码，text --stdin。
       capture [--save]，subscribe 或 record [--cursor]，frame [--after 序号]，unsubscribe 或 stop-recording。
       status，heartbeat，pause，resume，take-over，give-back，close。list、recovery 无需会话。
+      本机请求不再弹窗确认。人工暂停或操作后，请在总览中交还控制权。
     offstage desktop rpc 从标准输入读取一条 JSON 请求。offstage mcp 启用 stdio 服务。
     """, """
     offstage desktop open --task NAME (--app /path/App.app | --window ID | --executable PATH)
@@ -42,6 +43,7 @@ final class DesktopCLI {
       drag --to-x X --to-y Y, scroll --dx X --dy Y, key --code NUMBER, text --stdin.
       capture [--save], subscribe or record [--cursor], frame [--after INDEX], unsubscribe or stop-recording.
       status, heartbeat, pause, resume, take-over, give-back, close. list and recovery require no session.
+      Local requests run without a confirmation dialog. After local input or a human pause, use Hand back in Display Overview.
     offstage desktop rpc accepts one JSON request on stdin. offstage mcp serves tools over stdio.
     """) + "\n" + operations.joined(separator: " ")
 

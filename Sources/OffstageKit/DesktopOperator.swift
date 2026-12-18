@@ -111,6 +111,7 @@ extension DesktopService {
         guard !allocating else { throw DesktopError("OCCUPIED") }
         guard s.gate.phase == .manual, s.gate.pending == nil, s.gate.external == nil,
               let target = s.targets[window] else { throw DesktopError("CONTROL_REVOKED") }
+        s.controllerHandoff = nil
         do {
             try s.displayCheck(recorder)
             try target.check(s.initialArea)

@@ -214,6 +214,8 @@ final class DesktopSession {
     var movieFile: URL?
     var lastAction = ""
     var manualWindow: Int?
+    /// Generation of a controller-initiated handoff, cleared on local interaction.
+    var controllerHandoff: Int?
     var lastScan: TimeInterval = 0
     var interruptions = 0
     var endedAt: TimeInterval?

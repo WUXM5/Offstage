@@ -1,7 +1,7 @@
 import AppKit
 
-/// The caller approves repeated launches of one executable. A rebuild needs
-/// fresh approval, even if the launcher kept the same path.
+/// A reservation binds to one executable. A rebuild needs a new reservation
+/// even if the launcher kept the same path.
 struct DesktopPeerIdentity: Equatable {
     let url: URL
     private let device: UInt64

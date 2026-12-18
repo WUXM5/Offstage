@@ -3,6 +3,46 @@ import Testing
 @testable import OffstageKit
 
 struct DesktopTests {
+    @Test func sharingIndicatorNeedsAnUnambiguousButtonAndBoundWindow() {
+        let target = CGRect(x: 400, y: 200, width: 1440, height: 940)
+        let badge = CGRect(x: 412, y: 213, width: 66, height: 20)
+        func match(_ frame: CGRect, modal: Bool? = false, main: Bool? = false,
+                   focused: Bool? = false, children: Int = 1, button: Bool = true) -> SharingIndicator {
+            SharingIndicator.identify(frame: frame, targets: [target], modal: modal, main: main,
+                                      focused: focused, children: children, sharingButton: button)
+        }
+        #expect(match(badge, children: 0, button: false) == .pending)
+        #expect(match(badge) == .confirmed)
+        #expect(match(badge, button: false) == .unrelated)
+        #expect(match(badge, children: 2) == .unrelated)
+        #expect(match(badge, modal: true) == .unrelated)
+        #expect(match(badge, modal: nil) == .unrelated)
+        #expect(match(badge, main: true) == .unrelated)
+        #expect(match(badge, focused: true) == .unrelated)
+        #expect(match(badge, focused: nil) == .unrelated)
+        #expect(match(badge.offsetBy(dx: 0, dy: 100)) == .unrelated)
+        #expect(match(badge.offsetBy(dx: -20, dy: 0)) == .unrelated)
+        #expect(SharingIndicator.identify(frame: badge, targets: [], modal: false, main: false,
+                                          focused: false, children: 1, sharingButton: true) == .unrelated)
+    }
+
+    @MainActor @Test func recoveryKeepsUnconfirmedWorkUntilAcknowledged() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let service = DesktopService(recorder: Recorder(), folder: folder)
+        var entry = DesktopJournal(session: UUID())
+        entry.pendingRelease = true
+        try service.store.save(entry)
+        let id = entry.session.uuidString
+        let first = await service.handle(DesktopRequest("recover", session: id))
+        #expect(first.ok && first.desktop?["pending"] == true)
+        #expect(first.desktop?["unconfirmedRelease"] == true)
+        let acknowledged = await service.handle(DesktopRequest("recover", session: id, args: ["acknowledge": true]))
+        #expect(acknowledged.ok && acknowledged.desktop?["pending"] == false)
+        let again = await service.handle(DesktopRequest("recover", session: id))
+        #expect(again.code == "NO_RECOVERY")
+    }
+
     @Test func budgetReservesBeforeAllocating() throws {
         let ids = (0..<4).map { _ in UUID() }
         var b = DesktopBudget()
@@ -121,7 +161,7 @@ extension DesktopTests {
         try DesktopStore.prepare(folder)
         defer { try? FileManager.default.removeItem(at:folder) }
         let file = folder.appendingPathComponent("test.sock").path
-        let service = await DesktopService(recorder:Recorder(),folder:folder) { _,_ in false }
+        let service = await DesktopService(recorder:Recorder(),folder:folder)
         let server = ControlServer { req in
             var reply = ControlResponse(ok:true)
             if let cmd = req.desktop {

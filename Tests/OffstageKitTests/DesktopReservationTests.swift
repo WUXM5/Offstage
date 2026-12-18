@@ -69,9 +69,30 @@ struct DesktopReservationTests {
         try item.startClosing()
     }
 
+    @Test func controllerCannotOverrideLocalPauseOrEscape() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let service = DesktopService(recorder: Recorder(), folder: folder)
+        let session = try makeReservation().base
+        service.sessions[session.id] = session
+        let id = session.id.uuidString
+        let denied = await service.handle(DesktopRequest("take-over", session: id, credential: "wrong", generation: 1))
+        #expect(denied.code == "NOT_AUTHORIZED")
+        let handoff = await service.handle(DesktopRequest("take-over", session: id, credential: session.owner, generation: 1))
+        #expect(handoff.ok && session.gate.phase == .manual)
+        let manual = try #require(service.overview.first)
+        service.leave(manual)
+        let epoch = session.gate.generation
+        for op in ["resume", "give-back", "take-over", "click"] {
+            let response = await service.handle(DesktopRequest(op, session: id, credential: session.owner, generation: epoch))
+            #expect(response.code == "CONTROL_REVOKED")
+        }
+        #expect(session.gate.phase == .paused && session.gate.generation == epoch)
+    }
+
     @Test func idleReservationHasNoInputPathAndLeaksNoCredential() async throws {
         let item = try makeReservation()
-        let service = DesktopService(recorder: Recorder()) { _,_ in false }
+        let service = DesktopService(recorder: Recorder())
         service.reservations[item.base.id] = item
         let id = item.base.id.uuidString
         let status = await service.handle(DesktopRequest("status", session: id, credential: "wrong", generation: 1))

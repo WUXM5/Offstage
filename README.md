@@ -1,15 +1,17 @@
 # Offstage
 
-**Run background UI tests and record app demos on a virtual display on your Mac.** Offstage is a macOS menu bar app with a CLI and a local MCP server. Choose which window an agent can use, watch it work, and take over when needed.
+**Run background UI tests and record app demos on a virtual display on your Mac.** Offstage is a macOS menu bar app with a CLI and a local MCP server. Send an agent to a specific window, watch it work, and take over when needed.
 
 [Download the latest release](https://github.com/WUXM5/Offstage/releases/latest) · [Install](#install) · [Agent guide](Resources/SKILL.md) · [Run the regression tests](#desktop-regression-tests)
 
-- **Automate a window.** Use a [managed desktop](#managed-desktops-for-background-tests) to send clicks and keystrokes to an approved app, inspect controls, and capture screenshots. Each session has its own pointer state.
+- **Automate a window.** Use a [managed desktop](#managed-desktops-for-background-tests) to send clicks and keystrokes to a selected app, inspect controls, and capture screenshots. Each session has its own pointer state.
 - **Keep control.** Pause a task in Display Overview, interact with the app yourself, and hand it back when you are ready. Press Esc to leave the task paused.
 - **Run a batch.** [Reuse one display](#reuse-one-display-across-a-batch) across launches of the same test app to reduce display changes. Each process gets fresh authorization and input state.
 - **Record a demo.** Pick a window in the menu bar and click Record. Stop to put it back, or [arrange several windows](#use-a-desktop-without-recording) on one display.
 
-Offstage shares your macOS login. Connecting a display or launching an app can move windows or draw focus. Use a separate VM for tests that need global input or an isolated desktop. See [limitations](#limitations).
+**Local access changed in 0.5.2.** Any process running under your macOS account can request to view, control and record a specific window without an Offstage confirmation prompt. Run only software you trust in this account.
+
+Connecting a display or launching an app can move windows or draw focus. Use a separate VM for tests that need global input or an isolated desktop. See [limitations](#limitations).
 
 The interface and messages are in English or Simplified Chinese, following the system language.
 
@@ -84,7 +86,9 @@ An agent should drive its window independently of the system pointer using CDP o
 
 ### Managed desktops for background tests
 
-Use a matching app and CLI. The Mac user approves the exact window or application before the display is allocated. Start with a test window whose application is in the background. Copy the returned `session` and the window's `target` into the following commands.
+Use matching versions of the app and CLI. Offstage needs Screen Recording and Accessibility permissions. Each session checks its credential, target process and window before sending input.
+
+Start with a test window whose application is in the background. Copy the returned `session` and the window's `target` into the following commands.
 
 ```bash
 offstage desktop open --task "Editor test" --window 34460 --width 1512 --height 982
@@ -103,7 +107,7 @@ Use `offstage desktop help` for operations and [the agent guide](Resources/SKILL
 
 ### Reuse one display across a batch
 
-For sequential tests of the same pre-positioning executable, request a dedicated display once. The approval covers new instances of that executable. Keep the reservation ID and use a fresh session for each test.
+For sequential tests of the same pre-positioning executable, request a dedicated display once. The reservation is restricted to new instances of that executable. Keep the reservation ID and use a fresh session for each test.
 
 ```bash
 offstage desktop reserve --task "UI batch" --executable "$TEST_BINARY" --width 1920 --height 1080 --ttl 120
@@ -146,7 +150,9 @@ Releases keep the same signing identity and bundle identifier. If macOS requests
 
 - Background delivery depends on the receiving app. A posted event needs an independent outcome check. A managed desktop shares the login session. Global input tools, foreground-only shortcuts, system prompts, menu tracking, and apps that activate themselves still need an isolated desktop or VM.
 - Adding or removing a virtual display can briefly make the desktop flash or move existing windows, even when the test leaves the pointer and keyboard focus alone. Use a VM if the desktop must remain visually undisturbed.
-- `take-over` requires confirmation on the Mac and blocks agent actions. A running external action must finish first. In Display Overview, select the task and use Pause, Take over, Hand back or End task. Esc exits manual control and leaves automation paused. Ordinary recording controls retain their previous behavior. The legacy shortcut to reveal hidden task spaces is blocked while a process belongs to a managed session.
+- `take-over` pauses automation. The CLI can cancel its own handoff with `give-back` until you interact. Once you pause, take over in Display Overview, use manual input or press Esc, only **Hand back** in Display Overview can return control. Esc leaves automation paused. A running external action must finish before manual input begins.
+- Offstage pauses for application dialogs and sheets. On some versions of macOS, the system sharing indicator appears as a dialog. Offstage checks for its sharing button over a bound window. To diagnose `UNSAFE_DIALOG`, filter Console by subsystem `Offstage` and category `DesktopWindows`. The log includes the process ID, window ID, role and reason without titles or typed text.
+- The shortcut to reveal hidden task spaces is blocked while a process belongs to a managed session.
 - Offstage relies on private macOS interfaces (`CGVirtualDisplay`, and a few accessibility and window-server calls for finding windows). They may stop working after a macOS update.
 - Control targets the selected app window. It uses Accessibility and sends input to that process. Apps that require the real system pointer or foreground focus may behave differently. Support for complex input methods, system shortcuts, and auxiliary windows varies. Esc is reserved for leaving Control.
 - The display size stays fixed during recording. Resizing a window changes its layout within the captured area. Fixed-size windows can only move.
@@ -176,7 +182,10 @@ Use a disposable Apple silicon macOS VM with a logged-in desktop and Node.js 22.
 ```bash
 swift build -c release
 node Tests/Regression/run.ts .build/release 4
+node Tests/Regression/run.ts .build/release dialogs
 ```
+
+The dialog test verifies that ordinary dialogs, empty panels and sheets still pause input, even when a panel matches the system sharing indicator in size and position.
 
 Each round starts two independent AppKit processes on the same reserved display. The editor case checks pointer placement, clicks, scrolling, native typing, Unicode and a clean capture. The layout case drags while the foreground editor also drags, then resizes and restores its window. The suite checks the receiving controls and the foreground text, sampled pixels, focus, pointer, display notifications and clipboard. It rejects incomplete observations, stale grants and leaked reservations. No other application or test repository is required.
 
