@@ -63,6 +63,7 @@ offstage screen remove s1                                    # puts the windows 
 
 - `origin` is the screen's top-left corner in global coordinates. If you launch an app yourself you can open its window there directly (for Chrome: `--window-position=x,y`), so it never appears on the user's screens.
 - Arrange the windows before `start` so the video doesn't show the setup.
+- Display Overview can stay minimized during a run. Hidden read-only previews and window scans pause until the overview is visible again. Recordings and managed tasks continue. Use the CLI for current task and window state.
 - In Display Overview, the user can choose **Control** and click **Fill**, **Split**, or **Tile**, then **Restore** to undo the layout. Split places the first window on the left. Hovering previews the layout without moving windows. These controls leave the recording state unchanged.
 - **Remove the screens you create for a recording when you are done**, unless the user wants to keep them. Offstage also lists displays created by the user. Do not remove their displays. Stopping a recording leaves a standing display and its windows in place.
 - With `--screen`, `--audio` records the sound of the whole Mac.

@@ -653,9 +653,16 @@ public final class Recorder {
         guard let (stage, area) = try? desktop(id) else { return nil }
         let windows = desktopWindows(stage, in: area)
         let plan = windows.count == stage.placed.count ? stage.arranger.plan(windows, in: area.size) : nil
+        // 至少有两扇窗口时才需要从 WindowServer 查询前后顺序。
+        guard windows.count > 1 else {
+            return DesktopLayout(area: area, windows: windows, temporary: stage.temporary, arrangement: plan)
+        }
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] ?? []
-        let ranks = list.compactMap { $0[kCGWindowNumber as String] as? Int }
-        let ordered = windows.sorted { (ranks.firstIndex(of: $0.id) ?? Int.max) < (ranks.firstIndex(of: $1.id) ?? Int.max) }
+        var ranks: [Int: Int] = [:]
+        for (rank, info) in list.enumerated() {
+            if let id = info[kCGWindowNumber as String] as? Int { ranks[id] = rank }
+        }
+        let ordered = windows.sorted { (ranks[$0.id] ?? Int.max) < (ranks[$1.id] ?? Int.max) }
         return DesktopLayout(area: area, windows: ordered, temporary: stage.temporary, arrangement: plan)
     }
 

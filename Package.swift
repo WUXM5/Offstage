@@ -18,6 +18,7 @@ let package = Package(
         // Verification tool. No host input generator. Never copied into the app bundle.
         .executableTarget(name: "DesktopProbe", dependencies: ["OffstageKit"], path: "Tests/DesktopProbe"),
         .testTarget(name: "OffstageKitTests", dependencies: ["OffstageKit"]),
+        .testTarget(name: "OffstageAppTests", dependencies: ["OffstageApp"]),
     ],
     swiftLanguageModes: [.v5]
 )

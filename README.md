@@ -43,6 +43,8 @@ Click the menu bar icon, pick a window, and click Record. Stop from the same pan
 6. Drag a window by its title bar to another standing display or **This Mac**. The return arrow sends one window back. The display menu lets you rename the display, return all its windows, or remove it.
 7. **Record** captures the display. Closing the overview or monitor lets the recording continue. **Stop** keeps the display and layout. Stop before removing a display.
 
+When Display Overview is minimized or fully covered, it pauses its read-only previews and window scans. Bring the window back to refresh them. Recordings, running agent tasks and separate monitors continue independently.
+
 ## For AI agents
 
 In Settings, under For AI Agents, click Install next to the command line or an agent. Offstage links `~/.local/bin/offstage` and copies its skill file to `~/.claude/skills/offstage` (Claude Code) and `~/.agents/skills/offstage` (Codex, pi), for the agents found on the Mac. Settings shows which ones are installed. Installed skill files are refreshed when Offstage is updated.

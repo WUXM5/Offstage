@@ -60,7 +60,7 @@ public final class Preview: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     /// （2026-12-06 虚拟机里面板上的小画面一直黑过）。已经来过帧、或者已经停了，就不动。
     @MainActor
     public func seed(_ source: PreviewSource, width: Int? = nil) async {
-        guard let owner = stream else { return }
+        guard let owner = stream, !live, !Task.isCancelled else { return }
         let still = try? await SCScreenshotManager.captureImage(contentFilter: source.filter, configuration: Self.config(source, fps: 1, width: width))
         if let still, stream === owner, !live { layer.contents = still }
     }
@@ -69,6 +69,7 @@ public final class Preview: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     public func stop() {
         stream?.stopCapture { _ in }
         stream = nil
+        layer.contents = nil
         live = false
     }
 

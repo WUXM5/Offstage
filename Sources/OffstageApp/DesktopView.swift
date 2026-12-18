@@ -2,6 +2,33 @@ import AppKit
 import SwiftUI
 import OffstageKit
 
+/// 只观察总览所在的窗口。应用前台状态无法区分总览、菜单和独立监视窗。
+private struct OverviewVisibility: NSViewRepresentable {
+    let state: DesktopState
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) { view.state = state }
+
+    final class Probe: NSView {
+        weak var state: DesktopState?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let notes = NotificationCenter.default
+            notes.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+            guard let window else { return }
+            notes.addObserver(self, selector: #selector(changed), name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            changed()
+        }
+
+        @objc private func changed() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let window else { return }
+                state?.setExposed(window.occlusionState.contains(.visible))
+            }
+        }
+    }
+}
+
 struct DesktopView: View {
     @ObservedObject var state: DesktopState
     @EnvironmentObject private var m: AppModel
@@ -20,21 +47,25 @@ struct DesktopView: View {
             VStack(spacing: 0) {
                 if !state.expanded { strip; Divider() }
                 if let task = state.current.flatMap(m.managed) {
-                    ManagedDesktopView(state:state, task:task)
+                    if state.exposed || task.manual {
+                        ManagedDesktopView(state:state, task:task)
+                    }
                 } else if let id = state.current, let layout = state.layout {
                     toolbar(id, layout)
                     GeometryReader { geo in
                         let frame = DesktopGeometry(layout.area.size).image(in: geo.size)
-                        DesktopCanvas(state: state, id: id, layout: layout, control: state.canControl(id))
-                            .id(id)
-                            .frame(width: frame.width, height: frame.height)
-                            .overlay {
-                                if previewLayout, state.canControl(id), !m.busy, state.prompt == nil,
-                                   let plan = layout.arrangement, plan.showsPreview {
-                                    placementPreview(plan, scale: frame.width / layout.area.width)
+                        if state.exposed || state.canControl(id) {
+                            DesktopCanvas(state: state, id: id, layout: layout, control: state.canControl(id))
+                                .id(id)
+                                .frame(width: frame.width, height: frame.height)
+                                .overlay {
+                                    if previewLayout, state.canControl(id), !m.busy, state.prompt == nil,
+                                       let plan = layout.arrangement, plan.showsPreview {
+                                        placementPreview(plan, scale: frame.width / layout.area.width)
+                                    }
                                 }
-                            }
-                            .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                                .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                        }
                     }.padding(.horizontal, 14)
                     footer(id, layout)
                 } else {
@@ -46,6 +77,7 @@ struct DesktopView: View {
         .foregroundStyle(Theme.text)
         .frame(minWidth: 820, minHeight: 515)
         .ignoresSafeArea(.container, edges: .top)
+        .background(OverviewVisibility(state: state))
         .overlay(alignment: .bottom) {
             if let notice = m.notice {
                 HStack {
@@ -64,7 +96,8 @@ struct DesktopView: View {
         .onChange(of: m.byAgent) { state.sync() }
         .onChange(of: state.current) { filter = "" }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in state.reload() }
-        .task {
+        .task(id: shouldPoll) {
+            guard shouldPoll else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(650))
                 if !Task.isCancelled, !m.busy {
@@ -75,9 +108,14 @@ struct DesktopView: View {
         }
     }
 
+    private var shouldPoll: Bool {
+        state.exposed && (!m.screens.isEmpty || state.current != nil)
+    }
+
     private var filtered: [WindowInfo] {
-        state.local.filter { w in
-            !m.recorder.busyWindows.contains(w.id) && (filter.isEmpty || w.title.localizedCaseInsensitiveContains(filter)
+        let busy = m.unavailableWindows
+        return state.local.filter { w in
+            !busy.contains(w.id) && (filter.isEmpty || w.title.localizedCaseInsensitiveContains(filter)
                 || w.app.localizedCaseInsensitiveContains(filter))
         }
     }
@@ -276,11 +314,11 @@ struct DesktopView: View {
             VStack(spacing: 8) {
                 ZStack {
                     Theme.bezel
-                    if let id {
+                    if let id, state.exposed {
                         if let task = m.managed(id) {
                             ManagedPreview(task: task, thumbnail:true).allowsHitTesting(false)
                         } else { LiveTile(inOverview: true, id: id).allowsHitTesting(false) }
-                    } else {
+                    } else if id == nil {
                         HStack(spacing: -5) {
                             if filtered.isEmpty { Image(systemName: "laptopcomputer").foregroundStyle(.white) }
                             ForEach(filtered.prefix(3)) { w in icon(w.pid, 30) }

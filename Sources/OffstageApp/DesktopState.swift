@@ -41,6 +41,7 @@ final class DesktopState: ObservableObject {
     @Published private(set) var local: [WindowInfo] = []
     @Published private(set) var thumbs: [Int: NSImage] = [:]
     @Published private(set) var layout: DesktopLayout?
+    @Published private(set) var exposed = true
     private var approval: String?
     private var visible = false
     private var refresh: Task<Void, Never>?
@@ -117,6 +118,19 @@ final class DesktopState: ObservableObject {
         reload()
     }
 
+    // 暂时被遮住时保留选择和控制权。关闭窗口才走 disappear。
+    func setExposed(_ value: Bool) {
+        guard value != exposed else { return }
+        exposed = value
+        if value, visible {
+            updateLayout()
+            reload()
+        } else {
+            refresh?.cancel()
+            refresh = nil
+        }
+    }
+
     func disappear() {
         visible = false
         viewOnly()
@@ -142,11 +156,14 @@ final class DesktopState: ObservableObject {
     func updateLayout() {
         let value = current.flatMap { model.managed($0)?.layout ?? model.recorder.layout($0) }
         if layout != value { layout = value }
-        if !((value?.windows ?? []).contains { $0.id == focused }) { focused = value?.windows.first?.id }
+        // @Published 即使重复写 nil 也会让整张总览重绘。
+        if let focused, value?.windows.contains(where: { $0.id == focused }) == true { return }
+        let next = value?.windows.first?.id
+        if focused != next { focused = next }
     }
 
     func reload() {
-        guard visible else { return }
+        guard visible, exposed else { return }
         refresh?.cancel()
         refresh = Task {
             try? await Task.sleep(for: .milliseconds(100))
@@ -154,8 +171,9 @@ final class DesktopState: ObservableObject {
             let rows = await Task.detached { Windows.list() }.value
             guard !Task.isCancelled else { return }
             let busy = model.unavailableWindows
-            local = rows.filter { !busy.contains($0.id) }
-            let shots = await Snapshot.windows(local.map(\.id), width: 340)
+            let next = rows.filter { !busy.contains($0.id) }
+            if local != next { local = next }
+            let shots = await Snapshot.windows(next.map(\.id), width: 340)
             guard !Task.isCancelled else { return }
             let ids = Set(local.map(\.id))
             thumbs = thumbs.filter { ids.contains($0.key) }.merging(shots.mapValues {
