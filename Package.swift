@@ -15,6 +15,8 @@ let package = Package(
         .executableTarget(name: "VDRecApp", dependencies: ["VDRecKit", .product(name: "Sparkle", package: "Sparkle")], path: "Sources/VDRecApp"),
         // 给人和 AI agent 用的命令行，放在 App 包里
         .executableTarget(name: "vdrec", dependencies: ["VDRecKit"], path: "Sources/vdrec"),
+        // Verification tool. No host input generator. Never copied into the app bundle.
+        .executableTarget(name: "DesktopProbe", dependencies: ["VDRecKit"], path: "Tests/DesktopProbe"),
         .testTarget(name: "VDRecKitTests", dependencies: ["VDRecKit"]),
     ],
     swiftLanguageModes: [.v5]

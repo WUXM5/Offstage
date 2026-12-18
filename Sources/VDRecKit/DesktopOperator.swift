@@ -1,0 +1,144 @@
+import AppKit
+import ScreenCaptureKit
+
+/// Read-only projection for the local operator. No credentials or AX handles.
+package struct DesktopOverview: Identifiable, Equatable {
+    package let id: String
+    package let screen: String
+    package let name: String
+    package let application: String
+    package let phase: String
+    package let generation: Int
+    package let layout: DesktopLayout
+    package let point: CGPoint?
+    package let lastAction: String
+    package let reason: String?
+    package let inFlight: Bool
+    package let recording: Bool
+    package let subscribed: Bool
+    package var manual: Bool { phase == "manual" }
+    package var canStop: Bool { phase != "closing" && phase != "closed" }
+}
+
+extension DesktopService {
+    package enum OperatorAction { case pause, takeOver, leave, handBack, stop, record, finishMovie }
+
+    package var overview: [DesktopOverview] {
+        sessions.values.filter { $0.endedAt == nil }.sorted { $0.opened < $1.opened }.map { s in
+            let order = (CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],0) as? [[String:Any]])?
+                .compactMap { $0[kCGWindowNumber as String] as? Int } ?? []
+            let targets = s.targets.values.sorted { (order.firstIndex(of:$0.number) ?? Int.max) < (order.firstIndex(of:$1.number) ?? Int.max) }
+            let windows = targets.map { target in
+                DesktopWindow(id:target.number,pid:target.pid,title:target.title.isEmpty ? "#\(target.number)" : target.title,
+                    frame:target.frame.offsetBy(dx:-s.initialArea.minX,dy:-s.initialArea.minY),resizable:false)
+            }
+            return DesktopOverview(id:s.id.uuidString,screen:s.screen,name:s.task,application:s.app?.localizedName ?? "",
+                phase:s.gate.phase.rawValue,generation:s.gate.generation,
+                layout:DesktopLayout(area:s.initialArea,windows:windows,temporary:true,arrangement:nil),
+                point:s.device?.position,lastAction:s.lastAction,reason:s.gate.reason,
+                inFlight:s.gate.pending != nil || s.gate.external != nil,
+                recording:s.movieFile != nil,subscribed:s.stream != nil)
+        }
+    }
+
+    private func current(_ snapshot: DesktopOverview) throws -> DesktopSession {
+        guard let key = UUID(uuidString:snapshot.id), let s = sessions[key], s.endedAt == nil,
+              s.gate.generation == snapshot.generation else { throw DesktopError("CONTROL_REVOKED") }
+        return s
+    }
+
+    /// The monitor includes exactly the windows for which this session has a
+    /// verified binding. Never fall back to a whole-screen filter.
+    package func monitor(_ snapshot: DesktopOverview) async throws -> PreviewSource {
+        let s = try current(snapshot)
+        let content = try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
+        try s.displayCheck(recorder)
+        guard let display = content.displays.first(where: { $0.displayID == s.display }),
+              !snapshot.layout.windows.isEmpty, s.endedAt == nil else { throw DesktopError("DISPLAY_CHANGED") }
+        let windows = try snapshot.layout.windows.map { item -> SCWindow in
+            guard let target = s.targets[item.id], item.pid == target.pid,
+                  let found = content.windows.first(where: { Int($0.windowID) == item.id && $0.owningApplication?.processID == item.pid }),
+                  found.frame == target.frame else { throw DesktopError("STALE_TARGET") }
+            try target.check(s.initialArea,background:false)
+            return found
+        }
+        let filter = SCContentFilter(display:display,including:windows)
+        let origin = CGDisplayBounds(s.display).origin
+        return PreviewSource(filter:filter,rect:s.initialArea.offsetBy(dx:-origin.x,dy:-origin.y),size:s.initialArea.size,showsCursor:false)
+    }
+
+    package func leave(_ item: DesktopOverview) {
+        guard let s = try? current(item), s.gate.phase == .manual else { return }
+        interrupt(s, reason:"PAUSED",human:true)
+    }
+
+    @discardableResult
+    package func operate(_ action: OperatorAction, on item: DesktopOverview, window: Int? = nil) async throws -> String? {
+        let s = try current(item)
+        switch action {
+        case .pause:
+            guard s.gate.phase == .running else { throw DesktopError("CONTROL_REVOKED") }
+            interrupt(s, reason:"PAUSED",human:true)
+        case .takeOver: try takeOver(s)
+        case .leave: leave(item)
+        case .handBack:
+            if s.gate.phase == .manual { leave(item) }
+            try resume(s,human:true)
+        case .stop:
+            return try await close(s)["movie"]?.text
+        case .record:
+            guard let window, let target = s.targets[window] else { throw DesktopError("STALE_TARGET") }
+            _ = try await dispatch(DesktopRequest("record",generation:s.gate.generation,
+                args:["target":.string(target.ref),"cursor":true]),session:s)
+        case .finishMovie:
+            guard s.movieFile != nil else { throw DesktopError("NO_STREAM") }
+            if s.gate.phase == .running {
+                return try await dispatch(DesktopRequest("stop-recording",generation:s.gate.generation),session:s)["movie"]?.text
+            }
+            guard s.gate.phase == .paused || s.gate.phase == .manual, s.gate.pending == nil else { throw DesktopError("OCCUPIED") }
+            if let stream = s.stream { s.finishingFeed = stream.stop(); s.stream = nil; s.streamTarget = nil }
+            let result = try await finishFeed(s)
+            onChange?()
+            return result["movie"]?.text
+        }
+        return nil
+    }
+
+    /// Local events are scoped through the same process/window binding as agent
+    /// input. A delayed NSView callback cannot inject after a handback.
+    package func manualInput(_ action: VirtualInput.Action, window: Int, on item: DesktopOverview) throws {
+        let s = try current(item)
+        guard !allocating else { throw DesktopError("OCCUPIED") }
+        guard s.gate.phase == .manual, s.gate.pending == nil, s.gate.external == nil,
+              let target = s.targets[window] else { throw DesktopError("CONTROL_REVOKED") }
+        do {
+            try s.displayCheck(recorder)
+            try target.check(s.initialArea)
+            if s.manualWindow != window {
+                guard s.device?.pressed != true, s.device?.keysHeld ?? 0 == 0 else { throw DesktopError("INVALID_SEQUENCE") }
+                s.releaseInput()
+                s.device = try VirtualInput(recorder:recorder,screen:s.screen,pid:target.pid,window:window)
+                s.pointerTarget = target.ref
+                s.manualWindow = window
+            }
+            guard let device = s.device, let lease = device.lease else { throw DesktopError("CONTROL_REVOKED") }
+            switch action {
+            case .keyDown, .keyUp, .text: try target.checkKeyFocus()
+            default: break
+            }
+            try perform(action, device:device, lease:lease, session:s)
+            updateCursor(s,target)
+        } catch {
+            interrupt(s, reason:Self.failure(error).code,human:true)
+            throw Self.failure(error)
+        }
+    }
+
+    package func releaseManualInput(on item: DesktopOverview) {
+        guard let s = try? current(item), s.gate.phase == .manual else { return }
+        s.releaseInput()
+        do { try store.save(s.journal) }
+        catch { interrupt(s, reason:"RECOVERY_WRITE_FAILED",human:true) }
+        if s.journal.pendingRelease { interrupt(s,reason:"RELEASE_UNKNOWN",human:true) }
+    }
+}

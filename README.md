@@ -69,6 +69,45 @@ Each command prints one line of JSON. On failure it has `"ok": false` and an `er
 
 An agent should drive its window independently of the system pointer using CDP or Playwright, accessibility actions, AppleScript, `simctl`, `tmux send-keys`.
 
+### Managed desktops for background tests (experimental, source build)
+
+Use a matching app and CLI. The Mac user approves the exact window or application before the display is allocated. Start with a test window whose application is in the background. Copy the returned `session` and the window's `target` into the following commands.
+
+```bash
+vdrec desktop open --task "Editor test" --window 34460 --width 1512 --height 982
+vdrec desktop bind "$SESSION"
+vdrec desktop capabilities "$SESSION" --target "$TARGET"
+vdrec desktop capture "$SESSION" --target "$TARGET" --save
+vdrec desktop move "$SESSION" --target "$TARGET" --x 650 --y 425
+vdrec desktop click "$SESSION" --target "$TARGET" --request step-1
+vdrec desktop pause "$SESSION"
+vdrec desktop close "$SESSION"
+```
+
+For a fresh instance, open with `--app /absolute/path/Example.app --follow`, then use `launch` instead of `bind`. VDRec preserves window sizes. Ordinary apps may appear or activate before placement. An app with verified pre-show placement can use `--executable /absolute/path --strict` and `attach --pid PID --window ID` after it launches on the returned display. After its last operation the launcher calls `vdrec desktop prepare-exit "$SESSION"`, quits its process and closes the session.
+
+Use `vdrec desktop help` for operations and [the agent guide](Resources/SKILL.md#managed-desktops) for observation, interruption and recovery. The optional `vdrec mcp` process offers session, window, input and capture tools over stdio. Start VDRec first. The MCP process holds its own grants in memory.
+
+### Reuse one display across a batch
+
+For sequential tests of the same pre-positioning executable, request a dedicated display once. The approval covers new instances of that executable. Keep the reservation ID and use a fresh session for each test.
+
+```bash
+vdrec desktop reserve --task "UI batch" --executable "$TEST_BINARY" --width 1920 --height 1080 --ttl 120
+# Set RESERVATION to the returned session ID.
+vdrec desktop acquire "$RESERVATION" --task "Case 1" --executable "$TEST_BINARY"
+# Set SESSION to the new session ID. Launch the peer on the returned display.
+vdrec desktop attach "$SESSION" --pid "$PID" --window "$WINDOW"
+# Run the test, then withdraw input before quitting the peer.
+vdrec desktop prepare-exit "$SESSION"
+# Once that process has exited, close the child and check reusable.
+vdrec desktop close "$SESSION"
+# Repeat from acquire. After the last child closes, release the display.
+vdrec desktop close "$RESERVATION"
+```
+
+The idle display counts against the display and pixel limits. Only one session can use it at a time. An interrupted or unclean session blocks further reuse. The reservation expires after the specified idle period (90 seconds by default), which restarts on each child close. Use `desktop list` to inspect reservations. Initial connection and final removal can still cause visible changes to the Mac's desktop.
+
 ## Updates
 
 VDRec checks for a new version every hour and downloads it in the background ([Sparkle](https://sparkle-project.org)). When one is ready, it asks before installing, at a moment that doesn't get in your way: when you open Settings, or after five minutes without keyboard or mouse input. It never asks or restarts while it is recording or holding a virtual screen. You can also check by hand in Settings.
@@ -79,6 +118,7 @@ Releases are always signed with the same certificate, so macOS keeps the Screen 
 
 ## How it works
 
+- **Managed desktops.** A task reserves an empty screen or creates a dedicated display. The initial limit is three sessions and 24 million physical pixels including menu-bar space. One process can belong to only one task. Closing a parallel session releases its windows immediately. To prevent macOS from moving other active windows, VDRec parks its empty display until all managed sessions and explicit reservations end. Parked displays count toward the budget and can be reused for a new grant of the same size. An Accessibility observer and periodic checks discover matching windows. The task's pointer starts unset. Its coordinates are logical points from the display area's top left. Each native event targets one process and is checked against the original window. Clean captures and optional preview or demo output use single-window filters. A demo can draw the task pointer without moving the system cursor.
 - **Recording one window.** The private CoreGraphics class `CGVirtualDisplay` creates a HiDPI display 80 points taller than the window. VDRec moves and resizes the window with the Accessibility API, then ScreenCaptureKit records only that window's app, cropped to the window, and `SCRecordingOutput` writes H.264 or HEVC. When you stop, the window goes back to where it was and the display is removed. A window that can't be resized is recorded at its own size. The window stays on a real display the whole time, so the app keeps drawing at full frame rate.
 - **Where the virtual display goes.** macOS attaches a new display to the right of the main one and pushes other screens aside, so a virtual display could end up between two monitors and the pointer would have to cross an invisible screen to get from one to the other. VDRec puts the other screens back where they were and moves its display outside the bottom-right corner of the screen that reaches furthest right and down, where it touches only that corner. If displays are plugged in, unplugged or rearranged while it exists, VDRec moves it there again.
 - **Finding windows.** The Accessibility API only lists the windows on the current desktop. VDRec also finds windows on other desktops and in full-screen spaces by probing the app's accessibility element ids (the approach AltTab uses), and keeps only windows that are on some desktop, which leaves out windows an app keeps hidden.
@@ -91,11 +131,15 @@ Releases are always signed with the same certificate, so macOS keeps the Screen 
 
 ## Limitations
 
+- Background delivery depends on the receiving app. A posted event needs an independent outcome check. A managed desktop shares the login session. Global input tools, foreground-only shortcuts, system prompts, menu tracking, and apps that activate themselves still need an isolated desktop or VM.
+- Adding or removing a virtual display can briefly make the desktop flash or move existing windows, even when the test leaves the pointer and keyboard focus alone. Use a VM if the desktop must remain visually undisturbed.
+- `take-over` requires confirmation on the Mac and blocks agent actions. A running external action must finish first. In Display Overview, select the task and use Pause, Take over, Hand back or End task. Esc exits manual control and leaves automation paused. Ordinary recording controls retain their previous behavior. The legacy shortcut to reveal hidden task spaces is blocked while a process belongs to a managed session.
 - VDRec relies on private macOS interfaces (`CGVirtualDisplay`, and a few accessibility and window-server calls for finding windows). They may stop working after a macOS update.
 - Control targets the selected app window. It uses Accessibility and sends input to that process. Apps that require the real system pointer or foreground focus may behave differently. Support for complex input methods, system shortcuts, and auxiliary windows varies. Esc is reserved for leaving Control.
 - The display size stays fixed during recording. Resizing a window changes its layout within the captured area. Fixed-size windows can only move.
 - Only ego lite draws an agent cursor. In other apps the video shows no pointer unless the automation tool draws one.
-- The virtual display touches your screens only at one corner. Whether a fast flick of the pointer into that corner can get onto it has not been tested.
+- A virtual display touches your screens only at one corner. Whether a fast flick of the pointer into that corner can get onto it has not been tested.
+- macOS can restore a previously hidden window when it recognizes a display. Review the windows on a persistent screen before recording the entire display.
 - Windows on other desktops are found among the first 1000 accessibility elements of an app. A long-running app that has opened very many windows may have windows VDRec can't find until you switch to their desktop.
 - macOS writes a video frame only when the picture changes. If nothing changes at the end of a recording, some players show the video as ending at the last change.
 - H.264 files at 2× are large; the bitrate is chosen by macOS. In one 10-second test of a 1280×720 window with changing text, H.264 at 2× was 39 MB, HEVC at 2× 8 MB, and H.264 at 1× 15 MB.
@@ -109,6 +153,8 @@ Requires the Xcode command line tools (Swift 6).
 ```bash
 bash scripts/build-app.sh   # dist/VDRec.app and dist/VDRec-<version>.dmg (arm64 + x86_64)
 ```
+
+`swift test` runs the unit tests. The separate `DesktopProbe` test executable is excluded from the app bundle. Its host mode can create and remove a dedicated test display. Native input generation and window placement in the probe require a disposable macOS guest. The probe’s unattended test service is restricted to a guest.
 
 A build you make yourself is ad-hoc signed unless `VDREC_SIGN_IDENTITY` names a code signing certificate in your keychain, so macOS asks for the permissions again after every rebuild. It doesn't update itself: only release builds set `VDREC_UPDATE_FEED`.
 

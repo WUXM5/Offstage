@@ -1,9 +1,11 @@
 ---
 name: vdrec
-description: Record a video of any app window on this Mac (a browser, an Electron app, a simulator, a terminal, or an ego lite task space with its agent overlay) on an invisible virtual display, without taking over the user's screen. Use when the user asks you to record, screen-record, 录屏, 录制, or make a demo video of work you do in a window.
+description: Manage a scoped virtual desktop for approved background UI tests with vdrec desktop, or record a video of any app window on this Mac (a browser, an Electron app, a simulator, a terminal, or an ego lite task space with its agent overlay) on an invisible virtual display, without taking over the user's screen. Use when the user asks you to record, screen-record, 录屏, 录制, or make a demo video of work you do in a window.
 ---
 
 # vdrec
+
+Use the [managed desktop workflow](#managed-desktops) for scoped automation. For a regular recording, use the existing commands below.
 
 `vdrec` asks the VDRec app to record a window. VDRec moves the window onto an invisible virtual display, records only that window, and puts it back when you stop. The user's own screens are not used, and the window is never covered by other windows.
 
@@ -93,3 +95,24 @@ When the space is not open on screen, VDRec opens it in its own window: it bring
 - "ego lite is not running" or no ego window on screen: ask the user to open ego lite; VDRec needs one ego window on screen to open the Spaces overview.
 - If the recorded window closes, VDRec stops that recording by itself and keeps the video.
 - Do not record windows that show secrets unless the user asked for it.
+
+## Managed desktops
+
+This experimental feature needs a matching source build of VDRec and its CLI. The Mac user approves the target. Do not automate the approval prompt. A managed desktop shares the user's login, focus and system permissions. Keep tests requiring global input, app activation, native menu tracking or clipboard assertions in a separate VM.
+
+Connecting or disconnecting a display can cause visible flashes or window rearrangement. When the user needs an undisturbed desktop, run the test in a VM. Report visible changes separately from pointer movement and keyboard focus.
+
+For a batch of cooperating test processes, the CLI can reuse a dedicated display. Run `vdrec desktop reserve --task NAME --executable PATH --width W --height H --ttl 120` once. The returned session ID identifies the reservation. The Mac user approves successive instances of that executable. Only use it for the approved batch.
+
+- Before each launch run `vdrec desktop acquire RESERVATION --task CASE --executable PATH`. Use the new session ID for that case only. Place the peer and attach as described below. Never send input to the reservation.
+- Call `prepare-exit`, quit the peer and confirm exit, then close the child. Proceed only on `closed: true` and `reusable: true`. A refusal, interruption, unexpected display change, or unresolved cleanup must stop the batch. Do not silently allocate another screen.
+- The reservation owner runs `vdrec desktop close RESERVATION` after the last case. An idle reservation expires after the specified TTL and continues to consume one slot until released. Check `desktop list` for `reservations`, `parked` and `pixels`. Explicit reservations and regular sessions have independent lifetimes.
+
+1. `vdrec desktop open --task NAME --window ID` borrows one exact window. Follow with `vdrec desktop bind SESSION`. Alternatively use `--app /path/App.app [--follow] [--title SUBSTRING]` and then `launch SESSION` for a fresh instance. Ordinary windows may appear before placement. For a pre-positioning launcher, use `--executable /path/to/binary --strict`, have the launcher place the new process at the returned display and area, then `attach SESSION --pid PID --window ID`. Strict admission checks the supplied instance and current containment. The launcher must independently attest its first frame.
+2. Use `--width W --height H` on open or borrow an idle screen with `--screen s1`. Do not mix these options. The default lease lasts 90 seconds. Send `heartbeat SESSION` during waits. Expiry pauses input and starts a 30-second cleanup grace period. Use `status SESSION` after a change of control and re-observe with `windows SESSION`. Obtain the current target from that response. A previous generation cannot authorize an action.
+3. Run `capabilities SESSION --target REF` and `controls SESSION --target REF` before choosing an input path. `move` and `relative` take `--x` and `--y` in display points. `position` returns only the task's own pointer. `down`, `up`, `click` and `scroll --dx 0 --dy -60` use that position. `drag --to-x 410 --to-y 260` stays in one window. Use `key --code 0` for a macOS key code, or pipe UTF-8 directly into `text SESSION --target REF --stdin`. The text is sent without the clipboard. Use `press --control ID` or `set-value --control ID --stdin` only for accessibility tests. These test a different path from native clicks.
+4. `capture SESSION --target REF [--save]` returns a clean PNG inline or a private file path. Pass `--capture ID` to interpret coordinates in that PNG's pixels. Re-observe after acting, after a layout change or after 10 seconds. `subscribe` starts a preview. Poll `frame SESSION --target REF --after INDEX` for the latest JPEG. Stop with `unsubscribe`. For an explicit H.264 demo use `record SESSION --target REF [--cursor] [--fps 20]` and `stop-recording SESSION`. The optional cursor belongs to this session. Preview and recording share one stream. These frames are unsuitable for pixel assertions.
+5. Give each action a unique `--request ID` and pass the observed `--generation N`. On an uncertain outcome inspect `action SESSION --id ID`. Never retry with a new ID without checking the effect. A posted event does not prove receipt. For a text control pipe the expected value into `verify SESSION --id ID --target REF --control CONTROL --stdin`. Check the returned effect. Preserve unknown interference as unknown.
+6. `pause` revokes pending input. `take-over` and `give-back` require the Mac user's approval. The local operator can also take over from Display Overview. Esc leaves the session paused. Only resume a non-human pause after identifying its cause. `close SESSION` returns borrowed windows and releases its display. In parallel runs, the response field `displayParked` reports an empty task display retained to avoid rearranging active screens. `list` reports the parked IDs and total physical pixel budget in use. An empty display of the same size may be reused with fresh authorization. The last close disconnects the parked displays once no session or reservation needs the current layout. A peer launcher calls `prepare-exit SESSION` before quitting its own process, then closes the session once the process exits. Preparing to exit permanently withdraws input. If cleanup needs attention, inspect status and retry close after resolving the cause. After restarting, `recovery` lists unresolved journal entries. `recover SESSION` requires human review. Do not dismiss an unknown release or recording without verification.
+
+`vdrec desktop rpc` accepts a single line like `{"op":"windows","session":"…","generation":1,"args":{}}`. The CLI keeps local grants in a private directory. Do not print or share those files. `vdrec mcp` is an optional local stdio server with separate in-memory grants. Its four tools accept the same operation structure. It cannot reuse an existing CLI session. Close tasks before disconnecting.

@@ -19,7 +19,9 @@ struct DesktopView: View {
             }
             VStack(spacing: 0) {
                 if !state.expanded { strip; Divider() }
-                if let id = state.current, let layout = state.layout {
+                if let task = state.current.flatMap(m.managed) {
+                    ManagedDesktopView(state:state, task:task)
+                } else if let id = state.current, let layout = state.layout {
                     toolbar(id, layout)
                     GeometryReader { geo in
                         let frame = DesktopGeometry(layout.area.size).image(in: geo.size)
@@ -275,7 +277,9 @@ struct DesktopView: View {
                 ZStack {
                     Theme.bezel
                     if let id {
-                        LiveTile(inOverview: true, id: id).allowsHitTesting(false)
+                        if let task = m.managed(id) {
+                            ManagedPreview(task: task, thumbnail:true).allowsHitTesting(false)
+                        } else { LiveTile(inOverview: true, id: id).allowsHitTesting(false) }
                     } else {
                         HStack(spacing: -5) {
                             if filtered.isEmpty { Image(systemName: "laptopcomputer").foregroundStyle(.white) }

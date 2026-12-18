@@ -100,6 +100,9 @@ final class AppModel: ObservableObject {
 
     @Published var recordings: [RecordingInfo] = []
     @Published var screens: [ScreenInfo] = []
+    @Published private(set) var tasks: [DesktopOverview] = []
+    func managed(_ id: String) -> DesktopOverview? { tasks.first { $0.id == id } }
+    var unavailableWindows: Set<Int> { recorder.busyWindows.union(tasks.flatMap { $0.layout.windows.map(\.id) }) }
     /// agent 用命令行发起的那几段
     @Published var byAgent: Set<String> = []
     /// 已经点了停止、还没停完的
@@ -131,11 +134,19 @@ final class AppModel: ObservableObject {
     @Published var audio: Bool { didSet { UserDefaults.standard.set(audio, forKey: "audio") } }
 
     let recorder = Recorder()
+    lazy var desktops = DesktopService(recorder: recorder) { task, scope in
+        let alert = NSAlert()
+        alert.messageText = L("允许这次虚拟桌面操作吗？", "Allow this desktop request?")
+        alert.informativeText = "\(task)\n\(scope)\n\n" + L("允许读取窗口、发送输入和按需录制。普通应用启动时可能出现在前台。", "Allows window capture, input and requested recordings. Standard apps may appear in front when launched.")
+        alert.addButton(withTitle: L("取消", "Cancel"))
+        alert.addButton(withTitle: L("允许", "Allow"))
+        return alert.runModal() == .alertSecondButtonReturn
+    }
     lazy var desktop = DesktopState(model: self)
     @Published var screenNames: [String: String] = [:]
 
     var desktopIDs: [String] {
-        screens.map(\.id) + recordings.filter { $0.screen == nil }.map(\.id)
+        tasks.map(\.id) + screens.map(\.id) + recordings.filter { $0.screen == nil }.map(\.id)
     }
 
     func recordingOn(_ id: String) -> RecordingInfo? {
@@ -143,6 +154,7 @@ final class AppModel: ObservableObject {
     }
 
     func screenName(_ id: String) -> String {
+        if let task = managed(id) { return task.name }
         if let name = screenNames[id] { return name }
         if let r = recordingOn(id), r.screen == nil { return r.target }
         return L("虚拟屏 ", "Display ") + String(id.dropFirst())
@@ -175,6 +187,20 @@ final class AppModel: ObservableObject {
         Installer.syncInstalledSkills()
         refreshAgentStatus()
         loadRecents()
+        startControl()
+    }
+
+    func startControl() {
+        desktops.onChange = { [weak self] in
+            guard let self else { return }
+            let next = self.desktops.overview
+            guard next != self.tasks else { return }
+            let layoutChanged = self.tasks.map(\.layout) != next.map(\.layout) || self.tasks.map(\.id) != next.map(\.id)
+            self.tasks = next
+            if layoutChanged { self.desktop.sync() }
+            else { self.desktop.syncControl() }
+            self.sync()
+        }
         recorder.onChange = { [weak self] in self?.sync() }
         recorder.onFinish = { [weak self] info, res in
             self?.finished = FinishedItem(url: res.output, seconds: res.seconds, bytes: res.bytes, width: res.width, height: res.height,
@@ -206,12 +232,12 @@ final class AppModel: ObservableObject {
         }
         if screens != recorder.screens {
             screens = recorder.screens
-            screenNames = screenNames.filter { key, _ in screens.contains { $0.id == key } }
+            screenNames = screenNames.filter { key, _ in screens.contains { $0.id == key } || recorder.hasStandingDisplay(key) }
             changed = true
         }
         // 停录后窗口要过一会儿才放回来：按「哪些窗口在虚拟屏上」也看一遍
-        if held != recorder.busyWindows {
-            held = recorder.busyWindows
+        if held != unavailableWindows {
+            held = unavailableWindows
             changed = true
         }
         // agent 用命令行开录、停录、摆窗口时面板可能正开着：能选的对象跟着变
@@ -257,7 +283,7 @@ final class AppModel: ObservableObject {
             agentSpaces = spaces.filter { $0.createdBy == "agent" && !$0.name.isEmpty }.map(\.name)
         }
         // 已经在虚拟屏上（在录或摆着）的不再列
-        let busy = recorder.busyWindows
+        let busy = unavailableWindows
         let inUse = Set(recordings.map(\.target))
         let open = Set(windows.filter { $0.pid == ego }.map(\.title))
         var items = agentSpaces.filter { !inUse.contains($0) }.map { TargetItem(kind: .space($0), ghost: !open.contains($0)) }
@@ -466,6 +492,9 @@ final class AppModel: ObservableObject {
         do {
             var r = ControlResponse(ok: true)
             switch req.cmd {
+            case "desktop":
+                guard let command = req.desktop else { throw DesktopError("INVALID_REQUEST") }
+                return await desktops.handle(command)
             case "status":
                 refreshPermissions()
                 r.recordings = statuses()

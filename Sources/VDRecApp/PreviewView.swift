@@ -23,7 +23,9 @@ struct PreviewView: View {
             // 顶栏永远是深色的：里面的灰字按深色取
             hud(info).frame(height: Self.bar).environment(\.colorScheme, .dark).focusEffectDisabled()
             ZStack {
-                LayerHost(layer: preview.layer).allowsHitTesting(false)
+                if let task = m.managed(id) {
+                    ManagedPreview(task:task).allowsHitTesting(false)
+                } else { LayerHost(layer: preview.layer).allowsHitTesting(false) }
                 if pinned, m.screens.contains(where: { $0.id == id }), m.desktop.agent(on: id) == nil,
                    let size = m.recorder.desktopSize(id), failure == nil {
                     MonitorDrop(size: size, accept: { window, original, at in
@@ -43,7 +45,7 @@ struct PreviewView: View {
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture(count: 2) { overview(control: true) }
+            .onTapGesture(count: 2) { overview(control: m.managed(id) == nil) }
             .overlay(alignment: .bottomTrailing) {
                 Text(L("仅预览 · ", "View only · ") + spec(info)).font(.system(size: 10)).monospacedDigit().foregroundStyle(.white.opacity(0.8))
                     .padding(.horizontal, 5).frame(height: 16)
@@ -57,6 +59,10 @@ struct PreviewView: View {
         .background(WindowTuner(ratio: ratio, chrome: Self.bar, pinned: pinned))
         .task {
             do {
+                if let task = m.managed(id) {
+                    ratio = task.layout.area.width / task.layout.area.height
+                    return
+                }
                 let source = try await m.recorder.previewSource(id)
                 try Task.checkCancellation()
                 ratio = source.size.width / source.size.height
@@ -67,7 +73,7 @@ struct PreviewView: View {
                 failure = error.localizedDescription
             }
         }
-        .onChange(of: m.recordings.map(\.id) + m.screens.map(\.id)) { _, alive in
+        .onChange(of: m.recordings.map(\.id) + m.desktopIDs) { _, alive in
             if !alive.contains(id) { dismissWindow(id: "preview", value: id) }
         }
         .onDisappear { preview.stop() }
@@ -101,7 +107,7 @@ struct PreviewView: View {
                 }
                 RecordingIcon(info: info).frame(width: 14, height: 14)
             } else {
-                Text(L("待机", "Standby")).font(.system(size: 10, weight: .medium)).foregroundStyle(Theme.cyan)
+                Text(m.managed(id)?.stateLabel ?? L("待机", "Standby")).font(.system(size: 10, weight: .medium)).foregroundStyle(Theme.cyan)
                     .padding(.horizontal, 5).frame(height: 15).background(Capsule().fill(Theme.cyan.opacity(0.16)))
             }
             Text(m.screenName(id))
@@ -126,13 +132,14 @@ struct PreviewView: View {
             }
             .buttonStyle(.plain)
             .help(pinned ? L("已置顶，点一下取消", "Always on top. Click to turn off") : L("置顶", "Keep on top"))
-            ScreenRecordButton(id: id, compact: true)
+            if m.managed(id) == nil { ScreenRecordButton(id: id, compact: true) }
         }
         .padding(.horizontal, 8)
     }
 
     private func spec(_ info: RecordingInfo?) -> String {
         if let info { return "\(Int(info.size.width))×\(Int(info.size.height)) · \(info.fps)fps" }
+        if let task = m.managed(id) { return "\(Int(task.layout.area.width))×\(Int(task.layout.area.height))" }
         return m.screens.first { $0.id == id }?.size.replacingOccurrences(of: "x", with: "×") ?? ""
     }
 }

@@ -139,7 +139,13 @@ public enum Windows {
 
     /// 只比对建屏前后仍在显示的应用窗口，不唤醒最小化和其他桌面的窗口。
     static func visibleWindows() -> [Int: VisibleWindow] {
-        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] ?? []
+        visibleWindowSnapshot() ?? [:]
+    }
+
+    /// A reservation can only be reused after a successful window census.
+    static func visibleWindowSnapshot() -> [Int: VisibleWindow]? {
+        guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]]
+        else { return nil }
         var out: [Int: VisibleWindow] = [:]
         for row in rows {
             guard row[kCGWindowLayer as String] as? Int == 0,

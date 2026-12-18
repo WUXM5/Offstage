@@ -8,17 +8,36 @@ public final class VirtualScreen {
     public let displayID: CGDirectDisplayID
     private var display: CGVirtualDisplay?
     private let serial: UInt32
+    let isolatedTrial: Bool
     /// 在用的序列号。同时有几块虚拟屏时各用一个；用完还回来，只录一段时一直是 1，
     /// 系统按序列号记显示器排列，不会越记越多。
     private static var serials: Set<UInt32> = []
 
     /// width × height 是点；按 2 倍像素出画面。
-    public init(width w: Int, height h: Int) async throws {
+    public convenience init(width w: Int, height h: Int) async throws {
+        try await self.init(width: w, height: h, isolatedTrial: false)
+    }
+
+    init(width w: Int, height h: Int, isolatedTrial: Bool, agent: Bool = false) async throws {
         let before = Self.origins()
-        let serial = (UInt32(1)...).first { !Self.serials.contains($0) }!
+        // The OS can restore a user's hidden windows on a familiar display.
+        // Never borrow the identity of a normal recording screen for an isolated test.
+        let serial: UInt32
+        if agent {
+            let used = Set(before.keys.map { CGDisplaySerialNumber($0) }).union(Self.serials)
+            guard let free = (UInt32(0x56445031)...0x56445033).first(where: { !used.contains($0) })
+            else { throw DesktopError("DISPLAY_BUDGET") }
+            serial = free
+        } else {
+            serial = isolatedTrial ? 0x56445030 : (UInt32(1)...).first { !Self.serials.contains($0) }!
+        }
+        self.isolatedTrial = isolatedTrial || agent
+        if isolatedTrial && before.keys.contains(where: {
+            CGDisplayVendorNumber($0) == 0x7664 && CGDisplayModelNumber($0) == 0x7265
+        }) { throw VDRecError("Another VDRec display is in use") }
         let d = CGVirtualDisplayDescriptor()
         d.setDispatchQueue(DispatchQueue.main)
-        d.name = serial == 1 ? "VDRec" : "VDRec \(serial)"
+        d.name = agent ? "VDRec Agent \(serial - 0x56445030)" : (isolatedTrial ? "VDRec Test" : (serial == 1 ? "VDRec" : "VDRec \(serial)"))
         d.maxPixelsWide = UInt32(w * 2)
         d.maxPixelsHigh = UInt32(h * 2)
         // 按约 220 ppi 报物理尺寸，系统才会把它当 Retina 屏
@@ -40,6 +59,14 @@ public final class VirtualScreen {
         Self.ensureHiDPI(id, width: w, height: h)
         _ = await waitUntil(3) { CGDisplayCopyDisplayMode(id)?.pixelWidth == w * 2 }
         await moveAside(restoring: before)
+        if agent {
+            let after = Self.origins()
+            let screen = CGDisplayBounds(id)
+            guard before.allSatisfy({ after[$0.key] == $0.value && !Self.adjoins(screen, CGDisplayBounds($0.key)) }) else {
+                remove()
+                throw DesktopError("DISPLAY_CHANGED")
+            }
+        }
         Self.live.add(self)
         Self.watchDisplays()
     }
@@ -82,7 +109,7 @@ public final class VirtualScreen {
     }
 
     /// 重叠或共用一段边（只在角上碰不算）
-    static func adjoins(_ a: CGRect, _ b: CGRect) -> Bool {
+    nonisolated static func adjoins(_ a: CGRect, _ b: CGRect) -> Bool {
         let w = min(a.maxX, b.maxX) - max(a.minX, b.minX)
         let h = min(a.maxY, b.maxY) - max(a.minY, b.minY)
         return (w >= 0 && h > 0) || (w > 0 && h >= 0)
@@ -101,7 +128,7 @@ public final class VirtualScreen {
         for (id, o) in keep { CGConfigureDisplayOrigin(cfg, id, Int32(o.x), Int32(o.y)) }
         CGConfigureDisplayOrigin(cfg, displayID, Int32(target.x), Int32(target.y))
         // 系统按显示器组合记排列；记下这个摆法，下次建屏、插拔显示器时一开始就不挤
-        guard CGCompleteDisplayConfiguration(cfg, .permanently) == .success else { return }
+        guard CGCompleteDisplayConfiguration(cfg, isolatedTrial ? .forSession : .permanently) == .success else { return }
         let id = displayID
         _ = await waitUntil(3) { CGDisplayBounds(id).origin == target }
     }

@@ -5,6 +5,8 @@ import VDRecKit
 let usage = L("""
 vdrec：让 VDRec 把窗口挪到看不见的虚拟屏上录，录完放回（人和 AI agent 都能用）
 
+  vdrec desktop help           会话、常驻屏复用、窗口跟随、后台输入、取图和恢复
+  vdrec mcp                    仅通过标准输入输出提供桌面工具
   vdrec list [--app 名字]      可以录的窗口；ego lite 在运行时还有它的任务空间
   vdrec start <录谁> [-o 输出.mp4] [-s laptop|宽x高] [-r 60] [-t 秒] [--cursor] [--audio] [--codec h264|hevc] [--scale 1|2]
   vdrec stop [--id r1]         停止，返回视频路径、时长、大小；同时录着几段时要写 --id
@@ -36,6 +38,8 @@ vdrec：让 VDRec 把窗口挪到看不见的虚拟屏上录，录完放回（�
 """, """
 vdrec: ask VDRec to move a window onto an invisible virtual screen, record it, and put it back (for people and AI agents)
 
+  vdrec desktop help           sessions, display reuse, window following, background input, capture and recovery
+  vdrec mcp                    serve desktop tools over stdio
   vdrec list [--app NAME]      windows that can be recorded; ego lite task spaces too when ego lite is running
   vdrec start <what> [-o out.mp4] [-s laptop|WxH] [-r 60] [-t seconds] [--cursor] [--audio] [--codec h264|hevc] [--scale 1|2]
   vdrec stop [--id r1]         stop; prints the video path, duration and size. --id is needed when several are running
@@ -78,6 +82,9 @@ func fail(_ msg: String) -> Never {
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
+if args.first == "desktop" || args.first == "mcp" {
+    DesktopCLI(memoryOnly: args.first == "mcp").run(Array(args.dropFirst()))
+}
 guard let cmd = args.first, ["start", "stop", "status", "list", "screen"].contains(cmd) else {
     print(usage)
     exit(["-h", "--help", "help"].contains(args.first ?? "") ? 0 : 2)

@@ -101,6 +101,9 @@ public final class Recorder {
 
     private var sessions: [Session] = [] { didSet { onChange?() } }
     private var stages: [Stage] = [] { didSet { onChange?() } }
+    private var agentProcesses: [pid_t: UUID] = [:]
+    private(set) var desktopBudget = DesktopBudget()
+    var parkedDisplays: [String] { stages.filter(\.parked).map(\.id) }
     private var lastRecording = 0
     private var lastScreen = 0
     private var tail: Task<Void, Never>?
@@ -115,6 +118,8 @@ public final class Recorder {
         let size: CGSize
         /// 跟着一段录制建的，录完就移除；不出现在 screens 里
         let temporary: Bool
+        var agent: UUID?
+        var parked = false
         var placed: [Placed] = []
         var arranger = DesktopArranger()
 
@@ -165,7 +170,7 @@ public final class Recorder {
 
     public var recordings: [RecordingInfo] { sessions.map(\.info) }
 
-    public var screens: [ScreenInfo] { stages.filter { !$0.temporary }.map(info) }
+    public var screens: [ScreenInfo] { stages.filter { !$0.temporary && $0.agent == nil }.map(info) }
 
     /// 没有在录的、也没有虚拟屏
     public var idle: Bool { sessions.isEmpty && stages.isEmpty }
@@ -193,6 +198,13 @@ public final class Recorder {
     public func createScreen(width: Int, height: Int) async throws -> ScreenInfo {
         try await exclusive {
             let stage = try await self.makeStage(width: width, height: height, temporary: false)
+            return self.info(stage)
+        }
+    }
+
+    package func createTrialScreen() async throws -> ScreenInfo {
+        try await exclusive {
+            let stage = try await self.makeStage(width: 1920, height: 1080, temporary: false, isolatedTrial: true)
             return self.info(stage)
         }
     }
@@ -490,6 +502,93 @@ public final class Recorder {
 
     public func desktopSize(_ id: String) -> CGSize? { (try? desktop(id))?.1.size }
 
+    /// Internal test clients need the current, usable rectangle, not the display's menu bar.
+    package func managedDisplay(_ id: String) throws -> (id: CGDirectDisplayID, area: CGRect) {
+        guard let stage = stages.first(where: { $0.id == id && !$0.temporary }) else { throw DesktopError("DISPLAY_CHANGED") }
+        return (stage.display.displayID, stage.area)
+    }
+
+    package func hasStandingDisplay(_ id: String) -> Bool {
+        stages.contains { $0.id == id && !$0.temporary }
+    }
+
+    func claimProcess(_ pid: pid_t, owner: UUID) throws {
+        guard pending == 0, agentProcesses[pid] == nil || agentProcesses[pid] == owner,
+              !stages.contains(where: { stage in stage.placed.contains { Windows.pid(of: $0.window) == pid } })
+        else { throw DesktopError("OCCUPIED") }
+        agentProcesses[pid] = owner
+    }
+
+    func dropProcess(_ pid: pid_t, owner: UUID) {
+        if agentProcesses[pid] == owner { agentProcesses[pid] = nil }
+    }
+
+    private func vacantDesktop(width: Int, height: Int) -> Stage? {
+        stages.first { stage in
+            stage.parked && stage.placed.isEmpty && stage.size == CGSize(width:width,height:height) &&
+            CGDisplayIsActive(stage.display.displayID) != 0 &&
+            !Windows.visibleWindows().values.contains { $0.frame.intersects(stage.area) }
+        }
+    }
+
+    func checkCapacity(_ owner: UUID, loan: String?, width: Int, height: Int) throws {
+        var proposed = desktopBudget
+        let previous = loan == nil ? vacantDesktop(width:width,height:height)?.agent : nil
+        try proposed.reserve(owner,width:width,height:height,replacing:previous)
+    }
+
+    func reserveDesktop(_ owner: UUID, loan: String?, width: Int, height: Int) async throws -> String {
+        try await exclusive {
+            let candidate = loan == nil ? self.vacantDesktop(width:width,height:height) : nil
+            var proposed = self.desktopBudget
+            try proposed.reserve(owner,width:width,height:height,replacing:candidate?.agent)
+            let stage: Stage
+            if let loan {
+                stage = try self.screen(loan)
+                guard stage.placed.isEmpty, !self.sessions.contains(where: { $0.stage === stage }),
+                      !Windows.visibleWindows().values.contains(where: { stage.area.intersects($0.frame) })
+                else { throw DesktopError("OCCUPIED") }
+            } else if let candidate {
+                stage = candidate
+            } else {
+                stage = try await self.makeStage(width:width,height:height,temporary:false,agent:owner)
+            }
+            stage.agent = owner
+            stage.parked = false
+            self.desktopBudget = proposed
+            self.onChange?()
+            return stage.id
+        }
+    }
+
+    // Disconnecting even a nonadjacent display can relocate other windows on
+    // macOS. Park empty task displays until no active task depends on the
+    // current topology. They still count against both budgets while parked.
+    func returnDesktop(_ id: String, owner: UUID, borrowed: Bool) async throws {
+        try await exclusive {
+            guard let stage = self.stages.first(where: { $0.id == id && $0.agent == owner }) else { throw DesktopError("STALE_TARGET") }
+            if borrowed {
+                stage.agent = nil
+                self.desktopBudget.release(owner)
+            } else { stage.parked = true }
+            self.onChange?()
+            guard !self.stages.contains(where:{ $0.agent != nil && !$0.parked }) else { return }
+            let physical = VirtualScreen.origins().filter { CGDisplayVendorNumber($0.key) != 0x7664 }
+            let idle = self.stages.reversed().filter(\.parked)
+            for item in idle {
+                await self.remove(item)
+                if let id = item.agent { self.desktopBudget.release(id) }
+            }
+            let live = Set(NSScreen.screens.compactMap {
+                $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32
+            })
+            let origins = VirtualScreen.origins()
+            guard idle.allSatisfy({ origins[$0.display.displayID] == nil && !live.contains($0.display.displayID) }),
+                  physical.allSatisfy({ origins[$0.key] == $0.value })
+            else { throw DesktopError("CLEANUP_PENDING") }
+        }
+    }
+
     /// 应用可在常驻屏上直接新建窗口。打开总览时将这些标准窗口纳入同一套归属和恢复逻辑。
     /// 它们没有移入前的位置，送回时放在实体屏可见范围内。
     public func discoverDesktopWindows() {
@@ -517,7 +616,8 @@ public final class Recorder {
         let held = busyWindows
         for (id, entry) in entries where !held.contains(id) {
             let center = CGPoint(x: entry.frame.midX, y: entry.frame.midY)
-            guard let stage = stages.first(where: { !$0.temporary && $0.area.contains(center) }),
+            guard agentProcesses[entry.pid] == nil,
+                  let stage = stages.first(where: { !$0.temporary && $0.agent == nil && $0.area.contains(center) }),
                   NSRunningApplication(processIdentifier: entry.pid)?.activationPolicy == .regular else { continue }
             let app = AXUIElementCreateApplication(entry.pid)
             AXUIElementSetMessagingTimeout(app, 0.25)
@@ -579,21 +679,22 @@ public final class Recorder {
     }
 
     private func screen(_ id: String) throws -> Stage {
-        guard let s = stages.first(where: { $0.id == id && !$0.temporary }) else {
+        guard let s = stages.first(where: { $0.id == id && !$0.temporary && $0.agent == nil }) else {
             throw VDRecError(L("没有 id 为 \(id) 的虚拟屏（用 vdrec screen list 看有哪些）", "No screen with id \(id) (run vdrec screen list to see them)"))
         }
         return s
     }
 
-    private func makeStage(width: Int, height: Int, temporary: Bool) async throws -> Stage {
-        let before = Windows.visibleWindows()
+    private func makeStage(width: Int, height: Int, temporary: Bool, isolatedTrial: Bool = false, agent: UUID? = nil) async throws -> Stage {
+        let before = isolatedTrial || agent != nil ? [:] : Windows.visibleWindows()
         // 虚拟屏比画面高 80 点，留给它自己的菜单栏
-        let display = try await VirtualScreen(width: width, height: height + 80)
+        let display = try await VirtualScreen(width: width, height: height + 80, isolatedTrial: isolatedTrial, agent: agent != nil)
         let top = await display.menuBarHeight()
-        await restoreDisplacedWindows(before)
+        if !isolatedTrial && agent == nil { await restoreDisplacedWindows(before) }
         if !temporary { lastScreen += 1 }
         let stage = Stage(id: temporary ? "" : "s\(lastScreen)", display: display, top: top,
                           size: CGSize(width: width, height: height), temporary: temporary)
+        stage.agent = agent
         stages.append(stage)
         return stage
     }
@@ -602,7 +703,7 @@ public final class Recorder {
     /// 把已归位的窗口在本机再次挪走。只复原切换前后确实发生变化的同一扇普通窗口。
     private func restoreDisplacedWindows(_ before: [Int: Windows.VisibleWindow]) async {
         for (id, now) in Windows.visibleWindows() {
-            guard let old = before[id], old.pid == now.pid, old.frame != now.frame,
+            guard agentProcesses[now.pid] == nil, let old = before[id], old.pid == now.pid, old.frame != now.frame,
                   !CGEventSource.buttonState(.combinedSessionState, button: .left),
                   NSRunningApplication(processIdentifier: now.pid)?.activationPolicy == .regular,
                   let window = try? Windows.find(WindowQuery(id: id)), Windows.pid(of: window) == now.pid,
@@ -614,6 +715,7 @@ public final class Recorder {
 
     /// 把窗口摆到虚拟屏上，返回它实际落下的位置（全局坐标）。固定大小的窗口保持原来的大小。
     private func put(_ window: AXUIElement, on stage: Stage, at cell: CGRect?, opened: Bool, original: CGRect? = nil) async throws -> CGRect {
+        guard agentProcesses[Windows.pid(of: window)] == nil else { throw DesktopError("OCCUPIED") }
         let name = AX.title(window)
         let adding = !stage.placed.contains(where: { CFEqual($0.window, window) })
         if adding {
@@ -712,7 +814,7 @@ public final class Recorder {
     private func remove(_ stage: Stage) async {
         let placed = stage.placed
         for p in placed { await restore(p) }
-        let before = Windows.visibleWindows()
+        let before = stage.display.isolatedTrial ? [:] : Windows.visibleWindows()
         stage.placed = []
         let displayID = stage.display.displayID
         stage.display.remove()
@@ -725,7 +827,9 @@ public final class Recorder {
             }
         }
         let returning = Set(placed.map(\.id))
-        await restoreDisplacedWindows(before.filter { !returning.contains($0.key) })
+        if !stage.display.isolatedTrial {
+            await restoreDisplacedWindows(before.filter { !returning.contains($0.key) })
+        }
         for p in placed where !p.minimizeAfter {
             if let frame = AX.frame(p.window), frame != p.original { await restore(p) }
         }
@@ -735,12 +839,16 @@ public final class Recorder {
         switch target {
         case .window(let q):
             // 只按标题找时要把每个应用问一遍（本机约半秒），放到后台线程，别卡住界面
-            return (try await Task.detached { try Windows.find(q) }.value, false)
+            let window = try await Task.detached { try Windows.find(q) }.value
+            guard agentProcesses[Windows.pid(of: window)] == nil else { throw DesktopError("OCCUPIED") }
+            return (window, false)
         case .space(let name):
+            guard agentProcesses.isEmpty else { throw DesktopError("OCCUPIED") }
             guard Ego.app() != nil else { throw VDRecError(L("ego lite 没在运行", "ego lite is not running")) }
             if let w = Ego.window(titled: name) { return (w, false) }
             return (try await Ego.reveal(space: name), true)
         case .spaceID(let id):
+            guard agentProcesses.isEmpty else { throw DesktopError("OCCUPIED") }
             guard let s = try await Ego.spaces().first(where: { $0.id == id }) else {
                 throw VDRecError(L("ego 里没有 id 为 \(id) 的空间", "ego has no space with id \(id)"))
             }

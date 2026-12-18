@@ -12,7 +12,7 @@ struct MenuView: View {
     var body: some View {
         // 在录的那块常驻屏由录制卡代表，不再另列一张待机卡
         let standby = m.screens.filter { $0.recording == nil }
-        let cards = m.recordings.count + standby.count
+        let cards = m.recordings.count + standby.count + m.tasks.count
         VStack(alignment: .leading, spacing: 0) {
             ChangelogHint()
             if m.axOK && m.screenOK {
@@ -149,7 +149,7 @@ struct MonitorDeck: View {
                         .background(RoundedRectangle(cornerRadius: 7).fill(Theme.tealFill))
                 }.buttonStyle(.plain).disabled(m.busy)
             }
-            if m.recordings.count + standby.count > 3 {
+            if m.recordings.count + standby.count + m.tasks.count > 3 {
                 ScrollView { VStack(spacing: 6) { cards } }.frame(height: 192)
             } else {
                 cards
@@ -169,6 +169,27 @@ struct MonitorDeck: View {
     }
 
     @ViewBuilder private var cards: some View {
+        ForEach(m.tasks) { task in
+            Button {
+                NSApp.currentEvent?.window?.orderOut(nil)
+                m.desktop.open(id:task.id)
+                NSApp.activate(ignoringOtherApps:true)
+                openWindow(id:"desktop")
+            } label: {
+                HStack(spacing:9) {
+                    ZStack {
+                        Theme.bezel
+                        if m.panelVisible { ManagedPreview(task:task,thumbnail:true) }
+                    }.frame(width:78,height:44).clipShape(RoundedRectangle(cornerRadius:6))
+                    VStack(alignment:.leading,spacing:4) {
+                        HStack { Text(task.name).fontWeight(.medium).lineLimit(1); Pill.agent }
+                        Text(task.stateLabel + " · " + task.detail).font(.system(size:11)).lineLimit(1).foregroundStyle(Theme.text2)
+                    }
+                    Spacer(minLength:0)
+                    Image(systemName:"chevron.right").foregroundStyle(Theme.text2)
+                }.padding(7).background(Theme.fill,in:RoundedRectangle(cornerRadius:10))
+            }.buttonStyle(.plain)
+        }
         ForEach(m.recordings) { info in
             RecordingCard(info: info, large: m.recordings.count == 1 && standby.isEmpty) { preview(info.screen ?? info.id) }
         }

@@ -48,12 +48,14 @@ final class DesktopState: ObservableObject {
     init(model: AppModel) { self.model = model }
 
     func agent(on id: String) -> String? {
+        if let task = model.managed(id) { return task.id }
         guard let recording = model.recordingOn(id), model.byAgent.contains(recording.id) else { return nil }
         return recording.id
     }
 
     func canControl(_ id: String) -> Bool {
-        current == id && controlling && (agent(on: id) == nil || approval == agent(on: id))
+        if let task = model.managed(id) { return current == id && task.manual }
+        return current == id && controlling && (agent(on: id) == nil || approval == agent(on: id))
     }
 
     func open(id: String? = nil, create: Bool = false, control: Bool = false) {
@@ -66,6 +68,7 @@ final class DesktopState: ObservableObject {
     func select(_ id: String?) {
         viewOnly()
         current = id
+        syncControl()
         expanded = false
         focused = nil
         updateLayout()
@@ -73,6 +76,7 @@ final class DesktopState: ObservableObject {
 
     func enter() {
         guard let id = current else { return }
+        if let task = model.managed(id) { operate(.takeOver, on:task); return }
         if let session = agent(on: id) {
             prompt = .agent(id, session, nil, nil)
         } else { controlling = true }
@@ -86,7 +90,23 @@ final class DesktopState: ObservableObject {
         if let item { move(item, to: id, point: point) }
     }
 
+    func syncControl() {
+        if let id = current, let task = model.managed(id), controlling != task.manual {
+            controlling = task.manual
+        }
+    }
+
+    func operate(_ op: DesktopService.OperatorAction, on item: DesktopOverview) {
+        let window = focused
+        run {
+            if let movie = try await self.model.desktops.operate(op,on:item,window:window) {
+                self.model.notice = L("已存入 ", "Saved to ") + movie
+            }
+        }
+    }
+
     func viewOnly() {
+        if let item = current.flatMap(model.managed), item.manual { model.desktops.leave(item) }
         approval = nil
         controlling = false
     }
@@ -113,13 +133,14 @@ final class DesktopState: ObservableObject {
             select(model.desktopIDs.first)
         }
         guard visible else { return }
+        syncControl()
         if let id = current, controlling, !canControl(id) { viewOnly() }
         updateLayout()
         reload()
     }
 
     func updateLayout() {
-        let value = current.flatMap { model.recorder.layout($0) }
+        let value = current.flatMap { model.managed($0)?.layout ?? model.recorder.layout($0) }
         if layout != value { layout = value }
         if !((value?.windows ?? []).contains { $0.id == focused }) { focused = value?.windows.first?.id }
     }
@@ -132,7 +153,7 @@ final class DesktopState: ObservableObject {
             guard !Task.isCancelled else { return }
             let rows = await Task.detached { Windows.list() }.value
             guard !Task.isCancelled else { return }
-            let busy = model.recorder.busyWindows
+            let busy = model.unavailableWindows
             local = rows.filter { !busy.contains($0.id) }
             let shots = await Snapshot.windows(local.map(\.id), width: 340)
             guard !Task.isCancelled else { return }
@@ -164,7 +185,7 @@ final class DesktopState: ObservableObject {
     }
 
     func move(_ item: WindowDrag, to id: String?, point: CGPoint? = nil, original: CGRect? = nil) {
-        guard item.source != id else { return }
+        guard item.source != id, item.source.flatMap(model.managed) == nil, id.flatMap(model.managed) == nil else { return }
         if let source = item.source, !canControl(source) { return }
         if let id, let session = agent(on: id), !canControl(id) {
             prompt = .agent(id, session, item, point)
@@ -197,6 +218,7 @@ final class DesktopState: ObservableObject {
 
     func focus(_ window: DesktopWindow) {
         guard let current, canControl(current) else { return }
+        if model.managed(current) != nil { focused = window.id; return }
         if model.recorder.adjustWindow(window.id, on: current, raise: true) {
             focused = window.id
             updateLayout()

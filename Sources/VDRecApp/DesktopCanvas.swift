@@ -374,11 +374,6 @@ private final class InputView: NSView {
         pointer = nil
     }
 
-    // postToPid 不经过 WindowServer 的命中测试。仅写窗口下方两个字段时 AppKit 仍收到 windowNumber 0。
-    // 在 macOS 27.2 用本机测试窗口比对了真实事件：51 是接收窗口编号，局部坐标从窗口左上角起算。
-    private static let localPoint = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventSetWindowLocation")
-        .map { unsafeBitCast($0, to: (@convention(c) (CGEvent, CGPoint) -> Void).self) }
-
     private func post(_ event: NSEvent, to w: DesktopWindow, at point: CGPoint? = nil) {
         guard let cg = event.cgEvent?.copy() else { return }
         send(cg, to: w, at: point)
@@ -386,14 +381,9 @@ private final class InputView: NSView {
 
     private func send(_ cg: CGEvent, to w: DesktopWindow, at point: CGPoint?) {
         guard desktop.windows.contains(where: { $0.id == w.id && $0.pid == w.pid }) else { return }
-        let number = Int64(w.id)
-        cg.setIntegerValueField(CGEventField(rawValue: 51)!, value: number)
-        if let p = point {
-            cg.location = CGPoint(x: desktop.area.minX + p.x, y: desktop.area.minY + p.y)
-            Self.localPoint?(cg, CGPoint(x: p.x - w.frame.minX, y: p.y - w.frame.minY))
-            cg.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: number)
-            cg.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: number)
-        }
-        cg.postToPid(w.pid)
+        let origin = desktop.area.origin
+        WindowEvent.post(cg, pid: w.pid, id: w.id,
+                         frame: w.frame.offsetBy(dx: origin.x, dy: origin.y),
+                         at: point.map { CGPoint(x: origin.x + $0.x, y: origin.y + $0.y) })
     }
 }

@@ -8,6 +8,7 @@ public struct PreviewSource {
     public let rect: CGRect
     /// 画面大小（点）
     public let size: CGSize
+    var showsCursor = true
 }
 
 /// 实时画面与控制层分离：另开一路低负担的采集，和录制互不影响。
@@ -35,7 +36,7 @@ public final class Preview: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         cfg.width = Int(source.size.width * k)
         cfg.height = Int(source.size.height * k)
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
-        cfg.showsCursor = true
+        cfg.showsCursor = source.showsCursor
         return cfg
     }
 

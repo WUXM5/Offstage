@@ -1,0 +1,259 @@
+import Foundation
+import CryptoKit
+
+package typealias DesktopFields = [String: DesktopValue]
+
+/// The same value space is used for the local protocol, CLI and stdio adapter.
+package enum DesktopValue: Equatable, Codable, Sendable, ExpressibleByStringLiteral,
+    ExpressibleByBooleanLiteral, ExpressibleByIntegerLiteral {
+    case string(String), number(Double), bool(Bool), object(DesktopFields), array([DesktopValue]), null
+    package init(stringLiteral value: String) { self = .string(value) }
+    package init(booleanLiteral value: Bool) { self = .bool(value) }
+    package init(integerLiteral value: Int) { self = .number(Double(value)) }
+    package static func int<T: BinaryInteger>(_ n: T) -> Self { .number(Double(n)) }
+    package var text: String? { if case .string(let s) = self { return s }; return nil }
+    package var double: Double? { if case .number(let n) = self { return n }; return nil }
+    package var integer: Int? { double.flatMap(Int.init(exactly:)) }
+    package var fields: DesktopFields? { if case .object(let o) = self { return o }; return nil }
+    package var items: [Self]? { if case .array(let a) = self { return a }; return nil }
+    package init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { self = .null }
+        else if let b = try? c.decode(Bool.self) { self = .bool(b) }
+        else if let s = try? c.decode(String.self) { self = .string(s) }
+        else if let d = try? c.decode(Double.self) { self = .number(d) }
+        else if let list = try? c.decode([Self].self) { self = .array(list) }
+        else { self = .object(try c.decode(DesktopFields.self)) }
+    }
+    package func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .string(let v): try c.encode(v)
+        case .number(let v): try c.encode(v)
+        case .bool(let v): try c.encode(v)
+        case .object(let v): try c.encode(v)
+        case .array(let v): try c.encode(v)
+        case .null: try c.encodeNil()
+        }
+    }
+}
+
+package struct DesktopRequest: Codable, Sendable {
+    package var version: Int = 1
+    package var op: String
+    package var session: String?
+    package var credential: String?
+    package var generation: Int?
+    package var request: String
+    package var deadline: Double
+    package var args: DesktopFields
+    package init(_ op: String, session: String? = nil, credential: String? = nil, generation: Int? = nil,
+                 request: String = UUID().uuidString, deadline: Double = Date().timeIntervalSince1970 + 30,
+                 args: DesktopFields = [:]) {
+        self.op = op
+        self.session = session
+        self.credential = credential
+        self.generation = generation
+        self.request = request
+        self.deadline = deadline
+        self.args = args
+    }
+
+    package func validate(now: Double) throws {
+        guard version == 1, Self.identifier(request), op.utf8.count < 60,
+              args.count <= 32, session.map({ UUID(uuidString: $0) != nil }) ?? true else { throw DesktopError("INVALID_REQUEST") }
+        guard deadline.isFinite, deadline > now, deadline <= now + 300 else { throw DesktopError("DEADLINE") }
+        guard let allowed = Self.arguments[op] else { throw DesktopError("INVALID_OPERATION") }
+        guard args.keys.allSatisfy(allowed.contains) else { throw DesktopError("INVALID_ARGUMENT") }
+        if ["move","click","drag"].contains(op) {
+            guard (args["x"] == nil) == (args["y"] == nil), args["capture"] == nil || args["x"] != nil
+            else { throw DesktopError("INVALID_POINT") }
+        }
+    }
+
+    // Prevent misspelled flags from turning an explicit click into a click at the previous pointer.
+    package static let arguments: [String: Set<String>] = [
+        "open":["task","window","app","executable","screen","follow","title","strict","width","height","ttl"],
+        "reserve":["task","executable","width","height","ttl"],
+        "acquire":["task","executable"],
+        "status":[],"position":[],"list":[],"recovery":[],"recover":["acknowledge"],"action":["id"],
+        "launch":[],"bind":[],"attach":["pid","window"],"detach":[],"prepare-exit":[],"heartbeat":[],"close":[],
+        "windows":[],"pause":[],"resume":[],"take-over":[],"give-back":[],
+        "begin-action":["target"],"end-action":["id","failed"],
+        "move":["target","x","y","capture"],"relative":["target","x","y"],
+        "down":["target"],"up":["target"],"click":["target","x","y","capture"],
+        "drag":["target","x","y","capture","toX","toY","steps"],"scroll":["target","dx","dy"],
+        "key":["target","code"],"key-down":["target","code"],"key-up":["target","code"],"text":["target","text"],
+        "press":["target","control"],"set-value":["target","control","text"],
+        "controls":["target"],"capabilities":["target"],"verify":["id","target","control","expected","focused"],
+        "capture":["target","save"],"subscribe":["target","cursor","fps"],"record":["target","cursor","fps"],
+        "unsubscribe":[],"stop-recording":[],"frame":["target","after"]
+    ]
+
+    package static func identifier(_ s: String) -> Bool {
+        !s.isEmpty && s.utf8.count <= 100 && s.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45,46,95].contains($0)
+        }
+    }
+
+    func fingerprint() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return Data(SHA256.hash(data: try encoder.encode(DesktopValue.object(["op": .string(op), "args": .object(args)]))))
+    }
+}
+
+package struct DesktopError: LocalizedError, Equatable {
+    package let code: String
+    package init(_ code: String) { self.code = code }
+    package var errorDescription: String? {
+        switch code {
+        case "NOT_AUTHORIZED": return L("会话凭证无效或用户未授权。", "The session credential is invalid or access was not granted.")
+        case "PERMISSION_REQUIRED": return L("请先确认屏幕录制和辅助功能权限。", "Check Screen Recording and Accessibility permissions first.")
+        case "OCCUPIED": return L("屏幕、进程或控制权已被占用。", "The display, process or controller is already in use.")
+        case "CONTROL_REVOKED": return L("控制权已变化，请重新读取会话状态。", "Control changed. Refresh the session state.")
+        case "STALE_CAPTURE", "STALE_TARGET": return L("目标或画面已失效，请重新观察。", "The target or image expired. Observe again.")
+        case "FOCUS_MISMATCH": return L("键盘焦点与目标窗口不一致。", "The target window does not have keyboard focus.")
+        case "NOT_POSITIONED": return L("请先移动虚拟指针。", "Position the virtual pointer first.")
+        case "DISPLAY_BUDGET": return L("虚拟桌面数量或像素总量已达上限。", "The display or pixel budget has been reached.")
+        case "ISOLATION_BREACH": return L("检测到前台或窗口越界，已暂停。", "Activation or a window outside the display paused control.")
+        case "CLEANUP_PENDING": return L("仍有待处理的资源，请检查恢复记录。", "Some resources still need attention. Check recovery records.")
+        case "DISPLAY_CHANGED": return L("屏幕配置已变，输入已暂停。", "Display configuration changed. Input is paused.")
+        case "RESERVATION_REVOKED": return L("常驻屏授权已失效，请关闭后重新申请。", "The display reservation expired or was revoked. Close it before requesting a new one.")
+        case "INSTANCE_MISMATCH": return L("测试实例与获准的可执行文件不匹配。", "The test instance does not match the approved executable.")
+        case "DEADLINE": return L("请求已过期。", "The request expired.")
+        case "UNSUPPORTED_BACKGROUND": return L("此动作不支持后台操作。", "Background delivery is unavailable for this action.")
+        default: return L("虚拟桌面请求被拒绝（\(code)）。", "Desktop request refused (\(code)).")
+        }
+    }
+}
+
+package extension Dictionary where Key == String, Value == DesktopValue {
+    func string(_ key: String, limit: Int = 1024) throws -> String {
+        guard let value = self[key]?.text, !value.isEmpty, value.utf8.count <= limit, !value.contains("\0") else { throw DesktopError("INVALID_ARGUMENT") }
+        return value
+    }
+    func int(_ key: String, _ range: ClosedRange<Int>) throws -> Int {
+        guard let value = self[key]?.integer, range.contains(value) else { throw DesktopError("INVALID_ARGUMENT") }
+        return value
+    }
+    func flag(_ key: String) throws -> Bool {
+        guard let value = self[key] else { return false }
+        guard case .bool(let b) = value else { throw DesktopError("INVALID_ARGUMENT") }
+        return b
+    }
+    func point() throws -> CGPoint {
+        guard let x = self["x"]?.double, let y = self["y"]?.double, x.isFinite, y.isFinite else { throw DesktopError("INVALID_POINT") }
+        return CGPoint(x: x, y: y)
+    }
+}
+
+extension CGRect {
+    var desktopValue: DesktopValue {
+        .object(["x": .number(minX), "y": .number(minY), "width": .number(width), "height": .number(height)])
+    }
+}
+
+struct DesktopBudget {
+    static let slots = 3
+    static let maximumPixels = 24_000_000
+    private(set) var reservations: [UUID: Int] = [:]
+    mutating func reserve(_ id: UUID, width: Int, height: Int, replacing old: UUID? = nil) throws {
+        guard (320...4096).contains(width), (240...2560).contains(height) else { throw DesktopError("INVALID_SIZE") }
+        let pixels = width * (height + 80) * 4
+        if let old {
+            guard reservations[old] == pixels, reservations[id] == nil else { throw DesktopError("DISPLAY_BUDGET") }
+            reservations[old] = nil
+        }
+        guard reservations[id] == nil, reservations.count < Self.slots,
+              reservations.values.reduce(0, +) + pixels <= Self.maximumPixels else { throw DesktopError("DISPLAY_BUDGET") }
+        reservations[id] = pixels
+    }
+    mutating func release(_ id: UUID) { reservations[id] = nil }
+}
+
+struct ImageTicket {
+    let id = UUID().uuidString
+    let target: String
+    let layout: Int
+    let generation: Int
+    let rect: CGRect
+    let size: CGSize
+    let expires: TimeInterval
+    func project(_ point: CGPoint, target: String, layout: Int, generation: Int, now: TimeInterval) throws -> CGPoint {
+        guard now <= expires, target == self.target, layout == self.layout, generation == self.generation,
+              point.x >= 0, point.y >= 0, point.x < size.width, point.y < size.height else { throw DesktopError("STALE_CAPTURE") }
+        return CGPoint(x: rect.minX + point.x * rect.width / size.width, y: rect.minY + point.y * rect.height / size.height)
+    }
+}
+
+struct DesktopGate {
+    enum Phase: String { case running, paused, manual, retiring, closing, attention, closed }
+    private(set) var phase: Phase = .running
+    private(set) var generation = 1
+    private(set) var reason: String?
+    private(set) var human = false
+    private(set) var layout = 1
+    var ticket: ImageTicket?
+    var pending: String?
+    var external: String?
+    private var receipts: [String: (Data, DesktopFields)] = [:]
+    var count: Int { receipts.count }
+
+    mutating func invalidateLayout() {
+        layout += 1
+        ticket = nil
+    }
+    mutating func interrupt(_ state: Phase, reason: String, byHuman: Bool = false) {
+        phase = state
+        self.reason = reason
+        human = human || byHuman
+        generation += 1
+        invalidateLayout()
+    }
+    mutating func resume(generation: Int?, byHuman: Bool) throws {
+        guard generation == self.generation, phase == .paused || phase == .manual, !human || byHuman,
+              pending == nil, external == nil else { throw DesktopError("CONTROL_REVOKED") }
+        phase = .running
+        human = false
+        reason = nil
+        self.generation += 1
+        invalidateLayout()
+    }
+    func check(_ epoch: Int?) throws {
+        guard phase == .running, generation == epoch else { throw DesktopError("CONTROL_REVOKED") }
+    }
+    func receipt(_ id: String) -> DesktopFields? { receipts[id]?.1 }
+
+    /// The ID is reserved before dispatch. A retry can only inspect that reservation.
+    mutating func begin(_ command: DesktopRequest) throws -> DesktopFields? {
+        try check(command.generation)
+        let digest = try command.fingerprint()
+        if let old = receipts[command.request] {
+            guard old.0 == digest else { throw DesktopError("REQUEST_CONFLICT") }
+            return old.1
+        }
+        guard pending == nil && external == nil else { throw DesktopError("OCCUPIED") }
+        guard receipts.count < 100_000 else { throw DesktopError("ACTION_LIMIT") }
+        pending = command.request
+        receipts[command.request] = (digest, ["delivery":"unknown","effect":"unknown","interference":"unknown"])
+        return nil
+    }
+    mutating func finish(_ id: String, result: DesktopFields) {
+        guard pending == id, let saved = receipts[id] else { return }
+        receipts[id] = (saved.0, result)
+        pending = nil
+    }
+    mutating func endExternal(_ id: String, failed: Bool) {
+        guard external == id, var item = receipts[id] else { return }
+        external = nil
+        item.1["delivery"] = failed ? "unknown" : "completed"
+        item.1["effect"] = "unknown"
+        receipts[id] = item
+    }
+    mutating func verify(_ id: String, effect: String) throws {
+        guard var item = receipts[id], item.1["delivery"] == "posted" else { throw DesktopError("UNKNOWN_ACTION") }
+        item.1["effect"] = .string(effect)
+        receipts[id] = item
+    }
+}

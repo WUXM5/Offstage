@@ -80,8 +80,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
             let recorder = AppModel.shared.recorder
-            guard !recorder.idle else { return .terminateNow }
+            guard !recorder.idle || AppModel.shared.desktops.busy else { return .terminateNow }
             Task {
+                await AppModel.shared.desktops.shutdown()
                 await recorder.shutdown()
                 NSApp.reply(toApplicationShouldTerminate: true)
             }

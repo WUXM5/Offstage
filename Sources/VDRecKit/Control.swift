@@ -11,6 +11,7 @@ public enum Control {
 }
 
 public struct ControlRequest: Codable, Sendable {
+    package var desktop: DesktopRequest?
     /// start、stop、status、list、screen
     public var cmd: String
     /// cmd 是 screen 时：create、place、remove、list
@@ -59,6 +60,9 @@ public struct RecordingStatus: Codable, Sendable {
 }
 
 public struct ControlResponse: Codable, Sendable {
+    package var desktop: DesktopFields?
+    package var code: String?
+    package var credential: String?
     public var ok: Bool
     public var error: String?
     /// 有没有在录的
@@ -95,13 +99,14 @@ private func makeAddress(_ path: String) -> sockaddr_un {
     return addr
 }
 
-private func readLine(_ fd: Int32) -> Data {
+private func readLine(_ fd: Int32, limit: Int = 2 * 1024 * 1024) -> Data {
     var data = Data()
     var buf = [UInt8](repeating: 0, count: 4096)
     while true {
         let n = read(fd, &buf, buf.count)
         if n <= 0 { break }
         data.append(buf, count: n)
+        if data.count > limit { return Data() }
         if buf[..<n].contains(0x0A) { break }
     }
     return data
@@ -135,8 +140,12 @@ public final class ControlServer: @unchecked Sendable {
         self.handler = handler
     }
 
-    public func start() throws {
-        let path = Control.socketPath
+    public func start() throws { try start(at: Control.socketPath) }
+
+    func start(at path: String) throws {
+        guard fd < 0, path.utf8.count < MemoryLayout.size(ofValue: sockaddr_un().sun_path) else {
+            throw DesktopError("INVALID_SOCKET")
+        }
         try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent,
                                                 withIntermediateDirectories: true)
         unlink(path)
@@ -149,9 +158,16 @@ public final class ControlServer: @unchecked Sendable {
         chmod(path, 0o600)
         listen(fd, 16)
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global())
+        let listening = fd
+        src.setCancelHandler { close(listening) }
         src.setEventHandler { [weak self] in self?.acceptOne() }
         src.resume()
         source = src
+    }
+
+    deinit {
+        if let source { source.cancel() }
+        else if fd >= 0 { close(fd) }
     }
 
     private func acceptOne() {
@@ -182,9 +198,14 @@ public enum ControlClient {
     public struct NotRunning: Error {}
 
     public static func send(_ req: ControlRequest, timeout: Int = 180) throws -> ControlResponse {
+        try send(req, to: Control.socketPath, timeout: timeout)
+    }
+
+    static func send(_ req: ControlRequest, to path: String, timeout: Int) throws -> ControlResponse {
+        guard path.utf8.count < MemoryLayout.size(ofValue: sockaddr_un().sun_path) else { throw DesktopError("INVALID_SOCKET") }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         defer { close(fd) }
-        var addr = makeAddress(Control.socketPath)
+        var addr = makeAddress(path)
         let ok = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
@@ -193,7 +214,7 @@ public enum ControlClient {
         var body = try JSONEncoder().encode(req)
         body.append(0x0A)
         writeAll(fd, body)
-        let line = readLine(fd)
+        let line = readLine(fd, limit: 128 * 1024 * 1024)
         guard !line.isEmpty else { throw VDRecError(L("VDRec 没有回答（\(timeout) 秒超时）", "VDRec did not answer (timed out after \(timeout) s)")) }
         return try JSONDecoder().decode(ControlResponse.self, from: line)
     }

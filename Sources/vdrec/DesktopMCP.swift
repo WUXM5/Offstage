@@ -1,0 +1,84 @@
+import Foundation
+import VDRecKit
+
+/// Optional stdio transport. Credentials are private to this process and never
+/// appear in JSON-RPC messages. No access to grants made by the user's CLI.
+extension DesktopCLI {
+    private static let groups: [(String, String, [String])] = [
+        ("session", "Request a scoped desktop, inspect it, send heartbeats, pause or close.",
+            ["open","status","heartbeat","pause","resume","close","action"]),
+        ("window", "Bind the granted window, launch the approved app, or inspect session windows.",
+            ["bind","launch","windows","controls","capabilities","position"]),
+        ("input", "Use display points or one recent capture ID. Set target to the window reference. Verify posted actions separately.",
+            ["move","relative","down","up","drag","click","scroll","text","key","key-down","key-up","press","set-value","verify"]),
+        ("capture", "Request a clean PNG, read the latest JPEG or explicitly record a demo.",
+            ["capture","subscribe","frame","unsubscribe","record","stop-recording"])
+    ]
+    private static let arguments = [
+        "task","app","window","title","width","height","screen","ttl","follow","target","capture","x","y","toX","toY","steps",
+        "dx","dy","text","code","control","id","expected","focused","cursor","fps","after","save"
+    ]
+    static var tools: [DesktopValue] {
+        groups.map { name, description, ops in
+            var fields: DesktopFields = [:]
+            let keys = Set(ops.flatMap { Array(DesktopRequest.arguments[$0] ?? []) })
+            for key in arguments where keys.contains(key) {
+                let type = flags.contains(key) ? "boolean" : numbers.contains(key) ? "number" : "string"
+                fields[key] = .object(["type":.string(type)])
+            }
+            let properties: DesktopFields = [
+                "op":.object(["type":"string","enum":.array(ops.map(DesktopValue.string))]),
+                "session":.object(["type":"string","description":"Required after open."]),
+                "request":.object(["type":"string","description":"Stable ID for a single action."]),
+                "generation":.object(["type":"integer"]),
+                "args":.object(["type":"object","properties":.object(fields),"additionalProperties":false,
+                    "description":"For open supply task and exactly one of app (absolute bundle path) or window (numeric ID)."])
+            ]
+            return .object(["name":.string("desktop_" + name), "description":.string(description),
+                "inputSchema": .object(["type":"object","properties":.object(properties),"required":.array(["op"]),"additionalProperties":false])])
+        }
+    }
+
+    func serve() {
+        var initialized = false
+        while let line = readLine() {
+            let request = line.utf8.count <= 2_097_152 ? try? JSONDecoder().decode(DesktopFields.self, from: Data(line.utf8)) : nil
+            let id = request?["id"] ?? .null
+            func reply(_ body: DesktopFields) {
+                emit(["jsonrpc":"2.0","id":id,"result":.object(body)])
+            }
+            func error(_ code: Int, _ message: String) {
+                emit(["jsonrpc":"2.0","id":id,"error":.object(["code":.int(code),"message":.string(message)])])
+            }
+            guard let request, request["jsonrpc"] == "2.0", let method = request["method"]?.text else {
+                error(request == nil ? -32700 : -32600, "Invalid JSON-RPC request")
+                continue
+            }
+            if id == .null { continue }
+            switch method {
+            case "initialize":
+                initialized = true
+                reply(["protocolVersion":"2025-06-18","capabilities":.object(["tools":.object([:])]),
+                    "serverInfo":.object(["name":"vdrec","version":"1.0"])])
+            case "ping": reply([:])
+            case "tools/list" where initialized: reply(["tools":.array(Self.tools)])
+            case "tools/call" where initialized:
+                guard let params = request["params"]?.fields, let name = params["name"]?.text,
+                      let input = params["arguments"]?.fields, let op = input["op"]?.text,
+                      Self.groups.contains(where: { name == "desktop_" + $0.0 && $0.2.contains(op) }),
+                      (input["args"]?.fields ?? [:]).keys.allSatisfy(Self.arguments.contains)
+                else { error(-32602, "Invalid tool or operation"); continue }
+                var out: DesktopFields
+                do { out = try call(input) } catch { out = failure(error) }
+                var content: [DesktopValue] = []
+                if let image = out.removeValue(forKey: "image"), let mime = out["mimeType"] {
+                    content.append(.object(["type":"image","data":image,"mimeType":mime]))
+                }
+                let data = (try? JSONEncoder().encode(out)) ?? Data()
+                content.insert(.object(["type":"text","text":.string(String(decoding:data,as:UTF8.self))]),at:0)
+                reply(["content":.array(content),"structuredContent":.object(out),"isError":.bool(out["ok"] != true)])
+            default: error(-32601, "Method unavailable")
+            }
+        }
+    }
+}
