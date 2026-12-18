@@ -1,0 +1,170 @@
+import Darwin
+import Foundation
+import OffstageKit
+
+final class DesktopCLI {
+    struct Grant: Codable {
+        let secret: String
+        let generation: Int
+    }
+    let memoryOnly: Bool
+    var grants: [String: Grant] = [:]
+    private let root = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/Offstage/Controllers", isDirectory: true)
+
+    init(memoryOnly: Bool) { self.memoryOnly = memoryOnly }
+
+    static let flags: Set<String> = ["save", "cursor", "follow", "strict", "failed", "focused", "acknowledge"]
+    static let numbers: Set<String> = ["width","height","window","ttl","pid","code","generation","steps","x","y","toX","toY","dx","dy","fps","after","deadline"]
+    static let operations = DesktopRequest.arguments.keys.sorted()
+    static let help = L("""
+    offstage desktop open --task 名称 (--app /路径/App.app | --window 窗口号 | --executable 绝对路径)
+        [--width 点 --height 点 | --screen 空闲屏] [--ttl 秒] [--follow] [--title 标题片段] [--strict]
+    offstage desktop reserve --task 批次 --executable 绝对路径 [--width 点 --height 点] [--ttl 空闲秒数]
+    offstage desktop acquire 常驻屏授权ID --task 名称 --executable 同一路径
+      各任务单独 attach、prepare-exit、退出进程和 close。最后 close 常驻屏授权ID。
+    offstage desktop <操作> 会话ID [--target 窗口引用] [--request 去重ID] [--generation 代次]
+      按授权方式使用 launch、bind 或 attach --pid 进程号 --window 窗口号。windows 返回引用和坐标。
+      move --x X --y Y 按屏内点数定位，click 可省略坐标。截图像素需加 --capture 截图ID。
+      drag --to-x X --to-y Y，scroll --dx X --dy Y，key --code 编码，text --stdin。
+      capture [--save]，subscribe 或 record [--cursor]，frame [--after 序号]，unsubscribe 或 stop-recording。
+      status，heartbeat，pause，resume，take-over，give-back，close。list、recovery 无需会话。
+    offstage desktop rpc 从标准输入读取一条 JSON 请求。offstage mcp 启用 stdio 服务。
+    """, """
+    offstage desktop open --task NAME (--app /path/App.app | --window ID | --executable PATH)
+        [--width W --height H | --screen ID] [--ttl SECONDS] [--follow] [--title SUBSTRING] [--strict]
+    offstage desktop reserve --task BATCH --executable PATH [--width W --height H] [--ttl IDLE_SECONDS]
+    offstage desktop acquire RESERVATION --task NAME --executable SAME_PATH
+      For each session attach, prepare-exit, quit the peer and close. Finally close the reservation.
+    offstage desktop OP SESSION [--target REF] [--request ID] [--generation EPOCH]
+      Use launch, bind or attach --pid PID --window ID to match the grant. windows returns references and frames.
+      move --x X --y Y uses display points. click can reuse the position. Add --capture ID for image pixels.
+      drag --to-x X --to-y Y, scroll --dx X --dy Y, key --code NUMBER, text --stdin.
+      capture [--save], subscribe or record [--cursor], frame [--after INDEX], unsubscribe or stop-recording.
+      status, heartbeat, pause, resume, take-over, give-back, close. list and recovery require no session.
+    offstage desktop rpc accepts one JSON request on stdin. offstage mcp serves tools over stdio.
+    """) + "\n" + operations.joined(separator: " ")
+
+    func url(_ id: String) throws -> URL {
+        guard let uuid = UUID(uuidString: id) else { throw DesktopError("INVALID_SESSION") }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let attrs = try FileManager.default.attributesOfItem(atPath: root.path)
+        guard attrs[.type] as? FileAttributeType == .typeDirectory,
+              (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
+              (attrs[.posixPermissions] as? NSNumber)?.intValue == 0o700 else { throw DesktopError("PRIVATE_DIRECTORY_REQUIRED") }
+        return root.appendingPathComponent(uuid.uuidString + ".json")
+    }
+    func read(_ id: String) throws -> Grant {
+        if let grant = grants[id] { return grant }
+        guard !memoryOnly, let file = try? url(id), let data = try? Data(contentsOf: file),
+              let grant = try? JSONDecoder().decode(Grant.self, from: data) else { throw DesktopError("NOT_AUTHORIZED") }
+        return grant
+    }
+    func write(_ id: String, _ grant: Grant?) throws {
+        if memoryOnly { grants[id] = grant; return }
+        let file = try url(id)
+        if let grant {
+            try JSONEncoder().encode(grant).write(to: file, options: .atomic)
+            guard chmod(file.path, 0o600) == 0 else { throw DesktopError("PRIVATE_DIRECTORY_REQUIRED") }
+        } else if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+    }
+
+    func parse(_ args: [String]) throws -> DesktopFields {
+        guard let op = args.first else { throw DesktopError("INVALID_OPERATION") }
+        if op == "rpc", args.count == 1 {
+            return try JSONDecoder().decode(DesktopFields.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        }
+        var out: DesktopFields = ["op":.string(op)], fields: DesktopFields = [:]
+        var rest = args.dropFirst()
+        if let first = rest.first, !first.hasPrefix("--") { out["session"] = .string(rest.removeFirst()) }
+        while let flag = rest.popFirst() {
+            guard flag.hasPrefix("--") else { throw DesktopError("INVALID_ARGUMENT") }
+            let key = ["--to-x":"toX","--to-y":"toY"][flag] ?? String(flag.dropFirst(2))
+            let value: DesktopValue
+            if key == "stdin" {
+                guard ["text","set-value","verify"].contains(op),
+                      let data = String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8) else { throw DesktopError("INVALID_ARGUMENT") }
+                fields[op == "verify" ? "expected" : "text"] = .string(data)
+                continue
+            }
+            if Self.flags.contains(key) { value = true }
+            else {
+                guard let word = rest.popFirst(), !["text","expected"].contains(key) else { throw DesktopError("INVALID_ARGUMENT") }
+                if Self.numbers.contains(key) {
+                    guard let n = Double(word), n.isFinite else { throw DesktopError("INVALID_ARGUMENT") }
+                    value = .number(n)
+                } else { value = .string(word) }
+            }
+            if ["request","generation","deadline"].contains(key) { out[key] = value }
+            else { fields[key] = value }
+        }
+        out["args"] = .object(fields)
+        return out
+    }
+
+    func call(_ input: DesktopFields) throws -> DesktopFields {
+        let op = try input.string("op")
+        guard Self.operations.contains(op), input.keys.allSatisfy({ ["op","args","request","generation","session","deadline"].contains($0) }),
+              input["args"] == nil || input["args"]?.fields != nil,
+              input["generation"] == nil || input["generation"]?.integer != nil,
+              input["deadline"] == nil || input["deadline"]?.double != nil,
+              input["request"] == nil || input["request"]?.text != nil else { throw DesktopError("INVALID_REQUEST") }
+        let id = input["session"]?.text
+        var grant: Grant?
+        let creates = op == "open" || op == "reserve"
+        if !creates && !["list","recovery","recover"].contains(op) {
+            guard let id else { throw DesktopError("INVALID_SESSION") }
+            grant = try read(id)
+        }
+        if creates && !memoryOnly { _ = try url(UUID().uuidString) }
+        let command = DesktopRequest(op, session:id, credential:grant?.secret, generation:input["generation"]?.integer ?? grant?.generation,
+            request:input["request"]?.text ?? UUID().uuidString, deadline:input["deadline"]?.double ?? Date().timeIntervalSince1970 + 60,
+            args:input["args"]?.fields ?? [:])
+        try command.validate(now: Date().timeIntervalSince1970)
+        var req = ControlRequest(cmd:"desktop")
+        req.desktop = command
+        let response: ControlResponse
+        do { response = try ControlClient.send(req) }
+        catch is ControlClient.NotRunning {
+            guard !memoryOnly && creates else { throw DesktopError("SERVICE_UNAVAILABLE") }
+            launchApp()
+            for _ in 0..<60 {
+                usleep(250_000)
+                if (try? ControlClient.send(ControlRequest(cmd:"status"), timeout: 5)) != nil { break }
+            }
+            response = try ControlClient.send(req)
+        }
+        var out = response.desktop ?? [:]
+        out["ok"] = .bool(response.ok)
+        out["request"] = .string(command.request)
+        if let error = response.error { out["error"] = .string(error) }
+        if let code = response.code { out["code"] = .string(code) }
+        if response.ok, let session = out["session"]?.text, let epoch = out["generation"]?.integer {
+            if op == "close" { try write(session, nil) }
+            else if let secret = response.credential ?? grant?.secret, response.credential != nil || grant?.generation != epoch {
+                try write(session, Grant(secret:secret, generation:epoch))
+            }
+        }
+        return out
+    }
+
+    func failure(_ error: Error) -> DesktopFields {
+        let d = error as? DesktopError ?? DesktopError("CLIENT_ERROR")
+        return ["ok":false,"code":.string(d.code),"error":.string(d.localizedDescription)]
+    }
+    func emit(_ value: DesktopFields) {
+        if var data = try? JSONEncoder().encode(value) {
+            data.append(10)
+            FileHandle.standardOutput.write(data)
+        }
+    }
+    func run(_ args: [String]) -> Never {
+        if memoryOnly { serve(); exit(0) }
+        if args.isEmpty || ["--help","-h","help"].contains(args.first!) { print(Self.help); exit(0) }
+        do {
+            let out = try call(parse(args))
+            emit(out)
+            exit(out["ok"] == true ? 0 : 1)
+        } catch { emit(failure(error)); exit(1) }
+    }
+}

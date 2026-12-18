@@ -1,5 +1,5 @@
 import AppKit
-import VDRecKit
+import OffstageKit
 
 typealias Report = [String: Any]
 
@@ -40,7 +40,7 @@ final class DisplayTrial {
     // this test supervisor's child. It can never be moved or chosen by name.
     private func isGuestFixture(_ app: NSRunningApplication, launcher: pid_t?) -> Bool {
         guard inGuest(), app.activationPolicy == .accessory, let launcher, launcher > 0,
-              let fixture = ProcessInfo.processInfo.environment["VDREC_TEST_EXECUTABLE"],
+              let fixture = ProcessInfo.processInfo.environment["OFFSTAGE_TEST_EXECUTABLE"],
               app.executableURL?.resolvingSymlinksInPath() == URL(fileURLWithPath: fixture).resolvingSymlinksInPath()
         else { return false }
         func parent(_ pid: pid_t) -> pid_t? {
@@ -56,7 +56,7 @@ final class DisplayTrial {
         var ids = [CGDirectDisplayID](repeating: 0, count: 32)
         var count: UInt32 = 0
         guard CGGetOnlineDisplayList(32, &ids, &count) == .success, count > 0, count < 32
-        else { throw VDRecError("Cannot observe displays") }
+        else { throw OffstageError("Cannot observe displays") }
         return Dictionary(uniqueKeysWithValues: ids.prefix(Int(count)).map { ($0, CGDisplayBounds($0)) })
     }
 
@@ -66,7 +66,7 @@ final class DisplayTrial {
             let info = try await recorder.createTrialScreen()
             screen = info.id
         }
-        guard let screen else { throw VDRecError("No screen") }
+        guard let screen else { throw OffstageError("No screen") }
         let display = try recorder.managedDisplay(screen)
         let area = display.area
         if c.op == "remove" {
@@ -79,7 +79,7 @@ final class DisplayTrial {
         }
         guard try topology().filter({ $0.key != display.id }) == physical,
               CGDisplayIsActive(display.id) != 0, CGDisplayBounds(display.id).contains(area)
-        else { throw VDRecError("Display changed") }
+        else { throw OffstageError("Display changed") }
         switch c.op {
         case "create", "status":
             return ["display": display.id, "x": Int(area.minX), "y": Int(area.minY),
@@ -91,7 +91,7 @@ final class DisplayTrial {
                   let app = NSRunningApplication(processIdentifier: pid),
                   app.executableURL?.resolvingSymlinksInPath() == URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath() ||
                     (c.op == "bind" && isGuestFixture(app, launcher: c.launcher))
-            else { throw VDRecError("Expected the exact test fixture process") }
+            else { throw OffstageError("Expected the exact test fixture process") }
             if c.op == "place" {
                 // orderFront returns before a newly opened document is visible
                 // to AX. Only observe while waiting, never retry a placement.
@@ -101,23 +101,23 @@ final class DisplayTrial {
                           Windows.pid(of: w) == pid else { return false }
                     target = w
                     return true
-                }), let w = target else { throw VDRecError("Expected the exact new document window") }
+                }), let w = target else { throw OffstageError("Expected the exact new document window") }
                 guard input?.lease == nil, let x = c.x, let y = c.y, let frame = AX.frame(w)
-                else { throw VDRecError("Cannot place") }
+                else { throw OffstageError("Cannot place") }
                 let cell = CGRect(x: x, y: y, width: frame.width, height: frame.height)
-                guard CGRect(origin: .zero, size: area.size).contains(cell) else { throw VDRecError("Outside display") }
+                guard CGRect(origin: .zero, size: area.size).contains(cell) else { throw OffstageError("Outside display") }
                 _ = try await recorder.place(.window(WindowQuery(id: id)), on: screen, at: cell)
-                guard let actual = AX.frame(w), area.contains(actual) else { throw VDRecError("Not contained") }
+                guard let actual = AX.frame(w), area.contains(actual) else { throw OffstageError("Not contained") }
                 return ["x": actual.minX - area.minX, "y": actual.minY - area.minY,
                         "w": actual.width, "h": actual.height]
             }
-            guard input?.lease == nil else { throw VDRecError("Revoke first") }
+            guard input?.lease == nil else { throw OffstageError("Revoke first") }
             let device = try VirtualInput(recorder: recorder, screen: screen, pid: pid, window: id)
             input = device
             return ["lease": device.lease!.uuidString]
         default: break
         }
-        guard let input else { throw VDRecError("Not bound") }
+        guard let input else { throw OffstageError("Not bound") }
         if c.op == "revoke" {
             releasesOK = input.revoke() && releasesOK
             return ["released": releasesOK]
@@ -126,18 +126,18 @@ final class DisplayTrial {
         let action: VirtualInput.Action
         switch c.op {
         case "move":
-            guard let x = c.x, let y = c.y else { throw VDRecError("Missing point") }
+            guard let x = c.x, let y = c.y else { throw OffstageError("Missing point") }
             action = .move(CGPoint(x: x, y: y))
         case "down": action = .down
         case "up": action = .up
         case "keyDown", "keyUp":
-            guard let key = c.key else { throw VDRecError("Missing key") }
+            guard let key = c.key else { throw OffstageError("Missing key") }
             action = c.op == "keyDown" ? .keyDown(key) : .keyUp(key)
         case "position":
             guard input.lease == token else { throw VirtualInput.Refusal.staleLease }
             guard let p = input.position else { throw VirtualInput.Refusal.noPosition }
             return ["x": p.x, "y": p.y, "pressed": input.pressed, "keys": input.keysHeld]
-        default: throw VDRecError("Unknown action")
+        default: throw OffstageError("Unknown action")
         }
         try input.perform(action, lease: token)
         return ["posted": true]
@@ -194,21 +194,21 @@ enum DesktopProbe {
                             case "inventory":
                                 report(["screens":display.recorder.screens.map(\.id)])
                             case "removeLoan":
-                                guard let only = display.recorder.screens.first else { throw VDRecError("No idle loan") }
+                                guard let only = display.recorder.screens.first else { throw OffstageError("No idle loan") }
                                 try await display.recorder.removeScreen(only.id)
                                 report(["done":true])
                             case "tryPlace":
-                                guard let window = command.window, let only = display.recorder.screens.first else { throw VDRecError("Missing loan") }
+                                guard let window = command.window, let only = display.recorder.screens.first else { throw OffstageError("Missing loan") }
                                 do {
                                     _ = try await display.recorder.place(.window(WindowQuery(id:window)),on:only.id,at:nil)
                                     report(["refused":false])
                                 } catch let error as DesktopError { report(["refused":error.code == "OCCUPIED"]) }
-                            default: throw VDRecError("Use the local socket")
+                            default: throw OffstageError("Use the local socket")
                             }
                             continue
                         }
                         if mode == "host-screen", !["status", "create", "remove"].contains(command.op) {
-                            throw VDRecError("Host mode manages only its own test display")
+                            throw OffstageError("Host mode manages only its own test display")
                         }
                         if let fixture {
                             report(try await fixture.run(command))

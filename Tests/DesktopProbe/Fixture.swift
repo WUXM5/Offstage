@@ -1,5 +1,5 @@
 import AppKit
-import VDRecKit
+import OffstageKit
 
 /// Separate processes for the foreground user and for the two native documents.
 /// The editor is an ordinary NSTextView. Only the drag pad counts its own events.
@@ -66,6 +66,7 @@ final class Fixture {
     private var documents: [Document] = []
     private var human: Human?
     private var losses = 0, activated = 0
+    private var displayChanges = 0, foregroundGeometryChanges = 0
     private var monitor: Any?
     private var observers: [NSObjectProtocol] = []
     private var inputKeys = 0, releasedKeys = 0, modifiedKeys = 0, startDown = 0, startUp = 0
@@ -83,11 +84,14 @@ final class Fixture {
                   CGDisplayVendorNumber(number) == 0x7664, CGDisplayModelNumber(number) == 0x7265,
                   let screen = NSScreen.screens.first(where: {
                       $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 == number
-                  }) else { throw VDRecError("Expected the reserved test display") }
+                  }) else { throw OffstageError("Expected the reserved test display") }
             testScreen = screen.frame
             let rect = CGRect(x: screen.frame.midX - 350, y: screen.frame.midY - 204, width: 700, height: 408)
             let doc = Document("Background workspace", frame: rect)
-            guard screen.frame.contains(doc.window.frame) else { throw VDRecError("Invalid initial window placement") }
+            // NSWindow can constrain the initializer's content rect to the
+            // main screen. Set the outer frame while it is still invisible.
+            doc.window.setFrame(doc.window.frameRect(forContentRect: rect), display: false)
+            guard screen.frame.contains(doc.window.frame) else { throw OffstageError("Invalid initial window placement") }
             firstFrame = doc.window.frame
             documents = [doc]
         } else if seat {
@@ -118,42 +122,55 @@ final class Fixture {
             documents[0].window.orderFrontRegardless()
             documents[0].window.makeKey()
         }
+        if seat {
+            observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.displayChanges += 1 }
+            })
+            for note in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: note,
+                    object: documents[0].window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.foregroundGeometryChanges += 1 }
+                })
+            }
+        }
     }
 
     func run(_ c: Command) async throws -> Report {
         switch c.op {
         case "firstDocument":
-            guard !seat, documents.count == 1 else { throw VDRecError("Expected one document") }
+            guard !seat, documents.count == 1 else { throw OffstageError("Expected one document") }
             return ["a": documents[0].summary(), "active": NSApp.isActive, "keysAt": keysAt, "keys": inputKeys,
                     "unchanged": firstFrame == documents[0].window.frame,
                     "keyUps": releasedKeys, "modifiedKeys": modifiedKeys, "activations": activated]
         case "narrow", "restoreWidth":
-            guard let testScreen, var rect = firstFrame else { throw VDRecError("Expected the background fixture") }
+            guard let testScreen, var rect = firstFrame else { throw OffstageError("Expected the background fixture") }
             if c.op == "narrow" { rect.size.width = 440 }
-            guard testScreen.contains(rect) else { throw VDRecError("Resize outside the display") }
+            guard testScreen.contains(rect) else { throw OffstageError("Resize outside the display") }
             documents[0].window.setFrame(rect, display: true, animate: false)
             return documents[0].summary()
         case "openSecond":
             guard !seat, documents.count == 1, NSApp.isActive, documents[0].window.isKeyWindow else {
-                throw VDRecError("First document does not own focus")
+                throw OffstageError("First document does not own focus")
             }
             let second = Document("B", frame: CGRect(x: 120, y: 120, width: 490, height: 330))
             documents.append(second)
             second.window.orderFront(nil)
             return second.summary()
         case "documents":
-            guard !seat, documents.count == 2 else { throw VDRecError("Expected two documents") }
+            guard !seat, documents.count == 2 else { throw OffstageError("Expected two documents") }
             return ["a": documents[0].summary(), "b": documents[1].summary(), "activations": activated,
                     "modifiedKeys": modifiedKeys, "keys": inputKeys, "keyUps": releasedKeys,
                     "keysAt": keysAt, "active": NSApp.isActive]
         case "begin":
-            guard seat, human == nil else { throw VDRecError("Not idle") }
+            guard seat, human == nil else { throw OffstageError("Not idle") }
             let d = documents[0]
             guard NSApp.isActive, d.window.isKeyWindow, d.window.firstResponder === d.editor else {
-                throw VDRecError("Foreground fixture does not own the keyboard")
+                throw OffstageError("Foreground fixture does not own the keyboard")
             }
             d.editor.string = ""
             losses = 0; inputKeys = 0; releasedKeys = 0; modifiedKeys = 0
+            displayChanges = 0; foregroundGeometryChanges = 0
             keysAt = []
             d.pad.dragsAt = []
             startDown = d.pad.downs; startUp = d.pad.ups
@@ -162,13 +179,15 @@ final class Fixture {
             human = user
             return ["started": true]
         case "hold", "release":
-            guard let human else { throw VDRecError("No foreground sequence") }
+            guard let human else { throw OffstageError("No foreground sequence") }
             try human.drag(c.op == "hold")
             return ["ok": true]
         case "finish":
-            guard let human else { throw VDRecError("Not running") }
+            guard let human else { throw OffstageError("Not running") }
             var result = await human.finish()
             result["keyLosses"] = losses
+            result["displayChanges"] = displayChanges
+            result["foregroundGeometryChanges"] = foregroundGeometryChanges
             result["keyDowns"] = inputKeys
             result["keyUps"] = releasedKeys
             result["keysAt"] = keysAt
@@ -182,10 +201,10 @@ final class Fixture {
             return ["active": NSApp.isActive, "key": documents[0].window.isKeyWindow,
                     "first": documents[0].window.firstResponder === documents[0].editor, "lost": losses]
         case "focusSecond":
-            guard !seat, documents.count == 2, NSApp.isActive else { throw VDRecError("Focus setup requires the fixture in front") }
+            guard !seat, documents.count == 2, NSApp.isActive else { throw OffstageError("Focus setup requires the fixture in front") }
             documents[1].window.makeKeyAndOrderFront(nil)
             return ["key": documents[1].window.isKeyWindow]
-        default: throw VDRecError("Unknown fixture command")
+        default: throw OffstageError("Unknown fixture command")
         }
     }
 

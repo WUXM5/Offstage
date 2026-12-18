@@ -1,6 +1,6 @@
 import AppKit
 import ScreenCaptureKit
-import VDRecKit
+import OffstageKit
 
 /// Only the foreground fixture is allowed to exercise the guest's real input route.
 /// Record counts, never keys from another process or pixels from another desktop.
@@ -51,7 +51,7 @@ final class Human {
                 MainActor.assumeIsolated { owner.note(type, event) }
                 return Unmanaged.passUnretained(event)
             }, userInfo: Unmanaged.passUnretained(self).toOpaque())
-        else { throw VDRecError("Guest cannot audit keyboard and mouse events") }
+        else { throw OffstageError("Guest cannot audit keyboard and mouse events") }
         tap = port
         CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, port, 0), .commonModes)
         CGEvent.tapEnable(tap: port, enable: true)
@@ -78,12 +78,12 @@ final class Human {
     func start(moving: Bool) async throws {
         guard inGuest(), hasFocus, CGPreflightPostEventAccess(), CGPreflightScreenCaptureAccess(),
               let event = CGEvent(source: nil), let source = CGEventSource(stateID: .hidSystemState)
-        else { throw VDRecError("Foreground or guest permissions missing") }
+        else { throw OffstageError("Foreground or guest permissions missing") }
         self.source = source
         self.moving = moving
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() })
-        else { throw VDRecError("Guest display missing") }
+        else { throw OffstageError("Guest display missing") }
         let f = window.convertToScreen(pad.convert(pad.bounds, to: nil))
         let rect = CGRect(x: f.minX, y: NSScreen.screens[0].frame.maxY - f.maxY, width: f.width, height: f.height)
         let config = SCStreamConfiguration()
@@ -102,7 +102,7 @@ final class Human {
         self.stream = stream
         guard await waitUntil(3, { self.frames.ready }) else {
             try? await stream.stopCapture()
-            throw VDRecError("No baseline frames")
+            throw OffstageError("No baseline frames")
         }
         try installTap()
         listener = NSWorkspace.shared.notificationCenter.addObserver(
@@ -157,7 +157,7 @@ final class Human {
               NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == window.windowNumber,
               let e = CGEvent(mouseEventSource: source, mouseType: down ? .leftMouseDown : .leftMouseUp,
                               mouseCursorPosition: cursor, mouseButton: .left)
-        else { throw VDRecError("Invalid foreground drag") }
+        else { throw OffstageError("Invalid foreground drag") }
         e.setIntegerValueField(.mouseEventClickState, value: 1)
         emit(e, flags: held ? .maskShift : [])
         dragging = down
