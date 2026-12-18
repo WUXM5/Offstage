@@ -23,6 +23,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.5.1", month: 12, day: 18, items: [
+            .init(title: L("总览空闲时更省资源", "Lower CPU use in Display Overview"),
+                  detail: L("窗口没变化时减少重复刷新。把总览最小化后，只读预览会暂停，录制和后台任务照常继续。",
+                            "Display Overview refreshes less when windows stay still. Minimize it to pause read-only previews while recordings and background tasks continue.")),
+            .init(title: L("从 VDRec 升级", "Upgrading from VDRec"),
+                  detail: L("请在设置的「给 AI Agent 用」里安装新的命令行和技能，并把脚本里的命令改为 offstage。",
+                            "Install the new command and skill in Settings → For AI Agents, then update your scripts to use offstage.")),
+        ]),
         ReleaseNote(version: "0.5.0", month: 12, day: 18, items: [
             .init(title: L("你好，Offstage", "Meet Offstage"),
                   detail: L("把后台任务放到独立的虚拟桌面。原有录屏功能还在，命令行现在用 offstage。",

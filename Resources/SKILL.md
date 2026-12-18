@@ -11,7 +11,7 @@ Use the [managed desktop workflow](#managed-desktops) for scoped automation. For
 
 While it is recorded, the window is on a separate display. The user can watch it in Offstage and explicitly enter Control mode. This does not pause your work. Drive it in ways that don't need the real mouse pointer: CDP or Playwright, a browser automation CLI, accessibility actions, AppleScript, `simctl`, `tmux send-keys`. Don't use tools that move the system pointer.
 
-If `offstage` is not on PATH, use `~/.local/bin/offstage` or `/Applications/Offstage.app/Contents/Helpers/offstage`.
+If `offstage` is not on PATH, use `~/.local/bin/offstage` or the running app's `Contents/Helpers/offstage`. The default path is `/Applications/Offstage.app/Contents/Helpers/offstage`. If the app moved after an update, reinstall the command in Settings → For AI Agents.
 
 ## Commands
 

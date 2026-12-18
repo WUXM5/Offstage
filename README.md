@@ -1,31 +1,42 @@
 # Offstage
 
-Offstage gives agents a programmable virtual desktop on your Mac. Run an approved app in the background, watch its window, and pause or take over from the menu bar. Press Esc to leave the task paused. Hand control back when you are ready.
+**Run background UI tests and record app demos on a virtual display on your Mac.** Offstage is a macOS menu bar app with a CLI and a local MCP server. Choose which window an agent can use, watch it work, and take over when needed.
 
-Use the [command line](#managed-desktops-for-background-tests) to automate a window, [reuse a display across tests](#reuse-one-display-across-a-batch), capture a clean screenshot or record a demo. The desktop shares your macOS login. Apps that require global input still need an isolated environment.
+[Download the latest release](https://github.com/WUXM5/Offstage/releases/latest) · [Install](#install) · [Agent guide](Resources/SKILL.md) · [Run the regression tests](#desktop-regression-tests)
 
-For quick recordings, pick a window in the menu bar and click Record. Stopping puts the window back where it started. A standing display stays connected until you remove it or quit Offstage.
+- **Automate a window.** Use a [managed desktop](#managed-desktops-for-background-tests) to send clicks and keystrokes to an approved app, inspect controls, and capture screenshots. Each session has its own pointer state.
+- **Keep control.** Pause a task in Display Overview, interact with the app yourself, and hand it back when you are ready. Press Esc to leave the task paused.
+- **Run a batch.** [Reuse one display](#reuse-one-display-across-a-batch) across launches of the same test app to reduce display changes. Each process gets fresh authorization and input state.
+- **Record a demo.** Pick a window in the menu bar and click Record. Stop to put it back, or [arrange several windows](#use-a-desktop-without-recording) on one display.
 
-Offstage started as a recorder for ego lite and still records everything ego lite draws around the page: the glowing border, the "Agent is in control" bar, the agent cursor and its action labels. Recorders that work inside the browser only see the page.
+Offstage shares your macOS login. Connecting a display or launching an app can move windows or draw focus. Use a separate VM for tests that need global input or an isolated desktop. See [limitations](#limitations).
 
 The interface and messages are in English or Simplified Chinese, following the system language.
 
 ## Requirements
 
-- macOS 15 or later. Builds are universal; only Apple silicon has been tested.
+- macOS 15 or later. Releases include Apple silicon and Intel binaries. Testing has focused on Apple silicon.
 
 ## Install
 
-1. Download the DMG from [Releases](../../releases) and drag Offstage into Applications.
-2. Offstage is not notarized, so macOS blocks the first launch. Run `xattr -dr com.apple.quarantine /Applications/Offstage.app`, or try to open it once and then allow it in System Settings → Privacy & Security.
+1. Download the `.dmg` from the [latest release](https://github.com/WUXM5/Offstage/releases/latest). Open the disk image and drag Offstage into Applications.
+2. The app is self-signed and has no Apple notarization. If macOS blocks the first launch, verify that you downloaded it from this repository, then use **Open Anyway** in System Settings → Privacy & Security.
 3. Click the menu bar icon (a small screen) and grant Screen Recording and Accessibility from the two cards, then quit and reopen Offstage.
 4. The first time the panel opens after that, macOS asks whether Offstage may bypass the system window picker. Allow it.
+
+### Upgrading from VDRec
+
+VDRec is now **Offstage**. Finish active recordings and tasks before updating. Use the in-app updater or quit the old app and install Offstage from the DMG. Keep only one copy in use. Your existing recordings stay where they are.
+
+An in-app update may leave the bundle named `VDRec.app` on disk. Check the version in Settings. If you want to rename the bundle to `Offstage.app`, quit the app first and do so before installing the new CLI.
+
+If you use automation, go to **Settings → For AI Agents** and install the command and your agent's skill. Replace `vdrec` with `offstage` in scripts and remove any obsolete launcher or skill you previously installed. There is no legacy command alias.
 
 ## Use it
 
 Click the menu bar icon, pick a window, and click Record. Stop from the same panel. Videos are saved to `~/Movies/Offstage` unless you choose another folder.
 
-- **Any app.** The panel lists the windows of every app with a thumbnail, including minimized ones and windows on other desktops. While ego lite is running, its agent task spaces are listed first.
+- **Choose a window.** The panel lists app windows, including minimized windows and windows on other desktops. While ego lite is running, its agent task spaces are listed first. The recording includes its glowing border, agent cursor and action labels.
 - **Several windows in one video.** Click the ring at the start of each row (or ⌘-click the rows). The numbers in the rings are the left-to-right order; a small preview shows the layout, and Record Together records them side by side on one virtual display.
 - **Several recordings at once.** Start another recording while one is running; each gets its own virtual display.
 - **Watch it live.** Click a live thumbnail for a floating monitor. Double-click the picture or choose Control to work in Display Overview. The monitor stays read-only. Agent recordings are marked ✦ Agent.
@@ -112,11 +123,11 @@ The idle display counts against the display and pixel limits. Only one session c
 
 ## Updates
 
-Offstage checks for a new version every hour and downloads it in the background ([Sparkle](https://sparkle-project.org)). When one is ready, it asks before installing, at a moment that doesn't get in your way: when you open Settings, or after five minutes without keyboard or mouse input. It never asks or restarts while it is recording or holding a virtual screen. You can also check by hand in Settings.
+Release builds use [Sparkle](https://sparkle-project.org) to check for updates hourly and download them in the background. Offstage offers to install a ready update when you open Settings or after five minutes without keyboard or mouse input. It waits for recordings to finish and virtual displays to close before prompting or restarting. You can also check manually in Settings.
 
-After an update, the menu bar panel shows a line at the top; click it to see what changed. Settings → Release Notes… lists every version.
+After an update, click the notice at the top of the menu bar panel to see what changed. Settings → Release Notes… lists every version.
 
-Releases are always signed with the same certificate, so macOS keeps the Screen Recording and Accessibility permissions across updates.
+Releases keep the same signing identity and bundle identifier. If macOS requests permission again after an update, review Screen Recording and Accessibility in System Settings.
 
 ## How it works
 
