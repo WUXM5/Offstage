@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.5.2", month: 12, day: 18, items: [
+            .init(title: L("虚拟桌面不再逐次确认", "No more prompts for desktop tasks"),
+                  detail: L("同一 macOS 账户下的程序可直接请求查看、操作和录制指定窗口。请只运行你信任的程序。",
+                            "Any app running under your macOS account can request to view, control and record a selected window. Run only apps you trust.")),
+            .init(title: L("预览和录制不再误停", "More reliable previews and recordings"),
+                  detail: L("Offstage 能识别 macOS 的屏幕共享指示器，遇到应用对话框时仍会暂停自动操作。",
+                            "Offstage recognizes the macOS sharing indicator and still pauses automation for app dialogs.")),
+            .init(title: L("由你交还控制权", "You decide when to hand back control"),
+                  detail: L("手动暂停、接管或按 Esc 后，任务会等你在虚拟屏总览中点「交还 Agent」再继续。",
+                            "After you pause a task, take over or press Esc, automation waits until you select Hand back in Display Overview.")),
+        ]),
         ReleaseNote(version: "0.5.1", month: 12, day: 18, items: [
             .init(title: L("总览空闲时更省资源", "Lower CPU use in Display Overview"),
                   detail: L("窗口没变化时减少重复刷新。把总览最小化后，只读预览会暂停，录制和后台任务照常继续。",
