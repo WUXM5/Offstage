@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.6.0", month: 12, day: 19, items: [
+            .init(title: L("鼠标留在看得见的屏幕上", "Keep your pointer in view"),
+                  detail: L("移动或拖动鼠标经过屏幕角落时，Offstage 会挡住通往虚拟屏的路径。",
+                            "Offstage keeps your pointer on a visible screen when you move or drag across a corner next to a virtual display.")),
+            .init(title: L("多个应用共用一块虚拟屏", "Reuse a display across apps"),
+                  detail: L("连续测试多个应用时可以少接几次屏，还能等你停下打字再接入或移除虚拟屏。",
+                            "Run several apps in sequence on one display and let your agent connect or disconnect it when you pause typing.")),
+            .init(title: L("在后台打开应用", "Open apps in the background"),
+                  detail: L("Agent 可以先检查应用是否支持后台启动，再把计算器、文本编辑或 Chrome 窗口打开到虚拟屏上。",
+                            "Your agent can check for background launch support before opening Calculator, TextEdit or Chrome on a virtual display.")),
+        ]),
         ReleaseNote(version: "0.5.2", month: 12, day: 18, items: [
             .init(title: L("虚拟桌面不再逐次确认", "No more prompts for desktop tasks"),
                   detail: L("同一 macOS 账户下的程序可直接请求查看、操作和录制指定窗口。请只运行你信任的程序。",
