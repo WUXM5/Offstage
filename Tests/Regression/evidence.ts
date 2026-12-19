@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 
 export type Seat = {
-	displayChanges: number; foregroundGeometryChanges: number;
+	displayChanges: number; foregroundGeometryChanges: number; displaySamples?: object[];
 	samples: number; maxGapMs: number; frames: number; changedFrames: number; frameErrors: number; maxFrameGapMs: number;
 	frontChanges: number; keyLosses: number; front: boolean; onMain: number; probeErrors: number; tapDrops: number;
 	cursorJumps: number; foreignEvents: number; sentMoves: number; observedMoves: number; sentClicks: number; sentDragSteps: number;

@@ -5,7 +5,7 @@ import OffstageKit
 let usage = L("""
 offstage：在独立虚拟桌面上运行后台任务、管理窗口和录屏
 
-  offstage desktop help           会话、常驻屏复用、窗口跟随、后台输入、取图和恢复
+  offstage desktop help           后台启动预检、跨应用复用常驻屏、鼠标边界保护、输入、取图和恢复
   offstage mcp                    仅通过标准输入输出提供桌面工具
   offstage list [--app 名字]      可以录的窗口；ego lite 在运行时还有它的任务空间
   offstage start <录谁> [-o 输出.mp4] [-s laptop|宽x高] [-r 60] [-t 秒] [--cursor] [--audio] [--codec h264|hevc] [--scale 1|2]
@@ -38,7 +38,7 @@ offstage：在独立虚拟桌面上运行后台任务、管理窗口和录屏
 """, """
 offstage: run background tasks, manage windows and record on a dedicated virtual desktop
 
-  offstage desktop help           sessions, display reuse, window following, background input, capture and recovery
+  offstage desktop help           launch preflight, cross-app display reuse, pointer protection, input, capture and recovery
   offstage mcp                    serve desktop tools over stdio
   offstage list [--app NAME]      windows that can be recorded; ego lite task spaces too when ego lite is running
   offstage start <what> [-o out.mp4] [-s laptop|WxH] [-r 60] [-t seconds] [--cursor] [--audio] [--codec h264|hevc] [--scale 1|2]

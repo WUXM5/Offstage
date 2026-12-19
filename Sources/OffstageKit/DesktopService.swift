@@ -1,5 +1,8 @@
 import AppKit
 import ApplicationServices
+import OSLog
+
+private let isolationLog = Logger(subsystem: "Offstage", category: "DesktopIsolation")
 
 /// Owns the controller credentials. No input route is available without a
 /// scoped grant. A local operator can always interrupt a pending action.
@@ -9,6 +12,7 @@ package final class DesktopService {
     let store: DesktopStore
     var sessions: [UUID: DesktopSession] = [:]
     var reservations: [UUID: DesktopReservation] = [:]
+    var lastTransition: DesktopValue?
     var budget: DesktopBudget { recorder.desktopBudget }
     private(set) var allocating = false
     private var stopping = false
@@ -18,6 +22,12 @@ package final class DesktopService {
     package var onChange: (() -> Void)?
     var now: Double { ProcessInfo.processInfo.systemUptime }
     package var busy: Bool { allocating || !budget.reservations.isEmpty }
+
+    func retireGrant(_ s: DesktopSession) {
+        guard store.folder == DesktopStore.support else { return }
+        do { try DesktopGrant.retire(id: s.id, owner: s.owner) }
+        catch { isolationLog.error("Failed to remove a retired desktop grant") }
+    }
 
     package init(recorder: Recorder, folder: URL? = nil) {
         self.recorder = recorder
@@ -31,8 +41,15 @@ package final class DesktopService {
             guard let pid = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier else { return }
             MainActor.assumeIsolated {
                 guard let self else { return }
-                for s in self.sessions.values where s.scopePID == pid && s.gate.phase == .running {
-                    self.interrupt(s, reason: "ISOLATION_BREACH")
+                guard let identity = ProcessBirth(pid) else { return }
+                for s in self.sessions.values where s.gate.phase == .running || s.gate.phase == .manual {
+                    if s.scopePID == pid || s.pendingPID == pid || s.ownsHelper(pid) {
+                        s.noteActivation(pid)
+                        self.interrupt(s, reason: "ISOLATION_BREACH", human: s.gate.human)
+                    } else if s.scopePID == nil, !s.existing.contains(pid), identity.started >= s.opened.timeIntervalSince1970 {
+                        // A peer can activate and return to the background before attach.
+                        s.activated.insert(identity)
+                    }
                 }
             }
         }
@@ -46,6 +63,13 @@ package final class DesktopService {
     }
 
     func interrupt(_ s: DesktopSession, reason: String, human: Bool = false, manual: Bool = false) {
+        if !human {
+            let pid = s.scopePID ?? s.pendingPID ?? 0
+            let stage = s.attachment?["stage"]?.text ?? "none"
+            let kind = s.incident?["type"]?.text ?? "none"
+            let number = s.incident?["window"]?.integer ?? 0
+            isolationLog.error("Paused reason=\(reason, privacy: .public) pid=\(pid) attach=\(stage, privacy: .public) incident=\(kind, privacy: .public) window=\(number) bound=\(s.targets.count) suspended=\(s.suspended.count)")
+        }
         s.pause(reason, human: human, manual: manual)
         s.journal.reason = reason
         do { try store.save(s.journal) }
@@ -56,7 +80,7 @@ package final class DesktopService {
     private func tick() {
         for item in reservations.values where item.expired(now) && !item.closing {
             Task { @MainActor in
-                if item.expired(self.now) && !self.allocating {
+                if !self.allocating && item.readyToRemove(at: self.now, active: DesktopIdle.recentInput || !item.base.displayVacant) {
                     _ = try? await self.closeReservation(item)
                 }
             }
@@ -94,23 +118,28 @@ package final class DesktopService {
                     interrupt(s, reason: Self.failure(error).code, human: s.gate.human)
                 }
             }
-            guard s.gate.phase == .running else { continue }
+            guard s.gate.phase == .running || s.gate.phase == .manual else { continue }
             do {
                 try s.displayCheck(recorder)
+                try inspectWindows(s)
                 if s.app != nil && (!AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess()) {
                     throw DesktopError("PERMISSION_REQUIRED")
                 }
                 if let p = CGEvent(source: nil)?.location, CGDisplayBounds(s.display).contains(p) {
+                    s.incident = ["type": "pointerEnteredDisplay"]
                     throw DesktopError("ISOLATION_BREACH")
                 }
-                if s.app?.isActive == true { throw DesktopError("ISOLATION_BREACH") }
-                if s.app != nil && !s.scanning && s.gate.pending == nil && (s.dirty || now - s.lastScan > 0.65) {
+                if let app = s.app, app.isActive {
+                    s.noteActivation(app.processIdentifier)
+                    throw DesktopError("ISOLATION_BREACH")
+                }
+                if s.gate.phase == .running && s.app != nil && !s.scanning && s.gate.pending == nil && (s.dirty || now - s.lastScan > 0.65) {
                     Task { @MainActor in
                         do { try await self.scan(s) }
                         catch { if s.gate.phase == .running { self.interrupt(s, reason: Self.failure(error).code) } }
                     }
                 }
-            } catch { interrupt(s, reason: Self.failure(error).code) }
+            } catch { interrupt(s, reason: Self.failure(error).code, human: s.gate.human) }
         }
     }
 
@@ -138,6 +167,7 @@ package final class DesktopService {
             try command.validate(now: Date().timeIntervalSince1970)
             guard !stopping else { throw DesktopError("SHUTTING_DOWN") }
             switch command.op {
+            case "preflight": response.desktop = try DesktopAdapter.preflight(command.args)
             case "open", "reserve":
                 let s = try await open(command)
                 response.desktop = reservations[s.id]?.summary(now: now, privateDetails: true) ?? s.summary(privateDetails: true)
@@ -148,6 +178,7 @@ package final class DesktopService {
                                     "parked": .array(recorder.parkedDisplays.map(DesktopValue.string)),
                                     "reservations": .array(reservations.values.map { .object($0.summary(now: now, privateDetails: false)) }),
                                     "pixels": .int(budget.reservations.values.reduce(0, +))]
+                response.desktop?["lastTransition"] = lastTransition
             case "recovery":
                 response.desktop = ["pending": .array(try store.load().filter { sessions[$0.session] == nil }.map {
                     .object(["session": .string($0.session.uuidString), "windows": .int($0.windows.count),
@@ -161,13 +192,19 @@ package final class DesktopService {
                     try item.authorize(command)
                     switch command.op {
                     case "status": response.desktop = item.summary(now: now, privateDetails: true)
+                    case "keep-alive":
+                        let policy = try command.args["idle"].map { try DesktopIdle($0, fallback: item.base.ttl) }
+                        try item.renew(policy, now: now)
+                        response.desktop = item.summary(now: now, privateDetails: true)
                     case "acquire":
                         guard !openIDs.contains(command.request) else { throw DesktopError("ALREADY_OPENED") }
                         let child = try acquire(command, from: item)
                         openIDs.insert(command.request)
                         response.credential = child.owner
                         response.desktop = child.summary(privateDetails: true)
-                    case "close": response.desktop = try await closeReservation(item)
+                    case "close":
+                        try requireIdleIfRequested(command)
+                        response.desktop = try await closeReservation(item)
                     default: throw DesktopError("INVALID_SCOPE")
                     }
                     break
@@ -193,14 +230,29 @@ package final class DesktopService {
         return response
     }
 
+    /// Refuse before allocating a screen or retiring the reservation. The
+    /// caller decides when to retry, so there are no pending background jobs.
+    private func requireIdleIfRequested(_ cmd: DesktopRequest) throws {
+        guard try cmd.args.flag("ifIdle") else { return }
+        guard !allocating && recorder.pending == 0 else { throw DesktopError("OCCUPIED") }
+        guard !DesktopIdle.recentInput else { throw DesktopError("USER_ACTIVE") }
+    }
+
     private func open(_ cmd: DesktopRequest) async throws -> DesktopSession {
         guard !allocating else { throw DesktopError("OCCUPIED") }
         guard !openIDs.contains(cmd.request) else { throw DesktopError("ALREADY_OPENED") }
         let args = cmd.args, id = UUID()
         let name = try cmd.taskName()
-        guard ["window", "app", "executable"].filter({ args[$0] != nil }).count == 1 else { throw DesktopError("INVALID_SCOPE") }
+        let strict = try args.flag("strict")
+        var adapter = DesktopAdapter.ordinary
+        let reserved = cmd.op == "reserve" ? try ReservedTarget.resolve(args) : []
+        guard !reserved.isEmpty || ["window", "app", "executable"].filter({ args[$0] != nil }).count == 1
+        else { throw DesktopError("INVALID_SCOPE") }
         let scope: DesktopSession.Scope
-        if args["window"] != nil {
+        if let first = reserved.first {
+            scope = first.scope
+            adapter = first.adapter
+        } else if args["window"] != nil {
             let number = try args.int("window", 1...Int(UInt32.max))
             guard let w = try? Windows.find(WindowQuery(id: number)), let birth = ProcessBirth(Windows.pid(of: w)) else { throw DesktopError("STALE_TARGET") }
             let pid = Windows.pid(of: w)
@@ -214,13 +266,20 @@ package final class DesktopService {
             scope = isPeer ? .peer(url) : .launch(url)
         }
         let follow = try args.flag("follow")
-        if follow { guard case .launch = scope else { throw DesktopError("INVALID_SCOPE") } }
+        if follow, case .borrow = scope { throw DesktopError("INVALID_SCOPE") }
         if args["title"] != nil {
             guard case .launch = scope else { throw DesktopError("INVALID_SCOPE") }
             _ = try args.string("title", limit: 120)
         }
-        if try args.flag("strict") {
-            guard case .peer = scope, args["screen"] == nil else { throw DesktopError("UNSUPPORTED_BACKGROUND") }
+        if strict || args["adapter"] != nil {
+            guard args["screen"] == nil, args["title"] == nil else { throw DesktopError("UNSUPPORTED_BACKGROUND") }
+            switch scope {
+            case .peer where args["adapter"] == nil: break
+            case .launch(let url):
+                adapter = try DesktopAdapter.select(url, args: args)
+                guard adapter.available(url) else { throw DesktopError("OCCUPIED") }
+            default: throw DesktopError("UNSUPPORTED_BACKGROUND")
+            }
         }
         let loan = try args["screen"] == nil ? nil : args.string("screen")
         let size = VirtualScreen.laptopSize() ?? CGSize(width: 1920, height: 1080)
@@ -234,15 +293,20 @@ package final class DesktopService {
             height = Int(existing.height)
         }
         let ttl = args["ttl"] == nil ? 90 : try args.int("ttl", 10...3600)
+        let idle = try DesktopIdle(args["idle"], fallback: TimeInterval(ttl))
+        if adapter == .chrome || reserved.contains(where: { $0.adapter == .chrome }) {
+            _ = try ChromeSession.frame(in: CGRect(x: 0, y: 0, width: width, height: height), index: 0)
+        }
+        let executable: DesktopPeerIdentity?
+        switch scope {
+        case .peer(let url): executable = try DesktopPeerIdentity(url)
+        case .launch(let url) where adapter != .ordinary:
+            guard let file = Bundle(url: url)?.executableURL else { throw DesktopError("INVALID_SCOPE") }
+            executable = try DesktopPeerIdentity(file.resolvingSymlinksInPath())
+        default: executable = nil
+        }
         guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { throw DesktopError("PERMISSION_REQUIRED") }
         try recorder.checkCapacity(id,loan:loan,width:width,height:height)
-        let peer: DesktopPeerIdentity?
-        if cmd.op == "reserve" {
-            guard case let .peer(url) = scope else { throw DesktopError("INVALID_SCOPE") }
-            peer = try DesktopPeerIdentity(url)
-        } else {
-            peer = nil
-        }
         try cmd.validate(now: Date().timeIntervalSince1970)
         let existing = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
         let opened = Date()
@@ -252,9 +316,12 @@ package final class DesktopService {
         guard !active.contains(where: { $0.gate.external != nil || $0.gate.pending != nil || $0.scanning ||
             $0.device?.pressed == true || ($0.device?.keysHeld ?? 0) > 0 || $0.gate.phase == .closing })
         else { throw DesktopError("OCCUPIED") }
+        try requireIdleIfRequested(cmd)
         allocating = true
         defer { allocating = false }
+        let before = DesktopTransition()
         let screen = try await recorder.reserveDesktop(id, loan: loan, width: width, height: height)
+        lastTransition = before.measure("reserve")
         do {
             for task in active where task.gate.phase == .running {
                 do {
@@ -268,15 +335,18 @@ package final class DesktopService {
             let (display, area) = try recorder.managedDisplay(screen)
             let s = DesktopSession(id: id, name: name, screen: screen, display: display, area: area, borrowed: loan != nil,
                 scope: scope, follow: follow, title: args["title"]?.text, existing: existing, ttl: Double(ttl), opened: opened, now: now)
+            s.executable = executable
+            s.adapter = adapter
+            s.transition = lastTransition
             try s.displayCheck(recorder)
+            guard let workspace = s.workspace, !workspace.usable.isEmpty else { throw DesktopError("DISPLAY_CHANGED") }
             guard !stopping, !Windows.visibleWindows().values.contains(where: { $0.frame.intersects(area) }) else {
                 throw DesktopError("OCCUPIED")
             }
             try cmd.validate(now: Date().timeIntervalSince1970)
-            if let peer {
-                let item = DesktopReservation(base: s, peer: peer)
-                try item.checkPeer(peer.url.path)
-                reservations[id] = item
+            if !reserved.isEmpty {
+                for target in reserved { try target.revalidate() }
+                reservations[id] = DesktopReservation(base: s, targets: reserved, idle: idle)
             } else {
                 sessions[id] = s
             }
@@ -306,6 +376,7 @@ package final class DesktopService {
             guard let item = s.gate.receipt(try args.string("id")) else { throw DesktopError("UNKNOWN_ACTION") }
             return ["receipt": .object(item)]
         case "close":
+            guard args["ifIdle"] == nil else { throw DesktopError("INVALID_SCOPE") }
             guard cmd.generation == s.gate.generation, s.gate.phase != .manual else { throw DesktopError("CONTROL_REVOKED") }
             return try await close(s)
         case "pause":
@@ -330,8 +401,7 @@ package final class DesktopService {
             let failed = try args.flag("failed")
             s.gate.endExternal(token, failed: failed)
             if failed { interrupt(s, reason: "EXTERNAL_UNKNOWN", human: true) }
-            else if s.gate.phase == .running, let ref = s.gate.receipt(token)?["target"]?.text,
-                    let target = try? s.target(ref), AX.frame(target.element) != target.frame {
+            else if s.gate.phase == .running {
                 do { try await scan(s) }
                 catch { interrupt(s, reason: Self.failure(error).code); throw error }
             }
@@ -351,9 +421,19 @@ package final class DesktopService {
         guard now < s.deadline else { throw DesktopError("CONTROL_REVOKED") }
         try s.displayCheck(recorder)
         s.deadline = now + s.ttl
+        if s.dedicated && s.app != nil && !["detach", "unsubscribe", "stop-recording"].contains(cmd.op) {
+            do { try inspectWindows(s) }
+            catch {
+                interrupt(s, reason: Self.failure(error).code)
+                throw error
+            }
+        }
         switch cmd.op {
         case "windows":
-            if !s.scanning && s.gate.pending == nil { try await scan(s) }
+            if !s.scanning && s.gate.pending == nil {
+                do { try await scan(s) }
+                catch { if s.gate.phase == .running { interrupt(s, reason: Self.failure(error).code) }; throw error }
+            }
             return [:]
         case "capture", "frame", "controls", "capabilities":
             return try await observe(cmd, s)
@@ -370,7 +450,8 @@ package final class DesktopService {
         let started = now, interruptions = s.interruptions
         func receipt(_ delivery: String, _ effect: String, _ code: String? = nil) -> DesktopFields {
             var fields: DesktopFields = ["id": .string(cmd.request), "operation": .string(cmd.op),
-                "delivery": .string(delivery), "effect": .string(effect), "interference": .string(s.interruptions > interruptions && s.gate.reason == "ISOLATION_BREACH" ? "observed" : "unknown"),
+                "delivery": .string(delivery), "effect": .string(effect),
+                "interference": .string(s.interruptions > interruptions && ["ISOLATION_BREACH","WINDOW_ESCAPED"].contains(s.gate.reason ?? "") ? "observed" : "unknown"),
                 "elapsedMs": .int(Int((now - started) * 1000)), "generation": .int(cmd.generation ?? -1)]
             if let target = args["target"]?.text { fields["target"] = .string(target) }
             if let code { fields["error"] = .string(code) }
@@ -380,16 +461,22 @@ package final class DesktopService {
             var extra: DesktopFields = [:]
             switch cmd.op {
             case "bind", "launch", "attach": try await connect(cmd, s)
+            case "new-window": try await browserWindow(cmd, s)
+            case "suspend-window":
+                try s.suspend(s.target(args.string("target")), explicit: true)
+                try store.save(s.journal)
+            case "rebind": try await rebind(cmd, s)
             case "detach": try detach(s)
             case "prepare-exit":
                 // The cooperating launcher withdraws its final input lease
                 // before the peer removes its AX tree during normal shutdown.
                 guard case .peer = s.scope, let pid = s.scopePID, s.process == ProcessBirth(pid),
-                      s.app?.isActive == false, !s.targets.isEmpty else { throw DesktopError("STALE_TARGET") }
+                      s.app?.isActive == false, !s.targets.isEmpty || !s.suspended.isEmpty else { throw DesktopError("STALE_TARGET") }
                 s.gate.interrupt(.retiring,reason:"PEER_EXIT")
                 s.watch = nil
                 s.changeLayout()
                 s.targets.removeAll()
+                s.suspended.removeAll()
                 try store.save(s.journal)
                 guard !s.journal.pendingRelease else { throw DesktopError("RELEASE_UNKNOWN") }
             case "subscribe", "record", "unsubscribe", "stop-recording": extra = try await media(cmd, s)
@@ -397,6 +484,10 @@ package final class DesktopService {
                 guard case .peer = s.scope else { throw DesktopError("INVALID_SCOPE") }
                 let target = try s.target(args.string("target"))
                 try target.check(s.initialArea)
+                if try args.flag("mayHide") {
+                    try s.suspend(target, explicit: false)
+                    try store.save(s.journal)
+                }
                 s.gate.external = cmd.request
             case "move", "relative", "down", "up", "click", "drag", "scroll", "key", "key-down", "key-up", "text", "press", "set-value":
                 try await input(cmd, s, sent: &sent)
@@ -411,7 +502,11 @@ package final class DesktopService {
         } catch {
             let failure = Self.failure(error)
             s.gate.finish(cmd.request, result: receipt(sent ? "unknown" : "refused", "unknown", failure.code))
-            if s.gate.phase == .running && (sent || s.device?.lease == nil && s.device != nil || ["ISOLATION_BREACH","STALE_TARGET","FOCUS_MISMATCH","OCCLUDED","DISPLAY_CHANGED","PERMISSION_REQUIRED","TARGET_AMBIGUOUS","UNSAFE_DIALOG","RELEASE_UNKNOWN","OUT_OF_SCOPE","PLACEMENT_FAILED","RECOVERY_WRITE_FAILED"].contains(failure.code)) {
+            let unsafe = ["ISOLATION_BREACH","STALE_TARGET","FOCUS_MISMATCH","OCCLUDED","DISPLAY_CHANGED","PERMISSION_REQUIRED",
+                          "TARGET_AMBIGUOUS","UNSAFE_DIALOG","RELEASE_UNKNOWN","OUT_OF_SCOPE","PLACEMENT_FAILED","RECOVERY_WRITE_FAILED",
+                          "WINDOW_ESCAPED","WINDOW_CENSUS_FAILED","BROWSER_PIPE_FAILED","BACKGROUND_LAUNCH_FAILED"]
+            if s.gate.phase == .running && (sent || s.device?.lease == nil && s.device != nil || unsafe.contains(failure.code) ||
+                (cmd.op == "launch" && (s.app != nil || s.browser != nil))) {
                 interrupt(s, reason: failure.code)
             }
             onChange?()
@@ -430,6 +525,7 @@ package final class DesktopService {
         guard s.gate.phase == .paused || s.gate.phase == .manual, !s.gate.human || human,
               s.gate.pending == nil, s.gate.external == nil, !s.scanning else { throw DesktopError("CONTROL_REVOKED") }
         try s.displayCheck(recorder)
+        try s.checkBoundary()
         if s.gate.phase == .manual { s.releaseInput(); try store.save(s.journal) }
         guard s.app?.isActive != true, s.journal.pendingRelease == false else { throw DesktopError("ISOLATION_BREACH") }
         for target in s.targets.values { try target.check(s.initialArea) }
@@ -440,10 +536,14 @@ package final class DesktopService {
         onChange?()
     }
 
-    package func shutdown() async {
+    @discardableResult
+    package func shutdown() async -> Bool {
+        guard !stopping else { return false }
         stopping = true
         maintenance?.cancel()
+        maintenance = nil
         if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        observer = nil
         for s in sessions.values where s.endedAt == nil {
             interrupt(s, reason: "SHUTDOWN", human: true)
             _ = await waitUntil(3) { s.gate.pending == nil && !s.scanning && s.gate.external == nil }
@@ -452,5 +552,13 @@ package final class DesktopService {
         for item in Array(reservations.values) where item.child == nil {
             _ = try? await closeReservation(item)
         }
+        // A save sheet or a live peer must stay on its display. Removing
+        // it here would make macOS move the windows onto a physical screen.
+        if !reservations.isEmpty || sessions.values.contains(where: { $0.needsDisplay }) {
+            stopping = false
+            watch()
+            return false
+        }
+        return true
     }
 }

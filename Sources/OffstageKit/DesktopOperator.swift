@@ -114,6 +114,7 @@ extension DesktopService {
         s.controllerHandoff = nil
         do {
             try s.displayCheck(recorder)
+            try s.checkBoundary()
             try target.check(s.initialArea)
             if s.manualWindow != window {
                 guard s.device?.pressed != true, s.device?.keysHeld ?? 0 == 0 else { throw DesktopError("INVALID_SEQUENCE") }

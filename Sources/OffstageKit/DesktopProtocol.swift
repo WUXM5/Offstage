@@ -39,6 +39,7 @@ package enum DesktopValue: Equatable, Codable, Sendable, ExpressibleByStringLite
 }
 
 package struct DesktopRequest: Codable, Sendable {
+    package static let maximumReservationTargets = 16
     package var version: Int = 1
     package var op: String
     package var session: String?
@@ -65,6 +66,9 @@ package struct DesktopRequest: Codable, Sendable {
         guard deadline.isFinite, deadline > now, deadline <= now + 300 else { throw DesktopError("DEADLINE") }
         guard let allowed = Self.arguments[op] else { throw DesktopError("INVALID_OPERATION") }
         guard args.keys.allSatisfy(allowed.contains) else { throw DesktopError("INVALID_ARGUMENT") }
+        if op != "reserve", args["app"]?.items != nil || args["executable"]?.items != nil {
+            throw DesktopError("INVALID_SCOPE")
+        }
         if ["move","click","drag"].contains(op) {
             guard (args["x"] == nil) == (args["y"] == nil), args["capture"] == nil || args["x"] != nil
             else { throw DesktopError("INVALID_POINT") }
@@ -73,13 +77,16 @@ package struct DesktopRequest: Codable, Sendable {
 
     // Prevent misspelled flags from turning an explicit click into a click at the previous pointer.
     package static let arguments: [String: Set<String>] = [
-        "open":["task","window","app","executable","screen","follow","title","strict","width","height","ttl"],
-        "reserve":["task","executable","width","height","ttl"],
-        "acquire":["task","executable"],
+        "preflight":["app","adapter"],
+        "open":["task","window","app","executable","screen","follow","title","strict","width","height","ttl","adapter"],
+        "reserve":["task","executable","app","width","height","ttl","idle","ifIdle"],
+        "acquire":["task","executable","app","follow"], "keep-alive":["idle"],
         "status":[],"position":[],"list":[],"recovery":[],"recover":["acknowledge"],"action":["id"],
-        "launch":[],"bind":[],"attach":["pid","window"],"detach":[],"prepare-exit":[],"heartbeat":[],"close":[],
+        "launch":["url","x","y","width","height"],"new-window":["url","x","y","width","height"],
+        "bind":[],"attach":["pid","window","wait"],"detach":[],"prepare-exit":[],"heartbeat":[],"close":["ifIdle"],
+        "suspend-window":["target"],"rebind":["window","previous"],
         "windows":[],"pause":[],"resume":[],"take-over":[],"give-back":[],
-        "begin-action":["target"],"end-action":["id","failed"],
+        "begin-action":["target","mayHide"],"end-action":["id","failed"],
         "move":["target","x","y","capture"],"relative":["target","x","y"],
         "down":["target"],"up":["target"],"click":["target","x","y","capture"],
         "drag":["target","x","y","capture","toX","toY","steps"],"scroll":["target","dx","dy"],
@@ -111,6 +118,8 @@ package struct DesktopError: LocalizedError, Equatable {
         case "NOT_AUTHORIZED": return L("会话凭证无效或缺失。", "The session credential is missing or invalid.")
         case "UNSAFE_DIALOG": return L("检测到对话框，已暂停自动操作。请先检查目标应用。", "Automation paused for a dialog. Check the target app before continuing.")
         case "PERMISSION_REQUIRED": return L("请先确认屏幕录制和辅助功能权限。", "Check Screen Recording and Accessibility permissions first.")
+        case "POINTER_GUARD_UNAVAILABLE": return L("无法阻止鼠标进入虚拟屏，请检查辅助功能权限并重新开启任务。", "Cannot protect the virtual display from the system pointer. Check Accessibility access and reopen the task.")
+        case "USER_ACTIVE": return L("用户最近在使用键鼠，未更改常驻屏。请等用户空闲后重试。", "Recent input detected. The reservation is unchanged. Retry when the user is idle.")
         case "OCCUPIED": return L("屏幕、进程或控制权已被占用。", "The display, process or controller is already in use.")
         case "CONTROL_REVOKED": return L("控制权已变化，请重新读取会话状态。", "Control changed. Refresh the session state.")
         case "STALE_CAPTURE", "STALE_TARGET": return L("目标或画面已失效，请重新观察。", "The target or image expired. Observe again.")
@@ -124,6 +133,16 @@ package struct DesktopError: LocalizedError, Equatable {
         case "INSTANCE_MISMATCH": return L("测试实例与指定的可执行文件不匹配。", "The test instance does not match the specified executable.")
         case "DEADLINE": return L("请求已过期。", "The request expired.")
         case "UNSUPPORTED_BACKGROUND": return L("此动作不支持后台操作。", "Background delivery is unavailable for this action.")
+        case "INSTANCE_NOT_READY": return L("等待应用或窗口就绪超时，请查看绑定阶段。", "The app or window was not ready in time. Check the attachment stage.")
+        case "WINDOW_UNAVAILABLE": return L("窗口暂不可用。重新绑定或等待窗口恢复。", "Window unavailable. Rebind or wait for the window to return.")
+        case "WINDOW_ESCAPED": return L("检测到任务窗口越界，控制已暂停。", "A task window left the workspace. Control is paused.")
+        case "WINDOW_CENSUS_FAILED": return L("无法确认窗口位置，控制已暂停。", "Cannot confirm window placement. Control is paused.")
+        case "BACKGROUND_LAUNCH_FAILED": return L("无法确认后台启动，已停止操作。", "Background launch could not be verified. Control stopped.")
+        case "BROWSER_PIPE_FAILED": return L("独立浏览器连接失败。", "The isolated browser connection failed.")
+        case "STILL_RUNNING": return L("测试进程或辅助窗口仍在运行。", "The test process or one of its helper windows is still running.")
+        case "APP_STILL_OPEN": return L("应用尚未退出，请检查未保存的文稿。", "The app is still open. Check for unsaved documents.")
+        case "OUT_OF_SCOPE": return L("窗口超出了授权范围。", "The window is outside the authorized area.")
+        case "INVALID_SIZE": return L("工作区尺寸不符合要求。", "This workspace size is unsupported.")
         default: return L("虚拟桌面请求被拒绝（\(code)）。", "Desktop request refused (\(code)).")
         }
     }

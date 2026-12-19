@@ -183,6 +183,11 @@ final class AppModel: ObservableObject {
         startControl()
     }
 
+    func stopControl() {
+        server?.stop()
+        server = nil
+    }
+
     func startControl() {
         desktops.onChange = { [weak self] in
             guard let self else { return }

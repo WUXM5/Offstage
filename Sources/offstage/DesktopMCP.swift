@@ -6,9 +6,9 @@ import OffstageKit
 extension DesktopCLI {
     private static let groups: [(String, String, [String])] = [
         ("session", "Request a scoped desktop, inspect it, send heartbeats, pause or close.",
-            ["open","status","heartbeat","pause","resume","close","action"]),
+            ["preflight","open","reserve","acquire","keep-alive","status","heartbeat","pause","resume","close","action"]),
         ("window", "Bind the selected window, launch the specified app, or inspect session windows.",
-            ["bind","launch","windows","controls","capabilities","position"]),
+            ["bind","launch","new-window","attach","detach","prepare-exit","suspend-window","rebind","begin-action","end-action","windows","controls","capabilities","position"]),
         ("input", "Use display points or one recent capture ID. Set target to the window reference. Verify posted actions separately.",
             ["move","relative","down","up","drag","click","scroll","text","key","key-down","key-up","press","set-value","verify"]),
         ("capture", "Request a clean PNG, read the latest JPEG or explicitly record a demo.",
@@ -16,7 +16,8 @@ extension DesktopCLI {
     ]
     private static let arguments = [
         "task","app","window","title","width","height","screen","ttl","follow","target","capture","x","y","toX","toY","steps",
-        "dx","dy","text","code","control","id","expected","focused","cursor","fps","after","save"
+        "dx","dy","text","code","control","id","expected","focused","cursor","fps","after","save",
+        "strict","adapter","url","executable","pid","previous","wait","idle","mayHide","failed","ifIdle"
     ]
     static var tools: [DesktopValue] {
         groups.map { name, description, ops in
@@ -24,15 +25,19 @@ extension DesktopCLI {
             let keys = Set(ops.flatMap { Array(DesktopRequest.arguments[$0] ?? []) })
             for key in arguments where keys.contains(key) {
                 let type = flags.contains(key) ? "boolean" : numbers.contains(key) ? "number" : "string"
-                fields[key] = .object(["type":.string(type)])
+                if ops.contains("reserve") && ["app", "executable"].contains(key) {
+                    fields[key] = .object(["description": "Absolute path. Only reserve accepts a list. Acquire selects one reserved path.",
+                        "oneOf": .array([.object(["type":"string"]), .object(["type":"array","minItems":1,
+                            "maxItems": .int(DesktopRequest.maximumReservationTargets), "items":.object(["type":"string"])])])])
+                } else { fields[key] = .object(["type":.string(type)]) }
             }
             let properties: DesktopFields = [
                 "op":.object(["type":"string","enum":.array(ops.map(DesktopValue.string))]),
-                "session":.object(["type":"string","description":"Required after open."]),
+                "session":.object(["type":"string","description":"Use the reservation for acquire and the returned child ID for its actions."]),
                 "request":.object(["type":"string","description":"Stable ID for a single action."]),
                 "generation":.object(["type":"integer"]),
                 "args":.object(["type":"object","properties":.object(fields),"additionalProperties":false,
-                    "description":"For open supply task and exactly one of app (absolute bundle path) or window (numeric ID)."])
+                    "description":"For open supply task and exactly one of app (absolute bundle path), executable (fresh peer) or window (numeric ID). Use strict for background placement."])
             ]
             return .object(["name":.string("desktop_" + name), "description":.string(description),
                 "inputSchema": .object(["type":"object","properties":.object(properties),"required":.array(["op"]),"additionalProperties":false])])
@@ -65,6 +70,7 @@ extension DesktopCLI {
             case "tools/call" where initialized:
                 guard let params = request["params"]?.fields, let name = params["name"]?.text,
                       let input = params["arguments"]?.fields, let op = input["op"]?.text,
+                      input["args"]?.fields?["idle"] != "always",
                       Self.groups.contains(where: { name == "desktop_" + $0.0 && $0.2.contains(op) }),
                       (input["args"]?.fields ?? [:]).keys.allSatisfy(Self.arguments.contains)
                 else { error(-32602, "Invalid tool or operation"); continue }

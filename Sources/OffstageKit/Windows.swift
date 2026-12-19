@@ -143,15 +143,16 @@ public enum Windows {
     }
 
     /// A reservation can only be reused after a successful window census.
-    static func visibleWindowSnapshot() -> [Int: VisibleWindow]? {
+    static func visibleWindowSnapshot(includingPanels: Bool = false) -> [Int: VisibleWindow]? {
         guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]]
         else { return nil }
         var out: [Int: VisibleWindow] = [:]
         for row in rows {
-            guard row[kCGWindowLayer as String] as? Int == 0,
+            guard includingPanels || row[kCGWindowLayer as String] as? Int == 0,
+                  !includingPanels || (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let pid = row[kCGWindowOwnerPID as String] as? pid_t, pid != ProcessInfo.processInfo.processIdentifier,
                   let id = row[kCGWindowNumber as String] as? Int, let data = row[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: data) else { continue }
+                  let frame = CGRect(dictionaryRepresentation: data), !frame.isEmpty else { continue }
             out[id] = VisibleWindow(pid: pid, frame: frame)
         }
         return out

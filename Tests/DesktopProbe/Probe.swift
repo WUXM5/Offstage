@@ -188,6 +188,10 @@ enum DesktopProbe {
                         if command.op == "quit" { break }
                         if mode == "service" {
                             switch command.op {
+                            case "tryShutdown":
+                                guard let desktops else { throw OffstageError("Missing service") }
+                                report(["readyToExit": await desktops.shutdown()])
+                                continue
                             case "loan":
                                 let screen = try await display.recorder.createScreen(width: 1024, height: 768)
                                 report(["screen":screen.id])
@@ -222,7 +226,7 @@ enum DesktopProbe {
             } catch { report(["error": error.localizedDescription]) }
             fixture?.stop()
             await desktops?.shutdown()
-            if server != nil { unlink(Control.socketPath) }
+            server?.stop()
             _ = display.input?.revoke()
             await display.recorder.shutdown()
             exit(0)

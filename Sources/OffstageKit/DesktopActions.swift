@@ -10,12 +10,14 @@ extension DesktopService {
         return dir.appendingPathComponent(UUID().uuidString + "." + suffix)
     }
 
-    private func validate(_ cmd: DesktopRequest, _ s: DesktopSession, _ target: DesktopTarget, layout: Int) throws {
+    private func validate(_ cmd: DesktopRequest, _ s: DesktopSession, _ target: DesktopTarget,
+                          layout: Int, checkScreenAccess: Bool = true) throws {
         try cmd.validate(now: Date().timeIntervalSince1970)
         try s.gate.check(cmd.generation)
         guard s.gate.layout == layout, s.targets[target.number] === target, now < s.deadline,
-              AXIsProcessTrusted(), CGPreflightScreenCaptureAccess() else { throw DesktopError("STALE_TARGET") }
+              AXIsProcessTrusted(), !checkScreenAccess || CGPreflightScreenCaptureAccess() else { throw DesktopError("STALE_TARGET") }
         try s.displayCheck(recorder)
+        try s.checkBoundary()
         try target.check(s.initialArea)
     }
 
@@ -34,7 +36,8 @@ extension DesktopService {
             var actions: [DesktopValue] = ["capture","controls","subscribe","record"]
             if native { actions += ["move","relative","down","up","click","drag","scroll"] }
             if key { actions += ["key","key-down","key-up","text"] }
-            return ["actionsAvailable": .array(actions), "firstFrame":"unknown", "clipboard":false, "globalInput":false]
+            return ["actionsAvailable": .array(actions), "firstFrame":"unknown", "clipboard":false, "globalInput":false,
+                    "newWindow": .bool(s.adapter == .chrome && s.follow), "suspendWindow": .bool(s.dedicated)]
         case "frame":
             guard let stream = s.stream, s.streamTarget == target.ref else { throw DesktopError("NO_STREAM") }
             s.streamLastRead = now
@@ -186,6 +189,7 @@ extension DesktopService {
         let args = cmd.args
         let t = try s.target(args.string("target"))
         let layout = s.gate.layout
+        var screenCheck = InputScreenCheck(now: now)
         try validate(cmd, s, t, layout: layout)
         if ["press", "set-value"].contains(cmd.op) {
             let field = try control(args, t)
@@ -212,7 +216,7 @@ extension DesktopService {
         }
         guard let d = s.device, let lease = d.lease else { throw DesktopError("CONTROL_REVOKED") }
         func deliver(_ event: VirtualInput.Action, keyboard: Bool = false) throws {
-            try validate(cmd, s, t, layout: layout)
+            try validate(cmd, s, t, layout: layout, checkScreenAccess: screenCheck.due(at: now))
             if keyboard { try t.checkKeyFocus() }
             try perform(event, device:d, lease:lease, session:s)
             sent = true
@@ -271,5 +275,20 @@ extension DesktopService {
             }
         default: throw DesktopError("INVALID_OPERATION")
         }
+    }
+}
+
+/// Local to a single input command. Screen Recording preflight makes a
+/// synchronous round trip to tccd. Recheck it during long gestures without
+/// doing that round trip per character. Never share this across commands
+/// or captures. VirtualInput still checks PostEvent for every delivery.
+struct InputScreenCheck {
+    private var checked: TimeInterval
+    init(now: TimeInterval) { checked = now }
+
+    mutating func due(at now: TimeInterval) -> Bool {
+        guard now >= checked + 0.05 else { return false }
+        checked = now
+        return true
     }
 }

@@ -55,6 +55,10 @@ struct OffstageApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated { AppModel.shared.stopControl() }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated {
             ChangelogModel.shared.launch()
@@ -82,7 +86,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let recorder = AppModel.shared.recorder
             guard !recorder.idle || AppModel.shared.desktops.busy else { return .terminateNow }
             Task {
-                await AppModel.shared.desktops.shutdown()
+                guard await AppModel.shared.desktops.shutdown() else {
+                    AppModel.shared.notice = L("虚拟屏上仍有未退出的任务。请先处理未保存的文稿或结束测试进程，再退出。",
+                                               "A task still needs its display. Resolve unsaved documents or stop its test process before quitting.")
+                    NSApp.reply(toApplicationShouldTerminate: false)
+                    return
+                }
                 await recorder.shutdown()
                 NSApp.reply(toApplicationShouldTerminate: true)
             }

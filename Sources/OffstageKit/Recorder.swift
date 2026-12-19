@@ -553,6 +553,11 @@ public final class Recorder {
             } else {
                 stage = try await self.makeStage(width:width,height:height,temporary:false,agent:owner)
             }
+            if loan != nil || candidate != nil {
+                try PointerFence.start(required: true)
+                VirtualScreen.refreshFence()
+                guard PointerFence.protects(stage.display.displayID) else { throw DesktopError("POINTER_GUARD_UNAVAILABLE") }
+            }
             stage.agent = owner
             stage.parked = false
             self.desktopBudget = proposed

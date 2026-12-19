@@ -133,6 +133,7 @@ private func setTimeout(_ fd: Int32, _ seconds: Int) {
 /// App 这边：监听套接字，把请求交给 handler。
 public final class ControlServer: @unchecked Sendable {
     private var fd: Int32 = -1
+    private var endpoint: (path: String, device: dev_t, inode: ino_t)?
     private var source: DispatchSourceRead?
     private let handler: @Sendable (ControlRequest) async -> ControlResponse
 
@@ -155,6 +156,9 @@ public final class ControlServer: @unchecked Sendable {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         guard ok == 0 else { throw OffstageError(L("监听 \(path) 失败：\(String(cString: strerror(errno)))", "Could not listen on \(path): \(String(cString: strerror(errno)))")) }
+        var identity = stat()
+        guard lstat(path, &identity) == 0 else { throw DesktopError("INVALID_SOCKET") }
+        endpoint = (path, identity.st_dev, identity.st_ino)
         chmod(path, 0o600)
         listen(fd, 16)
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global())
@@ -165,9 +169,23 @@ public final class ControlServer: @unchecked Sendable {
         source = src
     }
 
+    // Shutdown can follow a failed startup or a replacement of the local
+    // service. Never unlink another server's socket.
+    package func stop() {
+        if let endpoint {
+            var file = stat()
+            if lstat(endpoint.path, &file) == 0, file.st_dev == endpoint.device,
+               file.st_ino == endpoint.inode, file.st_mode & S_IFMT == S_IFSOCK {
+                unlink(endpoint.path)
+            }
+            self.endpoint = nil
+        }
+        source?.cancel()
+    }
+
     deinit {
-        if let source { source.cancel() }
-        else if fd >= 0 { close(fd) }
+        stop()
+        if source == nil && fd >= 0 { close(fd) }
     }
 
     private func acceptOne() {

@@ -282,6 +282,12 @@ private final class FrameAudit: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     let queue = DispatchQueue(label: "probe.frames")
     private var reference: [UInt32] = []
     private var count = 0, changed = 0, errors = 0
+    private var failures: [String: Int] = [:]
+
+    private func failed(_ cause: String) {
+        errors += 1
+        failures[cause, default: 0] += 1
+    }
     private var firstChanged: [Int] = []
     private var last = ProcessInfo.processInfo.systemUptime, gap = 0.0
     func finish() {
@@ -290,18 +296,20 @@ private final class FrameAudit: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     var ready: Bool { queue.sync { count > 0 } }
     var summary: Report { queue.sync {
         ["frames": count, "changedFrames": changed, "frameErrors": errors, "maxFrameGapMs": Int(gap * 1000),
-         "firstChangedGrid": firstChanged]
+         "firstChangedGrid": firstChanged, "frameFailures": failures]
     } }
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        queue.async { self.errors += 1 }
+        let code = (error as NSError).code
+        queue.async { self.failed("stream:\(code)") }
     }
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
         guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
                 as? [[SCStreamFrameInfo: Any]], let status = attachments.first?[.status] as? Int,
               status == SCFrameStatus.complete.rawValue, let image = sample.imageBuffer else { return }
-        guard CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else { errors += 1; return }
+        let locked = CVPixelBufferLockBaseAddress(image, .readOnly)
+        guard locked == kCVReturnSuccess else { failed("lock:\(locked)"); return }
         defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(image) else { errors += 1; return }
+        guard let base = CVPixelBufferGetBaseAddress(image) else { failed("baseAddress"); return }
         let pitch = CVPixelBufferGetBytesPerRow(image)
         var pixels = [UInt32]()
         for y in stride(from: 12, to: CVPixelBufferGetHeight(image) - 12, by: 6) {
@@ -309,12 +317,12 @@ private final class FrameAudit: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                 pixels.append(base.load(fromByteOffset: y * pitch + x * 4, as: UInt32.self))
             }
         }
-        guard !pixels.isEmpty else { errors += 1; return }
+        guard !pixels.isEmpty else { failed("emptyGrid"); return }
         if reference.isEmpty { reference = pixels }
         if reference != pixels {
             changed += 1
             if firstChanged.isEmpty {
-                guard reference.count == pixels.count else { errors += 1; return }
+                guard reference.count == pixels.count else { failed("gridSize"); return }
                 let width = (CVPixelBufferGetWidth(image) - 24 + 5) / 6
                 let diff = pixels.indices.filter { pixels[$0] != reference[$0] }
                 let cols = diff.map { $0 % width }, rows = diff.map { $0 / width }

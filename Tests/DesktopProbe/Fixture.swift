@@ -1,5 +1,6 @@
 import AppKit
 import OffstageKit
+import OffstagePlacement
 
 /// Separate processes for the foreground user and for the two native documents.
 /// The editor is an ordinary NSTextView. Only the drag pad counts its own events.
@@ -67,6 +68,16 @@ final class Fixture {
     private var human: Human?
     private var losses = 0, activated = 0
     private var displayChanges = 0, foregroundGeometryChanges = 0
+    private var displaySamples: [Report] = []
+
+    private func displaySample() -> Report {
+        let screens: [Report] = NSScreen.screens.map { screen in
+            let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 ?? 0
+            return ["id": id, "frame": NSStringFromRect(CGDisplayBounds(id)), "visible": NSStringFromRect(screen.visibleFrame),
+                    "scale": screen.backingScaleFactor, "main": CGDisplayIsMain(id) != 0]
+        }
+        return ["ms": Int(Date().timeIntervalSince1970 * 1000), "screens": screens]
+    }
     private var monitor: Any?
     private var observers: [NSObjectProtocol] = []
     private var inputKeys = 0, releasedKeys = 0, modifiedKeys = 0, startDown = 0, startUp = 0
@@ -74,6 +85,9 @@ final class Fixture {
     private var firstFrame: CGRect?
     private var testScreen: CGRect?
     private var dialog: NSPanel?
+    private var workspace: OffstageWorkspace?
+    private var helper: Process?
+    private var helperInput: Pipe?
 
     init(seat: Bool) { self.seat = seat }
 
@@ -87,6 +101,11 @@ final class Fixture {
                       $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 == number
                   }) else { throw OffstageError("Expected the reserved test display") }
             testScreen = screen.frame
+            if let json = ProcessInfo.processInfo.environment["TEST_WORKSPACE"] {
+                let decoded = try JSONDecoder().decode(OffstageWorkspace.self, from: Data(json.utf8))
+                guard decoded.display == number else { throw OffstageError("Wrong workspace") }
+                workspace = decoded
+            }
             let rect = CGRect(x: screen.frame.midX - 350, y: screen.frame.midY - 204, width: 700, height: 408)
             let doc = Document("Background workspace", frame: rect)
             // NSWindow can constrain the initializer's content rect to the
@@ -120,13 +139,23 @@ final class Fixture {
             MainActor.assumeIsolated { self?.activated += 1 }
         })
         if background {
-            documents[0].window.orderFrontRegardless()
+            if let workspace {
+                let w = documents[0].window
+                try workspace.showInactive(w, at: CGRect(origin: CGPoint(x: 48, y: 60), size: w.frame.size))
+                firstFrame = w.frame
+            } else {
+                documents[0].window.orderFrontRegardless()
+            }
             documents[0].window.makeKey()
         }
         if seat {
             observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                 object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.displayChanges += 1 }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.displayChanges += 1
+                    if self.displaySamples.count < 16 { self.displaySamples.append(self.displaySample()) }
+                }
             })
             for note in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
                 observers.append(NotificationCenter.default.addObserver(forName: note,
@@ -139,6 +168,67 @@ final class Fixture {
 
     func run(_ c: Command) async throws -> Report {
         switch c.op {
+        case "hideApp", "showApp":
+            guard testScreen != nil, inGuest() else { throw OffstageError("Expected a guest peer") }
+            if c.op == "hideApp" { NSApp.hide(nil) }
+            else { NSApp.unhideWithoutActivation() }
+            return ["hidden": NSApp.isHidden]
+        case "hide", "delayed":
+            guard testScreen != nil, let original = documents.first else { throw OffstageError("Expected a peer") }
+            original.window.orderOut(nil)
+            if c.op == "delayed" {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(800))
+                    original.window.orderFrontRegardless()
+                    original.window.makeKey()
+                }
+            }
+            return ["window": original.window.windowNumber]
+        case "show", "replace":
+            guard testScreen != nil, let original = documents.first, !original.window.isVisible else { throw OffstageError("Hide the peer first") }
+            if c.op == "replace" {
+                let next = Document("Replacement", frame: original.window.frame)
+                next.window.setFrame(original.window.frame, display: false)
+                original.window.close()
+                documents[0] = next
+            }
+            documents[0].window.orderFrontRegardless()
+            documents[0].window.makeKey()
+            return documents[0].summary()
+        case "sibling", "outside", "outsidePanel":
+            guard inGuest(), testScreen != nil, documents.count == 1 else { throw OffstageError("Expected a guest peer") }
+            let frame = CGRect(x: 80, y: 120, width: 490, height: 320)
+            if c.op == "outsidePanel" {
+                let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+                panel.isReleasedWhenClosed = false
+                panel.level = .floating
+                panel.setFrame(frame, display: false)
+                panel.orderFrontRegardless()
+                dialog = panel
+                return ["id": panel.windowNumber]
+            }
+            let second = Document("Second peer document", frame: frame)
+            if c.op == "sibling" {
+                guard let workspace else { throw OffstageError("Missing workspace") }
+                try workspace.showInactive(second.window, at: CGRect(x: 980, y: 160, width: 640, height: 420))
+            } else {
+                second.window.setFrame(frame, display: false)
+                second.window.orderFrontRegardless()
+            }
+            documents.append(second)
+            return second.summary()
+        case "outsideHelper":
+            guard inGuest(), testScreen != nil, helper == nil else { throw OffstageError("Expected an isolated peer") }
+            let app = Process(), input = Pipe()
+            app.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+            app.arguments = ["peer"]
+            app.standardInput = input
+            app.standardOutput = FileHandle.nullDevice
+            try app.run()
+            helper = app
+            helperInput = input
+            try input.fileHandleForWriting.write(contentsOf: Data("{\"op\":\"outside\"}\n".utf8))
+            return ["pid": app.processIdentifier]
         case "dialog", "emptyDialog", "sheet":
             guard testScreen != nil, dialog == nil else { throw OffstageError("Expected a fresh background fixture") }
             let parent = documents[0].window
@@ -193,6 +283,7 @@ final class Fixture {
             d.editor.string = ""
             losses = 0; inputKeys = 0; releasedKeys = 0; modifiedKeys = 0
             displayChanges = 0; foregroundGeometryChanges = 0
+            displaySamples = [displaySample()]
             keysAt = []
             d.pad.dragsAt = []
             startDown = d.pad.downs; startUp = d.pad.ups
@@ -209,6 +300,7 @@ final class Fixture {
             var result = await human.finish()
             result["keyLosses"] = losses
             result["displayChanges"] = displayChanges
+            if displayChanges > 0 { result["displaySamples"] = displaySamples + [displaySample()] }
             result["foregroundGeometryChanges"] = foregroundGeometryChanges
             result["keyDowns"] = inputKeys
             result["keyUps"] = releasedKeys
@@ -231,6 +323,8 @@ final class Fixture {
     }
 
     func stop() {
+        try? helperInput?.fileHandleForWriting.close()
+        if let helper, helper.isRunning { helper.terminate() }
         if let dialog {
             dialog.sheetParent?.endSheet(dialog)
             dialog.close()

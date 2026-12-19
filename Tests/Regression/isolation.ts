@@ -1,0 +1,498 @@
+/**
+ * Disposable VirtualMac only. The "escape" cases intentionally show a
+ * document and a floating panel on the guest's main display.
+ */
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { createServer } from "node:http";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { pending, start, type Probe } from "./probe.ts";
+import { verifySeat, type Seat } from "./evidence.ts";
+
+assert(process.platform === "darwin" && execFileSync("/usr/sbin/sysctl", ["-n", "hw.model"], {
+	encoding: "utf8",
+}).startsWith("VirtualMac"), "Requires a disposable Apple macOS VM");
+const bin = resolve(process.argv[2] ?? ".");
+const tool = join(bin, "DesktopProbe");
+const cli = join(bin, "offstage");
+const socket = join(homedir(), "Library/Application Support/Offstage/offstage.sock");
+assert(!existsSync(socket) && existsSync(tool) && existsSync(cli));
+const area = { width: 1920, height: 1080 };
+type Rect = typeof area & { x: number; y: number };
+type Surface = { target: string; window: number; frame: Rect; pid: number };
+type Reply = {
+	ok: boolean; session: string; generation: number; code?: string; display: number; state: string; reason?: string;
+	windows: Surface[]; waitingWindows: { window: number; requiresRebind: boolean }[]; windowState: string;
+	workspace: { bounds: Rect; area: Rect; workArea: Rect; scale: number; insets: { top: number; bottom: number } };
+	area: Rect; idle: string; idleRemaining: number | null; ttl: number; removalDeferred: boolean;
+	attachment: { stage: string; waitedMs: number; attempts: number }; incident: { helper: boolean; physical: boolean; pid: number };
+	receipt: { id: string }; transition: { movedWindows: number; physicalLayoutChanged: boolean; topologyChanged: boolean };
+	capture: string; pixelWidth: number; closed: boolean; reusable: boolean; adapter: string; supported: boolean;
+	pixels: number; sessions: unknown[]; reservations: unknown[]; pending: unknown[]; interruptions: number; targetCount: number;
+};
+
+function rpc(op: string, session?: string, args: object = {}, error?: string) {
+	assert(existsSync(socket));
+	const result = spawnSync(cli, ["desktop", "rpc"], {
+		input: JSON.stringify({ op, session, args }), encoding: "utf8", maxBuffer: 16 << 20, timeout: 30_000,
+	});
+	assert(!result.error && result.stdout, op + " failed " + (result.error || result.stderr));
+	const data: Reply = JSON.parse(result.stdout);
+	assert(!("credential" in data || "secret" in data));
+	assert.equal(data.code, error, JSON.stringify({ op, code: data.code, reason: data.reason,
+		incident: data.incident, stage: data.attachment, windows: data.windows?.length }));
+	assert.equal(data.ok, !error);
+	assert.equal(result.status, error ? 1 : 0);
+	return data;
+}
+
+function log(label: string, data: object) { console.log(JSON.stringify({ label, ...data })); }
+async function until(id: string, ready: (s: Reply) => boolean, op = "status") {
+	for (let i = 0; i < 60; i++) {
+		const s = rpc(op, id);
+		if (ready(s)) return s;
+		await delay(80);
+	}
+	const s = rpc("status", id);
+	throw Error(JSON.stringify({ reason: s.reason, state: s.state, windows: s.windows.length, waiting: s.waitingWindows }));
+}
+async function makePeer(task: Reply) {
+	const peer = await start(tool, "peer", task.display, task.workspace);
+	const first = await peer.ask<{ a: { id: number }; active: boolean; activations: number }>("firstDocument");
+	assert(!first.active && !first.activations);
+	return { peer, pid: peer.pid, window: first.a.id };
+}
+async function seat() {
+	const front = await start(tool, "seat");
+	await delay(750);
+	await front.ask("begin", { moving: true });
+	return front;
+}
+async function finish(front: Probe) {
+	const audit = await front.ask<Seat & { frameFailures: Record<string, number> }>("finish");
+	const { sentChars, sentClicks, sentMoves, frames, changedFrames, samples, frontChanges, maxGapMs,
+		keyLosses, maxFrameGapMs, actualChars, cursorJumps, clipboardDelta, foreignEvents } = audit;
+	log("foreground", { sentChars, sentClicks, sentMoves, frames, changedFrames, samples, frontChanges, maxGapMs,
+		keyLosses, maxFrameGapMs, actualChars, cursorJumps, clipboardDelta, foreignEvents,
+		frameErrors: audit.frameErrors, frameFailures: audit.frameFailures, tapDrops: audit.tapDrops,
+		foregroundGeometryChanges: audit.foregroundGeometryChanges, displayChanges: audit.displayChanges, displaySamples: audit.displaySamples });
+	verifySeat(audit, true);
+	await front.close();
+}
+
+async function lifecycle() {
+	const batch = rpc("reserve", undefined, { task: "lifecycle", executable: tool, ...area, idle: "always", ttl: 45 });
+	const id = batch.session, w = batch.workspace;
+	assert.equal(batch.idleRemaining, null);
+	assert.equal(w.scale, 2);
+	assert.deepEqual(w.area, batch.area);
+	assert.equal(w.bounds.height, area.height + 80);
+	assert.equal(w.workArea.height, w.bounds.height - w.insets.top - w.insets.bottom);
+	assert.equal(w.area.y, w.bounds.y + w.insets.top);
+	log("workspace", { workspace: w, transition: batch.transition });
+	for (const [idle, seconds] of [["30m", 1800], ["2h", 7200]] as const) {
+		const current = rpc("keep-alive", id, { idle });
+		assert(Math.abs(current.idleRemaining! - seconds) < 2);
+	}
+	rpc("keep-alive", id, { idle: "always" });
+	const front = await seat();
+	for (const follow of [false, true]) {
+		const task = rpc("acquire", id, { task: "round", executable: tool, follow });
+		const child = task.session;
+		assert.equal(task.ttl, 45);
+		assert.equal(task.display, batch.display);
+		rpc("keep-alive", id, {}, "OCCUPIED");
+		const { peer, pid, window } = await makePeer(task);
+		try {
+			const refused = rpc("attach", child, { pid: front.pid, window }, "INSTANCE_MISMATCH");
+			assert(["preexisting", "birth"].includes(refused.attachment.stage));
+			await peer.ask("delayed");
+			await delay(150);
+			const early = rpc("attach", child, { pid, window, wait: 0 }, "INSTANCE_NOT_READY");
+			// AX can disappear before WindowServer finishes its fade-out.
+			assert(["accessibility", "windowVisible"].includes(early.attachment.stage));
+			const live = rpc("attach", child, { pid, window, wait: 3000 });
+			assert.equal(live.attachment.stage, "ready");
+			assert(live.attachment.attempts > 1);
+			const original = live.windows[0].target;
+			const image = rpc("capture", child, { target: original });
+			rpc("subscribe", child, { target: original });
+			await peer.ask("hide");
+			const waiting = await until(child, s => s.windowState === "waitingForWindow", "windows");
+			assert.equal(waiting.waitingWindows[0].window, window);
+			assert.equal(waiting.windows.length, 0);
+			rpc("key", child, { target: original, code: 0 }, "WINDOW_UNAVAILABLE");
+			rpc("frame", child, { target: original }, "WINDOW_UNAVAILABLE");
+			await peer.ask("show");
+			let back = await until(child, s => s.windows.length === 1 || s.waitingWindows[0]?.requiresRebind, "windows");
+			if (!back.windows.length) back = rpc("rebind", child, { window });
+			let second = back.windows[0].target;
+			assert.notEqual(original, second);
+			rpc("click", child, { target: second, capture: image.capture, x: 5, y: 5 }, "STALE_CAPTURE");
+			rpc("capture", child, { target: original }, "WINDOW_UNAVAILABLE");
+
+			const external = rpc("begin-action", child, { target: second });
+			await peer.ask("hideApp");
+			await until(child, s => s.windowState === "waitingForWindow");
+			await peer.ask("showApp");
+			await delay(400);
+			const restored = rpc("end-action", child, { id: external.receipt.id });
+			const rechecked = restored.windows.length ? restored : rpc("rebind", child, { window });
+			assert.equal(rechecked.interruptions, 0);
+			assert.notEqual(rechecked.windows[0].target, second);
+			second = rechecked.windows[0].target;
+
+			const action = rpc("begin-action", child, { target: second, mayHide: true });
+			await peer.ask("hide");
+			await delay(150);
+			const ended = rpc("end-action", child, { id: action.receipt.id });
+			assert.equal(ended.windowState, "waitingForWindow");
+			await peer.ask("show");
+			let shown = await until(child, s => s.windows.length === 1 || s.waitingWindows[0]?.requiresRebind, "windows");
+			if (!shown.windows.length) shown = rpc("rebind", child, { window });
+			assert.equal(shown.interruptions, 0);
+			const current = shown.windows[0].target;
+			assert.notEqual(current, second);
+			rpc("suspend-window", child, { target: current });
+			await peer.ask("hide");
+			const next = await peer.ask<{ id: number }>(follow ? "show" : "replace");
+			await delay(450);
+			assert.equal(rpc("windows", child).windows.length, 0);
+			if (!follow) {
+				assert.notEqual(next.id, window);
+				rpc("rebind", child, { window: next.id }, "WINDOW_UNAVAILABLE");
+			}
+			const fresh = rpc("rebind", child, { previous: window, window: next.id });
+			assert.equal(fresh.windows[0].window, next.id);
+			assert.notEqual(fresh.windows[0].target, current);
+
+			const sibling = await peer.ask<{ id: number }>("sibling");
+			await delay(500);
+			const active = await until(child, s => s.windows.length === (follow ? 2 : 1), "windows");
+			assert.equal(active.interruptions, 0);
+			assert.equal(active.windows.some(row => row.window === sibling.id), follow);
+			if (follow) {
+				const b = active.windows.find(row => row.window === sibling.id)!;
+				assert.equal(rpc("capture", child, { target: b.target }).pixelWidth, 1280);
+				rpc("click", child, { target: b.target, x: b.frame.x + 75, y: b.frame.y + 125 });
+				await delay(250);
+				const docs = await peer.ask<{ b: { downs: number }; a: { downs: number }; activations: number }>("documents");
+				assert.equal(docs.activations + docs.a.downs, 0);
+				assert.equal(docs.b.downs, 1);
+			}
+			assert.equal(rpc("prepare-exit", child).interruptions, 0);
+			log("lifecycle", { follow, windows: active.windows.length, stage: live.attachment, display: task.display });
+		} finally { await peer.close(); }
+		assert(rpc("close", child).reusable);
+	}
+	await finish(front);
+	const closed = rpc("close", id);
+	assert(closed.closed && !closed.transition.physicalLayoutChanged);
+	log("release", { transition: closed.transition });
+}
+
+async function escape() {
+	const front = await start(tool, "seat");
+	for (const mode of ["outside", "outsidePanel", "outsideHelper"]) {
+		const task = rpc("open", undefined, { task: mode, executable: tool, strict: true, ...area });
+		const { peer, pid, window } = await makePeer(task);
+		const id = task.session;
+		try {
+			const target = rpc("attach", id, { pid, window }).windows[0].target;
+			const active = rpc("begin-action", id, { target });
+			const start = Date.now();
+			const extra = await peer.ask<{ pid?: number }>(mode);
+			const stopped = await until(id, s => s.state === "paused");
+			const detectionMs = Date.now() - start;
+			assert.equal(stopped.reason, "WINDOW_ESCAPED");
+			assert(stopped.incident.physical);
+			assert.equal(stopped.incident.pid, extra.pid ?? pid);
+			assert.equal(stopped.incident.helper, mode === "outsideHelper");
+			rpc("end-action", id, { id: active.receipt.id });
+			rpc("key", id, { target, code: 0 }, "CONTROL_REVOKED");
+			rpc("resume", id, {}, "WINDOW_ESCAPED");
+			assert((await front.ask("state")).active);
+			log("blocked", { mode, reason: stopped.reason, detectionMs });
+		} finally { await peer.close(); }
+		assert(rpc("close", id).closed);
+	}
+	await front.close();
+}
+
+async function idle() {
+	const active = await seat();
+	await delay(2600);
+	rpc("reserve", undefined, { task: "busy", executable: tool, ...area, ifIdle: true }, "USER_ACTIVE");
+	assert.equal(rpc("list").pixels, 0);
+	await finish(active);
+	await delay(3400);
+	const quiet: Reply = JSON.parse(execFileSync(cli, ["desktop", "reserve", "--task", "quiet",
+		"--executable", tool, "--if-idle"], { encoding: "utf8" }));
+	assert(quiet.ok && quiet.session);
+	const typing = await seat();
+	await delay(2600);
+	rpc("close", quiet.session, { ifIdle: true }, "USER_ACTIVE");
+	assert.equal(rpc("status", quiet.session).state, "idle");
+	await finish(typing);
+	await delay(3400);
+	assert(rpc("close", quiet.session, { ifIdle: true }).closed);
+	log("idleOnly", { refusedWhileBusy: 2, changedWhileQuiet: 2 });
+	const batch = rpc("reserve", undefined, { task: "expiry", executable: tool, ...area, ttl: 10 });
+	const front = await seat();
+	await delay(10200);
+	assert(rpc("status", batch.session).removalDeferred);
+	rpc("acquire", batch.session, { task: "expired", executable: tool }, "RESERVATION_REVOKED");
+	await finish(front);
+	for (let i = 0; i < 60 && rpc("list").pixels; i++) await delay(150);
+	assert.equal(rpc("list").pixels, 0);
+	assert(!existsSync(join(homedir(), "Library/Application Support/Offstage/Controllers", batch.session + ".json")));
+	log("deferredUntilIdle", { released: true });
+}
+
+async function launch(app: string) {
+	const path = resolve(app);
+	const decision = rpc("preflight", undefined, { app: path });
+	if (!decision.supported) {
+		rpc("open", undefined, { task: "unsupported", app: path, strict: true, ...area }, "UNSUPPORTED_BACKGROUND");
+		rpc("reserve", undefined, { task: "unsupported", app: path, ...area }, "UNSUPPORTED_BACKGROUND");
+		assert.equal(rpc("list").pixels, 0);
+		log("unsupported", { refused: true });
+		return;
+	}
+	const task = rpc("open", undefined, { task: "launch", app: path, strict: true, follow: true, ...area });
+	const id = task.session;
+	const front = await seat();
+	try {
+		const launched = rpc("launch", id);
+		assert.equal(launched.windows.length, 1);
+		assert.equal(launched.interruptions, 0);
+		const first = launched.windows[0];
+		assert.equal(rpc("capture", id, { target: first.target }).pixelWidth, first.frame.width * 2);
+		if (decision.adapter === "chrome") {
+			const next = rpc("new-window", id);
+			assert.equal(next.windows.length, 2);
+			assert.equal(next.windows[0].target, first.target);
+			assert.notEqual(next.windows[1].target, first.target);
+			for (const t of next.windows) {
+				assert.equal(rpc("capture", id, { target: t.target }).pixelWidth, t.frame.width * 2);
+			}
+		} else rpc("new-window", id, {}, "INVALID_SCOPE");
+		await delay(1600);
+		assert.equal(rpc("status", id).interruptions, 0);
+		log("launch", { adapter: decision.adapter, windows: rpc("windows", id).windows.length });
+		await finish(front);
+	} finally { rpc("status", id); assert(rpc("close", id).closed); }
+}
+
+async function corner() {
+	const driver = join(bin, "Corner");
+	assert(existsSync(driver), "Build the guest-only Corner helper first");
+	const batch = rpc("reserve", undefined, { task: "corner", executable: tool, ...area, ttl: 180 });
+	try {
+		const task = rpc("acquire", batch.session, { task: "edge", executable: tool });
+		try {
+			const result = spawnSync(driver, [String(task.display)], { encoding: "utf8", timeout: 135_000 });
+			assert(!result.error && result.stdout, result.stderr || "Guest corner helper failed: " + result.status);
+			const audit = JSON.parse(result.stdout);
+			log("corner", audit);
+			assert.equal(result.status, 0);
+			assert.equal(audit.trials, 44);
+			assert.equal(audit.rawOutside + audit.deliveredOutside + audit.entered, 0);
+			const status = rpc("status", task.session);
+			assert.equal(status.state, "running");
+			assert.equal(status.interruptions, 0);
+		} finally { rpc("close", task.session); }
+	} finally { assert(rpc("close", batch.session).closed); }
+}
+
+// Alternate a cooperating process and a signed system app without detaching
+// the display. Every transition still retires the previous grant.
+async function mixed() {
+	const app = "/System/Applications/Calculator.app";
+	const other = "/System/Applications/TextEdit.app";
+	const request = ["desktop", "reserve", "--task", "mixed", "--app", app, "--app", other,
+		"--executable", tool, "--width", String(area.width), "--height", String(area.height)];
+	const batch: Reply = JSON.parse(execFileSync(cli, request, { encoding: "utf8" }));
+	const id = batch.session;
+	try {
+		assert(batch.ok && batch.targetCount === 3);
+		rpc("acquire", id, { task: "wrong binary", executable: "/usr/bin/true" }, "INSTANCE_MISMATCH");
+		rpc("acquire", id, { task: "wrong mode", executable: app + "/Contents/MacOS/Calculator" }, "INSTANCE_MISMATCH");
+		rpc("acquire", id, { task: "ambiguous", executable: tool, app }, "INVALID_SCOPE");
+		const front = await seat();
+		const seen = new Set<string>();
+		for (const scope of [{ executable: tool }, { app }, { executable: tool }, { app: other }]) {
+			const s = rpc("acquire", id, { task: "one", ...scope });
+			assert(s.display === batch.display && s.windows.length === 0 && !seen.has(s.session));
+			seen.add(s.session);
+			rpc("acquire", id, { task: "busy", app }, "OCCUPIED");
+			if (scope.executable) {
+				const { peer, pid, window } = await makePeer(s);
+				try {
+					const first = rpc("attach", s.session, { pid, window }).windows[0];
+					rpc("click", s.session, { target: first.target, x: first.frame.x + 105, y: first.frame.y + 128 });
+					const text = "Offstage 幕后 ".repeat(12);
+					rpc("text", s.session, { target: first.target, text });
+					await delay(200);
+					const doc = await peer.ask<{ a: { text: string }; keys: number; keyUps: number }>("firstDocument");
+					assert.equal(doc.a.text, text);
+					assert.equal(doc.keys, doc.keyUps);
+					rpc("prepare-exit", s.session);
+				} finally { await peer.close(); }
+			} else {
+				assert.equal(rpc("launch", s.session).windows.length, 1);
+			}
+			const closed = rpc("close", s.session);
+			assert(closed.closed && closed.reusable);
+			rpc("status", s.session, {}, "NOT_AUTHORIZED");
+			assert.equal(rpc("status", id).state, "idle");
+		}
+		await finish(front);
+		log("mixed", { children: seen.size, displays: 1, targets: batch.targetCount });
+	} finally {
+		assert(rpc("close", id).closed);
+	}
+}
+
+async function reuse(app: string) {
+	const path = resolve(app);
+	const reservation = rpc("reserve", undefined, { task: "reuse", app: path, idle: "always", ...area });
+	const id = reservation.session;
+	rpc("acquire", id, { task: "other scope", executable: tool }, "INVALID_SCOPE");
+	const other = path.includes("TextEdit") ? "/System/Applications/Calculator.app" : "/System/Applications/TextEdit.app";
+	rpc("acquire", id, { task: "other app", app: other }, "INSTANCE_MISMATCH");
+	const browser = reservation.adapter === "chrome";
+	const received: string[] = [];
+	const web = createServer((req, res) => {
+		received.push(req.url!);
+		res.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" });
+		res.end("<!doctype html><html><body style='margin:0'><textarea style='width:100vw;height:100vh'></textarea>" +
+			"<script>document.addEventListener('click',()=>fetch('/click-'+location.hash.slice(1)));" +
+			"document.addEventListener('input',e=>{if(e.target.value==='orchid')fetch('/exact-'+location.hash.slice(1))})</script></body></html>");
+	});
+	if (browser) await new Promise<void>(resolve => web.listen(0, "127.0.0.1", resolve));
+	const pids = new Set<number>();
+	try {
+		const front = await seat();
+		for (let i = 0; i < 3; i++) {
+			const task = rpc("acquire", id, { task: "round " + i, app: path, follow: true });
+			assert.equal(task.display, reservation.display);
+			const child = task.session;
+			let passed = false;
+			try {
+				const address = web.address();
+				received.length = 0;
+				const args = browser && address && typeof address !== "string"
+					? { url: "http://127.0.0.1:" + address.port + "/#left", x: 40, y: 45, width: 860, height: 720 } : {};
+				const first = rpc("launch", child, args).windows[0];
+				assert(!pids.has(first.pid));
+				pids.add(first.pid);
+				if (browser) {
+					await delay(900);
+					assert(received.includes("/"));
+					rpc("click", child, { target: first.target, x: first.frame.x + 400, y: first.frame.y + 350 });
+					await delay(350);
+					assert(received.includes("/click-left"));
+					rpc("text", child, { target: first.target, text: "orchid" });
+					await delay(500);
+					assert(received.includes("/exact-left"));
+					const second = rpc("new-window", child, { ...args, x: 980, url: args.url!.replace("#left", "#right") }).windows;
+					assert.equal(second.length, 2);
+					const right = second.find(t => t.target !== first.target)!;
+					assert.equal(right.frame.x, 980);
+					await delay(650);
+					received.length = 0;
+					rpc("click", child, { target: right.target, x: right.frame.x + 300, y: right.frame.y + 315 });
+					await delay(400);
+					assert(received.includes("/click-right") && !received.includes("/click-left"));
+					rpc("text", child, { target: right.target, text: "orchid" });
+					await delay(400);
+					assert(received.includes("/exact-right") && !received.includes("/exact-left"));
+				}
+				const active = rpc("windows", child);
+				assert.equal(active.interruptions, 0);
+				assert.equal(active.windows.length, browser ? 2 : 1);
+				for (const t of active.windows) {
+					assert.equal(t.pid, first.pid);
+					assert.equal(rpc("capture", child, { target: t.target }).pixelWidth, t.frame.width * 2);
+				}
+				log("reuse", { round: i + 1, display: task.display, windows: active.windows.length, browserInput: browser });
+				passed = true;
+			} finally {
+				const state = rpc("status", child);
+				if (!passed) log("incomplete", { round: i + 1, state: state.state, reason: state.reason,
+					incident: state.incident, received, interruptions: state.interruptions, windows: state.windows.length });
+				const closed = rpc("close", child);
+				if (passed) assert(closed.reusable);
+			}
+			assert.equal(rpc("status", id).state, "idle");
+		}
+		await finish(front);
+	} finally {
+		if (browser) web.close();
+		const closed = rpc("close", id);
+		assert(closed.closed && !closed.transition.physicalLayoutChanged);
+		log("transitions", { start: reservation.transition, end: closed.transition });
+	}
+}
+
+async function shutdownGuard(service: Probe) {
+	for (const attach of [false, true]) {
+		const late = rpc("open", undefined, { task: "late peer", executable: tool, strict: true, ...area });
+		const { peer, pid, window } = await makePeer(late);
+		try {
+			if (attach) {
+				await peer.ask("delayed");
+				await delay(200);
+				rpc("attach", late.session, { pid, window, wait: 0 }, "INSTANCE_NOT_READY");
+				assert.equal(rpc("status", late.session).windows.length, 0);
+			}
+			const refused = rpc("close", late.session, {}, "CLEANUP_PENDING");
+			assert.equal(refused.reason, attach ? "STILL_RUNNING" : "OCCUPIED");
+			await delay(1100);
+			const doc = await peer.ask<{ a: Rect }>("firstDocument");
+			assert.equal(doc.a.x, late.area.x + 48);
+			assert.equal(doc.a.y, late.area.y + 60);
+			assert.equal(rpc("status", late.session).workspace.area.x, late.area.x);
+			log("late", { attach, reason: refused.reason, display: late.display });
+		} finally { await peer.close(); }
+		assert(rpc("close", late.session).closed);
+	}
+	const task = rpc("open", undefined, { task: "keep live peer", executable: tool, strict: true, ...area });
+	const { peer, pid, window } = await makePeer(task);
+	try {
+		rpc("attach", task.session, { pid, window });
+		const { readyToExit } = await service.ask("tryShutdown");
+		assert.equal(readyToExit, false);
+		const s = rpc("status", task.session);
+		assert.equal(s.state, "attention");
+		assert.equal(s.reason, "STILL_RUNNING");
+		assert.equal(s.workspace.area.x, task.area.x);
+		assert.equal(s.display, task.display);
+		log("kept", { reason: s.reason, display: task.display });
+	} finally { await peer.close(); }
+	assert(rpc("close", task.session).closed);
+}
+
+try {
+	const service = await start(tool, "service");
+	switch (process.argv[3]) {
+		case "lifecycle": await lifecycle(); break;
+		case "escape": await escape(); break;
+		case "shutdown": await shutdownGuard(service); break;
+		case "idle": await idle(); break;
+		case "mixed": await mixed(); break;
+		case "corner": await corner(); break;
+		case "launch": assert(process.argv[4]); await launch(process.argv[4]); break;
+		case "reuse": assert(process.argv[4]); await reuse(process.argv[4]); break;
+		default: throw Error("Choose lifecycle, escape, idle, shutdown, mixed, corner, launch APP, or reuse APP");
+	}
+	const report = rpc("list");
+	assert.equal(report.sessions.length + report.reservations.length + report.pixels + rpc("recovery").pending.length, 0);
+	log("clean", { released: true });
+} finally {
+	for (const close of [...pending].reverse()) await close();
+}

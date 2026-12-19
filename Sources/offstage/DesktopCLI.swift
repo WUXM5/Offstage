@@ -3,28 +3,33 @@ import Foundation
 import OffstageKit
 
 final class DesktopCLI {
-    struct Grant: Codable {
-        let secret: String
-        let generation: Int
-    }
+    typealias Grant = DesktopGrant
     let memoryOnly: Bool
     var grants: [String: Grant] = [:]
-    private let root = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/Offstage/Controllers", isDirectory: true)
 
     init(memoryOnly: Bool) { self.memoryOnly = memoryOnly }
 
-    static let flags: Set<String> = ["save", "cursor", "follow", "strict", "failed", "focused", "acknowledge"]
-    static let numbers: Set<String> = ["width","height","window","ttl","pid","code","generation","steps","x","y","toX","toY","dx","dy","fps","after","deadline"]
+    static let flags: Set<String> = ["save", "cursor", "follow", "strict", "failed", "focused", "acknowledge", "mayHide", "ifIdle"]
+    static let numbers: Set<String> = ["width","height","window","previous","wait","ttl","pid","code","generation","steps","x","y","toX","toY","dx","dy","fps","after","deadline"]
     static let operations = DesktopRequest.arguments.keys.sorted()
     static let help = L("""
+    offstage desktop preflight --app /路径/App.app  检查严格启动支持，不接屏、不启动目标
     offstage desktop open --task 名称 (--app /路径/App.app | --window 窗口号 | --executable 绝对路径)
         [--width 点 --height 点 | --screen 空闲屏] [--ttl 秒] [--follow] [--title 标题片段] [--strict]
-    offstage desktop reserve --task 批次 --executable 绝对路径 [--width 点 --height 点] [--ttl 空闲秒数]
-    offstage desktop acquire 常驻屏授权ID --task 名称 --executable 同一路径
-      各任务单独 attach、prepare-exit、退出进程和 close。最后 close 常驻屏授权ID。
+      --app --strict 仅允许支持的应用，可用 --adapter hidden|chrome 指定方式。普通启动可能抢焦点。
+    offstage desktop reserve --task 批次 (--executable 路径 | --app 路径)... [--width 点 --height 点] [--ttl 秒] [--idle 30m|2h|always]
+      reserve 可重复或混用两种路径，最多 16 个。共享屏幕，每次只授权一个新实例。
+      鼠标边界保护仅处理移动和拖动。接撤屏仍可能短暂影响打字。
+      reserve 或 close 常驻屏授权ID 可加 --if-idle。近 3 秒有操作时返回 USER_ACTIVE，不排队。
+    offstage desktop acquire 常驻屏授权ID --task 名称 (--executable 已登记路径 | --app 已登记路径) [--follow]
+      keep-alive 常驻屏授权ID [--idle 30m|2h|always] 只续空闲屏。用完 close 常驻屏授权ID。
+      每次 acquire 后，协作进程用 attach、prepare-exit、退出进程和 close。受管应用用 launch 和 close。
     offstage desktop <操作> 会话ID [--target 窗口引用] [--request 去重ID] [--generation 代次]
-      按授权方式使用 launch、bind 或 attach --pid 进程号 --window 窗口号。windows 返回引用和坐标。
+      按授权方式使用 launch、bind 或 attach --pid 进程号 --window 窗口号 [--wait 毫秒]。windows 返回引用和坐标。
+      Chrome 的 launch 和 new-window 可带 [--url 网址] [--x X --y Y --width W --height H]。新窗口需 --follow。
+      网页自行弹窗仍可能激活进程。越界会暂停。对焦点有硬性要求的操作请用隔离系统。
+      suspend-window --target 引用，rebind --window 窗口号 [--previous 旧窗口号]，恢复后读取新引用。
+      协作进程可用 begin-action --target 引用 [--may-hide] 和 end-action --id 请求ID。
       move --x X --y Y 按屏内点数定位，click 可省略坐标。截图像素需加 --capture 截图ID。
       drag --to-x X --to-y Y，scroll --dx X --dy Y，key --code 编码，text --stdin。
       capture [--save]，subscribe 或 record [--cursor]，frame [--after 序号]，unsubscribe 或 stop-recording。
@@ -32,13 +37,23 @@ final class DesktopCLI {
       本机请求不再弹窗确认。人工暂停或操作后，请在总览中交还控制权。
     offstage desktop rpc 从标准输入读取一条 JSON 请求。offstage mcp 启用 stdio 服务。
     """, """
+    offstage desktop preflight --app /path/App.app  Check strict launch support before connecting a display.
     offstage desktop open --task NAME (--app /path/App.app | --window ID | --executable PATH)
         [--width W --height H | --screen ID] [--ttl SECONDS] [--follow] [--title SUBSTRING] [--strict]
-    offstage desktop reserve --task BATCH --executable PATH [--width W --height H] [--ttl IDLE_SECONDS]
-    offstage desktop acquire RESERVATION --task NAME --executable SAME_PATH
-      For each session attach, prepare-exit, quit the peer and close. Finally close the reservation.
+      With --app use --strict for supported apps only. Optional --adapter hidden|chrome. Ordinary launch may take focus.
+    offstage desktop reserve --task BATCH (--executable PATH | --app PATH)... [--width W --height H] [--ttl SECONDS] [--idle 30m|2h|always]
+      Repeat or mix up to 16 paths. Each child gets a fresh grant for one registered target.
+      The pointer guard handles motion and drags only. Display changes may briefly delay typing.
+      Add --if-idle to reserve or close RESERVATION to refuse on recent input (3 seconds, USER_ACTIVE).
+    offstage desktop acquire RESERVATION --task NAME (--executable REGISTERED_PATH | --app REGISTERED_PATH) [--follow]
+      keep-alive RESERVATION [--idle 30m|2h|always] renews an idle display. Close it after the last session.
+      For each peer attach, prepare-exit, quit the peer and close. Use launch and close for a managed app.
     offstage desktop OP SESSION [--target REF] [--request ID] [--generation EPOCH]
-      Use launch, bind or attach --pid PID --window ID to match the grant. windows returns references and frames.
+      Use launch, bind or attach --pid PID --window ID [--wait MS] to match the grant. windows returns references and frames.
+      Chrome launch and new-window take [--url URL] [--x X --y Y --width W --height H]. new-window requires --follow.
+      Page popups can activate the app. Escapes pause control. Use a separate OS session if focus must never change.
+      suspend-window --target REF, rebind --window ID [--previous OLD_ID]. Read a fresh reference after a return.
+      For external peer actions use begin-action --target REF [--may-hide] and end-action --id REQUEST_ID.
       move --x X --y Y uses display points. click can reuse the position. Add --capture ID for image pixels.
       drag --to-x X --to-y Y, scroll --dx X --dy Y, key --code NUMBER, text --stdin.
       capture [--save], subscribe or record [--cursor], frame [--after INDEX], unsubscribe or stop-recording.
@@ -48,13 +63,7 @@ final class DesktopCLI {
     """) + "\n" + operations.joined(separator: " ")
 
     func url(_ id: String) throws -> URL {
-        guard let uuid = UUID(uuidString: id) else { throw DesktopError("INVALID_SESSION") }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let attrs = try FileManager.default.attributesOfItem(atPath: root.path)
-        guard attrs[.type] as? FileAttributeType == .typeDirectory,
-              (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
-              (attrs[.posixPermissions] as? NSNumber)?.intValue == 0o700 else { throw DesktopError("PRIVATE_DIRECTORY_REQUIRED") }
-        return root.appendingPathComponent(uuid.uuidString + ".json")
+        try Grant.location(id)
     }
     func read(_ id: String) throws -> Grant {
         if let grant = grants[id] { return grant }
@@ -81,7 +90,7 @@ final class DesktopCLI {
         if let first = rest.first, !first.hasPrefix("--") { out["session"] = .string(rest.removeFirst()) }
         while let flag = rest.popFirst() {
             guard flag.hasPrefix("--") else { throw DesktopError("INVALID_ARGUMENT") }
-            let key = ["--to-x":"toX","--to-y":"toY"][flag] ?? String(flag.dropFirst(2))
+            let key = ["--to-x":"toX","--to-y":"toY","--may-hide":"mayHide","--if-idle":"ifIdle"][flag] ?? String(flag.dropFirst(2))
             let value: DesktopValue
             if key == "stdin" {
                 guard ["text","set-value","verify"].contains(op),
@@ -98,6 +107,13 @@ final class DesktopCLI {
                 } else { value = .string(word) }
             }
             if ["request","generation","deadline"].contains(key) { out[key] = value }
+            else if ["app", "executable"].contains(key), let first = fields[key] {
+                guard op == "reserve" else { throw DesktopError("INVALID_SCOPE") }
+                var paths = first.items ?? [first]
+                guard paths.count < DesktopRequest.maximumReservationTargets else { throw DesktopError("INVALID_SCOPE") }
+                paths.append(value)
+                fields[key] = .array(paths)
+            }
             else { fields[key] = value }
         }
         out["args"] = .object(fields)
@@ -114,7 +130,7 @@ final class DesktopCLI {
         let id = input["session"]?.text
         var grant: Grant?
         let creates = op == "open" || op == "reserve"
-        if !creates && !["list","recovery","recover"].contains(op) {
+        if !creates && !["preflight","list","recovery","recover"].contains(op) {
             guard let id else { throw DesktopError("INVALID_SESSION") }
             grant = try read(id)
         }
@@ -142,7 +158,7 @@ final class DesktopCLI {
         if let error = response.error { out["error"] = .string(error) }
         if let code = response.code { out["code"] = .string(code) }
         if response.ok, let session = out["session"]?.text, let epoch = out["generation"]?.integer {
-            if op == "close" { try write(session, nil) }
+            if op == "close" || out["state"] == "closed" { try write(session, nil) }
             else if let secret = response.credential ?? grant?.secret, response.credential != nil || grant?.generation != epoch {
                 try write(session, Grant(secret:secret, generation:epoch))
             }

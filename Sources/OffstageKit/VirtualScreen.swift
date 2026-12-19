@@ -45,17 +45,26 @@ public final class VirtualScreen {
         d.vendorID = 0x7664
         d.productID = 0x7265
         d.serialNum = serial
+        try PointerFence.start(required: self.isolatedTrial)
+        var ready = false
+        defer { if !ready { Self.refreshFence() } }
         guard let vd = CGVirtualDisplay(descriptor: d) else { throw OffstageError(L("建虚拟显示器失败", "Could not create the virtual display")) }
         let s = CGVirtualDisplaySettings()
         s.hiDPI = 1
         s.modes = [CGVirtualDisplayMode(width: UInt(w), height: UInt(h), refreshRate: 60)]
         guard vd.apply(s) else { throw OffstageError(L("虚拟显示器设置分辨率失败", "Could not set the virtual display's resolution")) }
         let id = vd.displayID
-        guard await waitUntil(5, { CGDisplayBounds(id).width > 0 }) else { throw OffstageError(L("虚拟显示器没有上线", "The virtual display did not come online")) }
         display = vd
         displayID = id
         self.serial = serial
         Self.serials.insert(serial)
+        Self.live.add(self)
+        Self.watchDisplays()
+        Self.refreshFence()
+        guard await waitUntil(5, { CGDisplayBounds(id).width > 0 }) else {
+            remove()
+            throw OffstageError(L("虚拟显示器没有上线", "The virtual display did not come online"))
+        }
         Self.ensureHiDPI(id, width: w, height: h)
         _ = await waitUntil(3) { CGDisplayCopyDisplayMode(id)?.pixelWidth == w * 2 }
         await moveAside(restoring: before)
@@ -67,11 +76,28 @@ public final class VirtualScreen {
                 throw DesktopError("DISPLAY_CHANGED")
             }
         }
-        Self.live.add(self)
-        Self.watchDisplays()
+        Self.refreshFence()
+        if self.isolatedTrial && !PointerFence.protects(id) {
+            remove()
+            throw DesktopError("POINTER_GUARD_UNAVAILABLE")
+        }
+        ready = true
     }
 
     public nonisolated var bounds: CGRect { CGDisplayBounds(displayID) }
+
+    deinit {
+        // Library clients may release a display without explicitly calling remove().
+        if display != nil {
+            let abandoned = serial
+            Task { @MainActor in
+                if !Self.live.allObjects.contains(where: { $0.serial == abandoned }) {
+                    Self.serials.remove(abandoned)
+                }
+                Self.refreshFence()
+            }
+        }
+    }
 
     public var scale: Double {
         Double(CGDisplayCopyDisplayMode(displayID)?.pixelWidth ?? Int(bounds.width)) / bounds.width
@@ -82,6 +108,11 @@ public final class VirtualScreen {
         display = nil
         Self.serials.remove(serial)
         Self.live.remove(self)
+        Self.refreshFence()
+    }
+
+    static func refreshFence() {
+        PointerFence.update(owned: Set(live.allObjects.map(\.displayID)))
     }
 
     // MARK: 摆在哪
@@ -123,12 +154,14 @@ public final class VirtualScreen {
         guard let last = keep.map({ CGRect(origin: $0.value, size: CGDisplayBounds($0.key).size) })
             .max(by: { $0.maxX + $0.maxY < $1.maxX + $1.maxY }) else { return }
         let target = CGPoint(x: last.maxX, y: last.maxY)
+        if online[displayID] == target && keep.allSatisfy({ online[$0.key] == $0.value }) { return }
         var cfg: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&cfg) == .success else { return }
         for (id, o) in keep { CGConfigureDisplayOrigin(cfg, id, Int32(o.x), Int32(o.y)) }
         CGConfigureDisplayOrigin(cfg, displayID, Int32(target.x), Int32(target.y))
         // 系统按显示器组合记排列；记下这个摆法，下次建屏、插拔显示器时一开始就不挤
         guard CGCompleteDisplayConfiguration(cfg, isolatedTrial ? .forSession : .permanently) == .success else { return }
+        Self.refreshFence()
         let id = displayID
         _ = await waitUntil(3) { CGDisplayBounds(id).origin == target }
     }
@@ -144,6 +177,7 @@ public final class VirtualScreen {
     }
 
     private static func displaysChanged() {
+        refreshFence()
         settle?.cancel()
         settle = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 500_000_000)

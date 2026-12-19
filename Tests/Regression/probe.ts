@@ -14,8 +14,10 @@ export async function deadline<T>(promise: Promise<T>, ms: number, reason: strin
 	} finally { clearTimeout(timer); }
 }
 
-export async function start(tool: string, which: "seat" | "peer" | "service", display?: number) {
-	const child = spawn(tool, [which], { env: display ? { ...process.env, TEST_DISPLAY: String(display) } : process.env, stdio: ["pipe", "pipe", "inherit"] });
+export async function start(tool: string, which: "seat" | "peer" | "service", display?: number, workspace?: object) {
+	const child = spawn(tool, [which], { env: display ? {
+		...process.env, TEST_DISPLAY: String(display), TEST_WORKSPACE: workspace && JSON.stringify(workspace),
+	} : process.env, stdio: ["pipe", "pipe", "inherit"] });
 	const exited = once(child, "exit");
 	const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 	async function close() {

@@ -20,7 +20,8 @@ struct DesktopJournal: Codable {
     var reason: String?
     var pendingRelease = false
     var recording: String?
-    var hasWork: Bool { !windows.isEmpty || launched != nil || pendingRelease || recording != nil }
+    var browserProfile: Bool?
+    var hasWork: Bool { !windows.isEmpty || launched != nil || pendingRelease || recording != nil || browserProfile == true }
 }
 
 struct DesktopStore {
@@ -76,7 +77,9 @@ final class WindowWatch {
         observer = o
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
-        for name in [kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXWindowDeminiaturizedNotification] {
+        for name in [kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXWindowDeminiaturizedNotification,
+                     kAXApplicationHiddenNotification, kAXApplicationShownNotification, kAXWindowMiniaturizedNotification,
+                     kAXUIElementDestroyedNotification, kAXMovedNotification, kAXResizedNotification] {
             let status = AXObserverAddNotification(o, app, name as CFString, Unmanaged.passUnretained(self).toOpaque())
             if name == kAXWindowCreatedNotification { listening = status == .success }
         }
@@ -200,6 +203,18 @@ final class DesktopSession {
     var gate = DesktopGate()
     var journal: DesktopJournal
     var app: NSRunningApplication?
+    var adapter: DesktopAdapter = .ordinary
+    var executable: DesktopPeerIdentity?
+    var browser: ChromeSession?
+    var transition: DesktopValue?
+    var attachment: DesktopFields?
+    var incident: DesktopFields?
+    var activated = Set<ProcessBirth>()
+    var children: [pid_t: ProcessBirth] = [:]
+    var pendingPID: pid_t?
+    var suspended: [Int: DesktopTarget] = [:]
+    var explicitRebind = Set<Int>()
+    var retiredRefs = Set<String>()
     var process: ProcessBirth?
     var targets: [Int: DesktopTarget] = [:]
     var watch: WindowWatch?
@@ -254,6 +269,7 @@ final class DesktopSession {
               CGDisplayIsActive(display) != 0, CGDisplayIsMain(display) == 0,
               CGDisplayIsInMirrorSet(display) == 0, CGDisplayBounds(display).contains(initialArea),
               topology == Self.physical() else { throw DesktopError("DISPLAY_CHANGED") }
+        guard PointerFence.protects(display) else { throw DesktopError("POINTER_GUARD_UNAVAILABLE") }
     }
     func releaseInput() {
         if let d = device { journal.pendingRelease = !d.revoke() }
@@ -271,6 +287,7 @@ final class DesktopSession {
         streamTarget = nil
     }
     func target(_ ref: String) throws -> DesktopTarget {
+        guard !retiredRefs.contains(ref) else { throw DesktopError("WINDOW_UNAVAILABLE") }
         guard let t = targets.values.first(where: { $0.ref == ref }) else { throw DesktopError("STALE_TARGET") }
         return t
     }
@@ -292,6 +309,17 @@ final class DesktopSession {
             if let reservation { out["reservation"] = .string(reservation.uuidString) }
             out["display"] = .int(display)
             out["area"] = initialArea.desktopValue
+            out["workspace"] = workspace?.desktopValue ?? .null
+            out["transition"] = transition
+            out["adapter"] = .string(adapter.rawValue)
+            out["follow"] = .bool(follow)
+            out["attachment"] = attachment.map(DesktopValue.object)
+            if let pendingPID { out["pendingPID"] = .int(pendingPID) }
+            out["incident"] = incident.map(DesktopValue.object)
+            out["windowState"] = .string(!targets.isEmpty ? "ready" : suspended.isEmpty ? "unbound" : "waitingForWindow")
+            out["waitingWindows"] = .array(suspended.keys.sorted().map {
+                .object(["window": .int($0), "requiresRebind": .bool(explicitRebind.contains($0))])
+            })
             out["ttl"] = .number(ttl)
             out["position"] = gate.phase != .running ? .null : device?.position.map { .object(["x": .number($0.x), "y": .number($0.y)]) } ?? .null
             out["pressed"] = .bool(gate.phase == .running && device?.pressed == true)

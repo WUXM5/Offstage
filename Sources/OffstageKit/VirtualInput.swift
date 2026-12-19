@@ -4,7 +4,7 @@ import Darwin
 
 /// Launch Services can omit launchDate for unbundled AppKit processes. Bind
 /// to the kernel's start timestamp, including microseconds, or refuse the target.
-struct ProcessBirth: Equatable, Codable {
+struct ProcessBirth: Hashable, Codable {
     private let pid: pid_t
     private let seconds: UInt64
     private let micros: UInt64

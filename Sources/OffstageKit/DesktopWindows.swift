@@ -41,30 +41,12 @@ extension DesktopService {
             born = identity
             selected = number
         case let (.peer(url), "attach"):
-            if let id = s.reservation {
-                guard let item = reservations[id], item.child == s.id else { throw DesktopError("RESERVATION_REVOKED") }
-                try item.checkPeer(url.path)
-            }
-            let pid = pid_t(try cmd.args.int("pid", 1...Int(Int32.max)))
-            guard !s.existing.contains(pid), let live = NSRunningApplication(processIdentifier: pid),
-                  let b = ProcessBirth(pid), b.started >= s.opened.timeIntervalSince1970,
-                  live.executableURL?.resolvingSymlinksInPath().path == url.path
-            else { throw DesktopError("INSTANCE_MISMATCH") }
-            app = live
-            born = b
-            selected = try cmd.args.int("window", 1...Int(UInt32.max))
+            let result = try await readyPeer(cmd, s, url: url)
+            app = result.0
+            born = result.1
+            selected = result.2
         case let (.launch(url), "launch"):
-            let config = NSWorkspace.OpenConfiguration()
-            config.createsNewApplicationInstance = true
-            config.activates = false
-            config.addsToRecentItems = false
-            let start = Date().timeIntervalSince1970
-            let live = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
-            guard !s.existing.contains(live.processIdentifier), let b = ProcessBirth(live.processIdentifier),
-                  b.started >= start, live.bundleURL?.resolvingSymlinksInPath().path == url.path
-            else { throw DesktopError("INSTANCE_MISMATCH") }
-            app = live
-            born = b
+            (app, born) = try await launchApp(cmd, s, url: url)
             owned = true
             selected = nil
         default: throw DesktopError("INVALID_SCOPE")
@@ -73,21 +55,39 @@ extension DesktopService {
         try recorder.claimProcess(pid, owner: s.id)
         s.app = app
         s.process = born
+        s.pendingPID = nil
         if owned {
             s.journal.launched = pid
             s.journal.birth = born
             try store.save(s.journal)
         }
-        if owned {
-            guard await waitUntil(4, { app.isFinishedLaunching || app.isTerminated }),
-                  !app.isTerminated, ProcessBirth(pid) == born else { throw DesktopError("INSTANCE_MISMATCH") }
+        if s.activated.contains(born) {
+            s.noteActivation(pid)
+            throw DesktopError("ISOLATION_BREACH")
         }
-        s.watch = WindowWatch(pid: pid) { [weak s] in s?.dirty = true }
+        try validateConnection(cmd, s)
+        if owned {
+            let limit = now + 5
+            while !app.isFinishedLaunching {
+                try validateConnection(cmd, s)
+                guard now < limit, !app.isTerminated, ProcessBirth(pid) == born else { throw DesktopError("BACKGROUND_LAUNCH_FAILED") }
+                try await Task.sleep(for: .milliseconds(45))
+            }
+        }
+        s.watch = WindowWatch(pid: pid) { [weak self, weak s] in
+            guard let s else { return }
+            s.dirty = true
+            guard s.dedicated, s.gate.phase == .running || s.gate.phase == .manual else { return }
+            do { try self?.inspectWindows(s) }
+            catch { self?.interrupt(s, reason: Self.failure(error).code, human: s.gate.human) }
+        }
+        if s.adapter == .hidden { try await revealHidden(cmd, s) }
+        if s.adapter == .chrome { try await browserWindow(cmd, s); return }
         let until = now + 6
         repeat {
-            try cmd.validate(now: Date().timeIntervalSince1970)
-            try s.gate.check(cmd.generation)
+            try validateConnection(cmd, s)
             try await scan(s, selected: selected)
+            try validateConnection(cmd, s)
             if !s.targets.isEmpty { return }
             guard s.app != nil else { throw DesktopError("STALE_TARGET") }
             try await Task.sleep(for: .milliseconds(65))
@@ -96,12 +96,13 @@ extension DesktopService {
     }
 
     func detach(_ s: DesktopSession) throws {
-        guard s.scopePID != nil else { return }
-        guard let pid = s.scopePID, s.app?.isTerminated == true || ProcessBirth(pid) != s.process
+        guard let pid = s.scopePID ?? s.pendingPID else { return }
+        guard s.app?.isTerminated == true || ProcessBirth(pid) != s.process
         else { throw DesktopError("STILL_RUNNING") }
+        guard !s.hasVisibleHelpers else { throw DesktopError("STILL_RUNNING") }
         s.changeLayout()
         s.watch = nil
-        s.targets.removeAll()
+        s.discardBindings()
         s.journal.windows.removeAll()
         s.journal.launched = nil
         s.journal.birth = nil
@@ -111,6 +112,7 @@ extension DesktopService {
         recorder.dropProcess(pid, owner: s.id)
         s.app = nil
         s.process = nil
+        s.pendingPID = nil
         onChange?()
     }
 
@@ -132,7 +134,13 @@ extension DesktopService {
             guard !app.isTerminated, birth == ProcessBirth(pid) else { try detach(s); return }
             guard !app.isActive else { throw DesktopError("ISOLATION_BREACH") }
             try s.displayCheck(recorder)
+            try s.checkBoundary()
             guard let list = AX.value(root, kAXWindowsAttribute, as: [AXUIElement].self) else {
+                if s.dedicated, let rows = Windows.visibleWindowSnapshot(includingPanels: true),
+                   !s.targets.keys.contains(where: { rows[$0] != nil }) {
+                    for target in Array(s.targets.values) { try s.suspend(target, explicit: false) }
+                    return
+                }
                 if !s.targets.isEmpty { throw DesktopError("STALE_TARGET") }
                 return
             }
@@ -141,13 +149,24 @@ extension DesktopService {
                 guard id > 0, Windows.pid(of: el) == pid else { return nil }
                 return ScannedWindow(id: id, element: el, normal: Windows.isNormal(el))
             }
-            visible = Windows.visibleWindows()
+            guard let rows = Windows.visibleWindowSnapshot(includingPanels: true) else { throw DesktopError("WINDOW_CENSUS_FAILED") }
+            try s.checkBoundary(rows)
+            visible = rows
             if try checkDialogs(windows, visible: visible, pid: pid, session: s, deadline: deadline) { break }
             // Keep input gated and repeat the entire census. Never admit an empty dialog on timeout.
             try await Task.sleep(for: .milliseconds(35))
         }
-        let gated: Bool
-        if case .peer = s.scope { gated = true } else { gated = false }
+        let gated = s.dedicated
+        if gated {
+            // orderOut may remove the AX window while WindowServer still
+            // draws the closing animation. No input is safe in either gap.
+            for target in Array(s.targets.values) where visible[target.number] == nil ||
+                !windows.contains(where: { $0.id == target.number && $0.normal && CFEqual(target.element, $0.element) }) ||
+                AX.isMinimized(target.element) {
+                try s.suspend(target, explicit: false)
+                onChange?()
+            }
+        }
         var candidates: [(Int, AXUIElement)] = []
         for window in windows where window.normal {
             let id = window.id, el = window.element
@@ -160,9 +179,19 @@ extension DesktopService {
                 try target.check(s.initialArea)
                 continue
             }
-            guard selected == id || (selected == nil && !gated && (s.follow || s.gate.pending != nil && s.targets.isEmpty))
-                else { continue }
+            if let previous = s.suspended[id] {
+                guard selected == id || !s.explicitRebind.contains(id) else { continue }
+                if selected != id && !CFEqual(previous.element, el) {
+                    s.explicitRebind.insert(id)
+                    continue
+                }
+                guard !AX.isMinimized(el), visible[id]?.pid == pid else { continue }
+            } else {
+                let initialLaunch = ownedLaunch(s) && s.targets.isEmpty && s.suspended.isEmpty && s.gate.pending != nil
+                guard selected == id || (selected == nil && (s.follow || initialLaunch)) else { continue }
+            }
             if let filter = s.titleFilter, !AX.title(el).contains(filter) { continue }
+            if gated && AX.isMinimized(el) { continue }
             if !AX.isMinimized(el) && visible[id]?.pid != pid { continue }
             candidates.append((id, el))
         }
@@ -204,6 +233,7 @@ extension DesktopService {
             var stableSince: TimeInterval?
             while true {
                 try s.gate.check(epoch)
+                try s.checkBoundary()
                 guard ProcessBirth(pid) == birth, Windows.id(of:el) == id, !app.isActive else {
                     throw DesktopError("STALE_TARGET")
                 }
@@ -221,9 +251,16 @@ extension DesktopService {
             try target.check(area)
             s.changeLayout()
             s.targets[id] = target
+            s.suspended[id] = nil
+            s.explicitRebind.remove(id)
             onChange?()
         }
         guard !s.journal.pendingRelease || s.device != nil else { throw DesktopError("RELEASE_UNKNOWN") }
+    }
+
+    private func ownedLaunch(_ s: DesktopSession) -> Bool {
+        if case .launch = s.scope { return true }
+        return false
     }
 
     private func checkDialogs(_ windows: [ScannedWindow], visible: [Int: Windows.VisibleWindow],
@@ -297,7 +334,8 @@ extension DesktopService {
             guard await waitUntil(2, { s.gate.pending == nil && s.gate.external == nil && !s.scanning }),
                   s.gate.phase == .paused else { throw DesktopError("WAIT_FOR_QUIESCENCE") }
         }
-        let clean = s.gate.phase == .retiring && s.interruptions == 0
+        let owned = s.adapter != .ordinary && s.gate.phase == .running && s.app != nil && !s.targets.isEmpty
+        let clean = (s.gate.phase == .retiring || owned) && s.interruptions == 0
         s.gate.interrupt(.closing, reason: "STOPPING")
         s.changeLayout()
         s.watch = nil
@@ -305,6 +343,15 @@ extension DesktopService {
         do {
             try store.save(s.journal)
             if s.finishingFeed != nil { result = try await finishFeed(s) }
+            if case .peer = s.scope, s.pendingPID != nil { try detach(s) }
+            if let browser = s.browser {
+                browser.requestClose()
+                guard await waitUntil(4, { ProcessBirth(browser.pid) != browser.birth }) else { throw DesktopError("APP_STILL_OPEN") }
+                s.journal.launched = nil
+                s.journal.birth = nil
+                s.browser = nil
+                s.pendingPID = nil
+            }
             if let pid = s.scopePID, let app = s.app, ProcessBirth(pid) == s.process {
                 switch s.scope {
                 case .launch:
@@ -318,23 +365,31 @@ extension DesktopService {
                 }
             }
             if s.app != nil && (s.app?.isTerminated == true || s.scopePID.flatMap(ProcessBirth.init) != s.process) { try detach(s) }
+            try store.removeProfile(&s.journal)
             for item in s.journal.windows { try await restore(item) }
             s.journal.windows.removeAll()
             try store.save(s.journal)
             guard !s.journal.pendingRelease else { throw DesktopError("RELEASE_UNKNOWN") }
+            if s.dedicated && !s.borrowed {
+                guard await waitUntil(1, { s.displayVacant }) else { throw DesktopError("OCCUPIED") }
+            }
             if let id = s.reservation {
                 guard let item = reservations[id] else { throw DesktopError("RESERVATION_REVOKED") }
                 try item.finish(s.id, clean: clean, now: now)
                 result["reusable"] = .bool(clean)
             } else {
+                let before = DesktopTransition()
                 try await recorder.returnDesktop(s.screen, owner: s.id, borrowed: s.borrowed)
+                lastTransition = before.measure("release")
+                result["transition"] = lastTransition
             }
             if let pid = s.scopePID { recorder.dropProcess(pid, owner: s.id) }
             result["displayParked"] = .bool(recorder.parkedDisplays.contains(s.screen))
             s.app = nil
-            s.targets.removeAll()
+            s.discardBindings()
             s.gate.interrupt(.closed, reason: "CLOSED")
             s.endedAt = now
+            retireGrant(s)
             result["closed"] = true
             onChange?()
             return result
@@ -355,6 +410,7 @@ extension DesktopService {
         if let pid = entry.launched, ProcessBirth(pid) == entry.birth { throw DesktopError("APP_STILL_OPEN") }
         entry.launched = nil
         entry.birth = nil
+        try store.removeProfile(&entry)
         for item in entry.windows {
             try recorder.claimProcess(item.pid, owner: id)
             defer { recorder.dropProcess(item.pid, owner: id) }
