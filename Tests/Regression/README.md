@@ -1,0 +1,43 @@
+# Desktop regression tests
+
+Use a disposable Apple silicon macOS VM with a logged-in desktop and Node.js 22.18+ or 24+. The test types and drags in a foreground editor inside the guest. Give the test runner Accessibility, Screen Recording and input permissions there. Quit any running copy of Offstage in that guest first. Run the commands from the repository root.
+
+```bash
+swift build -c release
+node Tests/Regression/run.ts .build/release 4
+node Tests/Regression/run.ts .build/release dialogs
+node Tests/Regression/isolation.ts .build/release lifecycle
+node Tests/Regression/isolation.ts .build/release escape
+node Tests/Regression/isolation.ts .build/release idle
+node Tests/Regression/isolation.ts .build/release mixed
+clang -O2 -framework ApplicationServices -framework IOKit Tests/Regression/Corner.c -o .build/release/Corner
+node Tests/Regression/isolation.ts .build/release corner
+node Tests/Regression/isolation.ts .build/release shutdown
+node Tests/Regression/isolation.ts .build/release reuse /System/Applications/Calculator.app
+node Tests/Regression/isolation.ts .build/release reuse /System/Applications/TextEdit.app
+# Optional when the guest has a supported Chrome build
+node Tests/Regression/isolation.ts .build/release reuse "/Applications/Google Chrome.app"
+```
+
+For banner and focus tests, run the installed build in a disposable VM with permissions and setup complete and no active tasks. Select **Banner and menu bar** for the first command and **Menu bar only** for the second. Both generate foreground keystrokes, pointer movements and drags. The tests check the active app, input delivery, actual banner windows and sampled pixels in the foreground fixture.
+
+```bash
+node Tests/Regression/run.ts .build/release banners /Applications/Offstage.app/Contents/Helpers/offstage
+node Tests/Regression/run.ts .build/release quiet /Applications/Offstage.app/Contents/Helpers/offstage
+
+# With a US keyboard layout, check typing after clicking Preview in the menu twice.
+swiftc -parse-as-library Tests/Regression/MenuVisibility.swift -o .build/release/MenuVisibility
+node Tests/Regression/run.ts .build/release preview /Applications/Offstage.app/Contents/Helpers/offstage
+```
+
+To test the menu bar, install the build under test as `/Applications/Offstage.app` in the disposable VM and quit it first. Compile `swiftc -parse-as-library Tests/Regression/MenuVisibility.swift -o /tmp/MenuVisibility` and run the resulting executable in the VM. It checks that ordinary background and hidden launches both stay out of the foreground, then clicks the icon and checks the on-screen panel after each click.
+
+The dialog test verifies that ordinary dialogs, empty panels and sheets still pause input, even when a panel matches the system sharing indicator in size and position.
+
+The isolation suite needs a disposable, logged-in guest. The `escape` case deliberately creates windows on the guest's primary display. The `reuse` cases open a supported app three times on one display. For Chrome, two local test pages independently confirm native clicks and exact text delivery. The `idle` case checks that an expired grant is unusable while disconnection waits for the foreground user to stop typing. The `shutdown` case keeps a late window on its original display.
+
+The `corner` test requires a single primary display in the VM. It sends relative HID movement and checks the raw pointer, the delivered events and session state. The `mixed` test requires Calculator and TextEdit to be closed. It alternates four children across three authorized binaries and checks scope rejection. The foreground audit fails on every screen-parameter notification. Compare `displaySamples` to distinguish display movement from work-area changes.
+
+Each round starts two independent AppKit processes on the same reserved display. The editor case checks pointer placement, clicks, scrolling, native typing, Unicode and a clean capture. The layout case drags while the foreground editor also drags, then resizes and restores its window. The suite checks the receiving controls and the foreground text, sampled pixels, focus, pointer, display notifications and clipboard. It rejects incomplete observations, stale grants and leaked reservations. No other application or test repository is required.
+
+The separate `DesktopProbe` test executable is excluded from the app bundle. Its host mode can create and remove a dedicated test display. Native input generation and window placement in the probe require a disposable macOS guest. The probe’s unattended test service is restricted to a guest.
