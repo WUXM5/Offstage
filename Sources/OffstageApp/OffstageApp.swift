@@ -168,14 +168,11 @@ enum StatusIcon {
         }
     }
 
-    private static func mark(in rect: NSRect, color: NSColor) {
+    private static func mark(in rect: NSRect, color: NSColor, trimPadding: Bool = false) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.saveGState()
         defer { ctx.restoreGState() }
-        ctx.translateBy(x: rect.minX, y: rect.minY)
-        ctx.scaleBy(x: rect.width / 20, y: rect.height / 20)
-        // 20-point template. Leave a transparent gap where the window crosses the disc.
-        color.setFill()
+        // Leave a transparent gap where the window crosses the disc.
         let disc = NSBezierPath()
         disc.appendArc(withCenter: NSPoint(x: 8.296, y: 11.598), radius: 6.5,
                        startAngle: -91.28, endAngle: -7.5, clockwise: true)
@@ -183,18 +180,29 @@ enum StatusIcon {
         disc.appendArc(withCenter: NSPoint(x: 11.1, y: 7.8), radius: 2.95,
                        startAngle: 90, endAngle: 180)
         disc.close()
-        disc.fill()
 
-        color.setStroke()
         let window = NSBezierPath(roundedRect: NSRect(x: 10, y: 3.3, width: 7.8, height: 5.6),
                                   xRadius: 1.3, yRadius: 1.3)
         window.lineWidth = 1.4
+
+        // The standalone icon aligns by visible height. The compact task and
+        // recording badges keep the padding of the original 20-point template.
+        let outset = window.lineWidth / 2
+        let source = trimPadding
+            ? disc.bounds.union(window.bounds.insetBy(dx: -outset, dy: -outset))
+            : NSRect(x: 0, y: 0, width: 20, height: 20)
+        let scale = min(rect.width / source.width, rect.height / source.height)
+        ctx.translateBy(x: rect.midX - source.midX * scale, y: rect.midY - source.midY * scale)
+        ctx.scaleBy(x: scale, y: scale)
+        color.setFill()
+        disc.fill()
+        color.setStroke()
         window.stroke()
     }
 
     private static func glyph(warn: Bool) -> NSImage {
-        let img = NSImage(size: NSSize(width: 19, height: 18), flipped: true) { _ in
-            mark(in: NSRect(x: 0, y: 0, width: 18, height: 18),color: warn ? .labelColor : .black)
+        let img = NSImage(size: NSSize(width: 19, height: 18), flipped: true) { bounds in
+            mark(in: bounds.insetBy(dx: 0, dy: 1), color: warn ? .labelColor : .black, trimPadding: true)
             if warn {
                 NSColor(hex: 0xFFAE28).setFill()
                 NSBezierPath(ovalIn: NSRect(x: 13.5, y: 0, width: 5.5, height: 5.5)).fill()
