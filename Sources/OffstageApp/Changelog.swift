@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.7.0", month: 12, day: 21, items: [
+            .init(title: L("快速设置", "Quick Setup"),
+                  detail: L("检查系统权限，一键安装命令行和所选的 Skill，再确认 Agent 能连上 Offstage。",
+                            "Check permissions, install the CLI and selected skills in one click, and verify the connection to Offstage.")),
+            .init(title: L("查看 Agent 正在做什么", "See what your agent is doing"),
+                  detail: L("点击任务提醒即可只读预览，继续在原窗口打字。也可以在设置里选择仅菜单栏提醒。",
+                            "Click the task banner to watch while you keep typing in your app. Choose Menu bar only in Settings to hide banners.")),
+            .init(title: L("从总览关闭窗口", "Close windows from Overview"),
+                  detail: L("在「这台 Mac」中点窗口右上角的 ×。有未存储的修改时，由原应用询问如何处理。",
+                            "Click × on a window in This Mac. Its app handles any unsaved changes.")),
+        ]),
         ReleaseNote(version: "0.6.0", month: 12, day: 19, items: [
             .init(title: L("鼠标留在看得见的屏幕上", "Keep your pointer in view"),
                   detail: L("移动或拖动鼠标经过屏幕角落时，Offstage 会挡住通往虚拟屏的路径。",
