@@ -23,6 +23,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.7.1", month: 12, day: 21, items: [
+            .init(title: L("全新柔光图标", "A new app icon"),
+                  detail: L("深蓝底上的光圈托起一扇小窗，在访达、快速设置和任务提醒中都能认出 Offstage。",
+                            "Look for a small window over a soft glow on deep blue in Finder, Quick Setup and task banners.")),
+            .init(title: L("菜单栏图标更醒目", "Easier to spot in the menu bar"),
+                  detail: L("圆形和小窗放大后与旁边的图标更齐整，菜单栏占用的空间不变。",
+                            "The circle and window now line up with nearby icons without taking up more menu bar space.")),
+        ]),
         ReleaseNote(version: "0.7.0", month: 12, day: 21, items: [
             .init(title: L("快速设置", "Quick Setup"),
                   detail: L("检查系统权限，一键安装命令行和所选的 Skill，再确认 Agent 能连上 Offstage。",
