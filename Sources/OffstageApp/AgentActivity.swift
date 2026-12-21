@@ -303,14 +303,26 @@ struct ActivityDetails: View {
     }
 }
 
-// A borderless panel has no native title bar. Its hosting view covers the
-// background, so explicitly route non-control regions to AppKit's drag loop.
+// NSWindow.performDrag can consume typing in the foreground app for the
+// duration of a drag, even when this panel never becomes key. Move only
+// this window in response to its own mouse events.
 private struct MonitorDragRegion: NSViewRepresentable {
     final class Handle: NSView {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override var acceptsFirstResponder: Bool { false }
+        private var anchor: NSPoint?
         override func mouseDown(with event: NSEvent) {
-            window?.performDrag(with: event)
+            anchor = event.locationInWindow
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let window, let anchor else { return }
+            let point = window.convertPoint(toScreen: event.locationInWindow)
+            window.setFrameOrigin(NSPoint(x: point.x - anchor.x, y: point.y - anchor.y))
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            anchor = nil
         }
     }
 

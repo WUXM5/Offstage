@@ -6,18 +6,12 @@ import Testing
 @MainActor
 struct ActivityMonitorTests {
     // Never show a window or post events to the user's session.
-    private final class DragProbe: NSPanel {
-        var drags = 0
-        override func performDrag(with event: NSEvent) { drags += 1 }
-    }
-
     @Test func dragRoutesToTheMonitorAndLeavesControlsClickable() throws {
         _ = NSApplication.shared
         let model = AppModel()
         model.showDemo = true
         let frame = NSRect(x: 0, y: 0, width: 770, height: 510)
-        let panel = DragProbe(contentRect: frame, styleMask: [.nonactivatingPanel, .borderless],
-                              backing: .buffered, defer: false)
+        let panel = PassivePanel(frame: frame, title: "Test", monitor: true)
         defer { panel.orderOut(nil) }
         let body = ActivityMonitor(id: "offstage-demo", close: {}, pin: { _ in })
             .environmentObject(model).frame(width: frame.width, height: frame.height)
@@ -31,11 +25,23 @@ struct ActivityMonitorTests {
             try #require(target.identifier?.rawValue == "notice.monitor.drag")
             #expect(target.acceptsFirstMouse(for: nil))
             #expect(!target.acceptsFirstResponder)
-            let event = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
-                timestamp: 0, windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-            target.mouseDown(with: event)
+            func event(_ type: NSEvent.EventType, _ offset: CGFloat) throws -> NSEvent {
+                let p = NSPoint(x: point.x + offset, y: point.y - offset)
+                return try #require(NSEvent.mouseEvent(with: type, location: p, modifierFlags: [],
+                    timestamp: 0, windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            }
+            let origin = panel.frame.origin
+            target.mouseDown(with: try event(.leftMouseDown, 0))
+            #expect(panel.frame.origin == origin)
+            target.mouseDragged(with: try event(.leftMouseDragged, 12))
+            #expect(panel.frame.origin == NSPoint(x: origin.x + 12, y: origin.y - 12))
+            // Each event is relative to the current window position.
+            target.mouseDragged(with: try event(.leftMouseDragged, -4))
+            target.mouseUp(with: try event(.leftMouseUp, 0))
+            target.mouseDragged(with: try event(.leftMouseDragged, 7))
+            #expect(panel.frame.origin == NSPoint(x: origin.x + 8, y: origin.y - 8))
+            #expect(!panel.isVisible)
         }
-        #expect(panel.drags == 4)
         for x: CGFloat in [21, 748] {
             let button = try #require(view.hitTest(NSPoint(x: x, y: 492)))
             #expect(button.identifier?.rawValue != "notice.monitor.drag")

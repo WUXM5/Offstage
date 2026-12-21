@@ -64,7 +64,17 @@ struct MenuVisibility {
         }
     }
 
-    @MainActor static func drag(_ start: CGPoint, by delta: CGVector) async throws {
+    @MainActor static func typeKey(_ code: CGKeyCode, in seat: NSRunningApplication) async throws {
+        for down in [true, false] {
+            guard seat.isActive, let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+            else { throw Failure("Lost the foreground fixture") }
+            e.flags = []
+            e.post(tap: .cghidEventTap)
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
+    @MainActor static func drag(_ start: CGPoint, by delta: CGVector, seat: NSRunningApplication) async throws {
         func post(_ kind: CGEventType, _ t: CGFloat) throws {
             let point = CGPoint(x: start.x + t * delta.dx, y: start.y + t * delta.dy)
             guard CGDisplayBounds(CGMainDisplayID()).contains(point),
@@ -80,6 +90,10 @@ struct MenuVisibility {
             for step in 1...12 {
                 try await Task.sleep(for: .milliseconds(22))
                 try post(.leftMouseDragged, CGFloat(step) / 12)
+                // The system drag loop can drop keys even while the editor remains active.
+                if step.isMultiple(of: 3), step < 12 {
+                    try await typeKey(CGKeyCode(step / 3 - 1), in: seat) // a, s, d
+                }
             }
             try post(.leftMouseUp, 1)
         } catch {
@@ -128,26 +142,27 @@ struct MenuVisibility {
         guard try !visible(app.processIdentifier), seat.isActive else { throw Failure("Menu did not dismiss") }
         // Use the close button as a stable landmark. Exercise both the title
         // and the read-only surface, and verify that the window actually moves.
+        var expected = before
+        let clipboard = NSPasteboard.general.changeCount
         for offset: CGFloat in [0, 90] {
             let start = CGPoint(x: close.x + 95, y: close.y + offset)
-            try await drag(start, by: CGVector(dx: -72, dy: 24))
+            let delta = CGVector(dx: -72, dy: 24)
+            try await drag(start, by: delta, seat: seat)
+            expected += "asd"
             let moved = try await button("notice.monitor.close")
-            guard seat.isActive, abs(moved.x - close.x + 72) < 5, abs(moved.y - close.y - 24) < 5
-            else { throw Failure("Preview did not follow the drag or stole focus") }
+            guard seat.isActive, abs(moved.x - close.x - delta.dx) < 5, abs(moved.y - close.y - delta.dy) < 5,
+                  let pointer = CGEvent(source: nil)?.location,
+                  abs(pointer.x - start.x - delta.dx) < 2, abs(pointer.y - start.y - delta.dy) < 2
+            else { throw Failure("Preview drag changed the pointer path, missed its destination or stole focus") }
+            guard attribute(editor, kAXValueAttribute) as? String == expected
+            else { throw Failure("Foreground typing lost during a preview drag") }
             close = moved
         }
-        for code: CGKeyCode in [0, 1, 2] {
-            for down in [true, false] {
-                guard seat.isActive, let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
-                else { throw Failure("Lost the foreground fixture") }
-                e.flags = []
-                e.post(tap: .cghidEventTap)
-                try await Task.sleep(for: .milliseconds(40))
-            }
-        }
+        for code: CGKeyCode in [0, 1, 2] { try await typeKey(code, in: seat) }
         try await Task.sleep(for: .milliseconds(180))
-        guard attribute(editor, kAXValueAttribute) as? String == before + "asd"
-        else { throw Failure("Typing did not return to the editor after dismissing the menu") }
+        guard attribute(editor, kAXValueAttribute) as? String == expected + "asd",
+              clipboard == NSPasteboard.general.changeCount
+        else { throw Failure("Typing or clipboard changed after the preview drag") }
         try await click(close)
         print("Passed menu preview, dragging and foreground typing")
     }

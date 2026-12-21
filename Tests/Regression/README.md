@@ -25,7 +25,7 @@ For banner and focus tests, run the installed build in a disposable VM with perm
 node Tests/Regression/run.ts .build/release banners /Applications/Offstage.app/Contents/Helpers/offstage
 node Tests/Regression/run.ts .build/release quiet /Applications/Offstage.app/Contents/Helpers/offstage
 
-# With a US keyboard layout, drag the preview and verify foreground typing twice.
+# With a US layout, type during and after preview drags. Check the pointer and both apps.
 swiftc -parse-as-library Tests/Regression/MenuVisibility.swift -o .build/release/MenuVisibility
 node Tests/Regression/run.ts .build/release preview /Applications/Offstage.app/Contents/Helpers/offstage
 ```

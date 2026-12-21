@@ -230,8 +230,14 @@ async function testPreview() {
 			await delay(350);
 			const after = await seat.ask("state");
 			assert(after.active && after.key && after.first);
-			assert.equal((await document(peer)).a.text, "");
-			assert.equal(rpc("status", task.session).interruptions, 0);
+			const target = await document(peer);
+			assert.equal(target.a.text, "");
+			assert.equal(target.keys + target.keyUps + target.activations, 0);
+			assert.equal(target.a.downs + target.a.ups + target.a.dragsAt.length + target.a.scrolls, 0);
+			assert(target.unchanged);
+			const status = rpc("status", task.session);
+			assert.equal(status.state, "running");
+			assert.equal(status.interruptions, 0);
 			log("preview", { round: i, before, after });
 		}
 		rpc("prepare-exit", task.session);
