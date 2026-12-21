@@ -14,6 +14,20 @@ private struct ScannedWindow {
 enum SharingIndicator {
     case confirmed, pending, unrelated
 
+    // Start the grace period on the first incomplete badge, not before the AX
+    // census. Share one budget per scan so changing window IDs cannot extend it.
+    struct Verification {
+        let scanStart: TimeInterval
+        private(set) var waitingSince: TimeInterval?
+
+        mutating func shouldRetry(_ match: SharingIndicator, at time: TimeInterval) -> Bool {
+            guard match == .pending else { return false }
+            if let waitingSince { return time - waitingSince < 0.45 }
+            waitingSince = time
+            return true
+        }
+    }
+
     static func identify(frame: CGRect, targets: [CGRect], modal: Bool?, main: Bool?, focused: Bool?,
                          children: Int, sharingButton: Bool) -> Self {
         guard modal == false, main == false, focused == false, !frame.isEmpty,
@@ -128,7 +142,7 @@ extension DesktopService {
         AXUIElementSetMessagingTimeout(root, 0.3)
         var windows: [ScannedWindow]
         var visible: [Int: Windows.VisibleWindow]
-        let deadline = now + 0.45
+        var verification = SharingIndicator.Verification(scanStart: now)
         while true {
             try s.gate.check(epoch)
             guard !app.isTerminated, birth == ProcessBirth(pid) else { try detach(s); return }
@@ -152,7 +166,7 @@ extension DesktopService {
             guard let rows = Windows.visibleWindowSnapshot(includingPanels: true) else { throw DesktopError("WINDOW_CENSUS_FAILED") }
             try s.checkBoundary(rows)
             visible = rows
-            if try checkDialogs(windows, visible: visible, pid: pid, session: s, deadline: deadline) { break }
+            if try checkDialogs(windows, visible: visible, pid: pid, session: s, verification: &verification) { break }
             // Keep input gated and repeat the entire census. Never admit an empty dialog on timeout.
             try await Task.sleep(for: .milliseconds(35))
         }
@@ -264,13 +278,16 @@ extension DesktopService {
     }
 
     private func checkDialogs(_ windows: [ScannedWindow], visible: [Int: Windows.VisibleWindow],
-                              pid: pid_t, session s: DesktopSession, deadline: Double) throws -> Bool {
+                              pid: pid_t, session s: DesktopSession, verification: inout SharingIndicator.Verification) throws -> Bool {
         var ready = true
         for window in windows {
             let id = window.id, el = window.element
             let modal = AX.value(el, kAXModalAttribute, as: Bool.self)
             let children = modal == true ? [] : AX.children(el)
             let cause: String
+            var badge = "notCandidate"
+            var main: Bool?, focused: Bool?
+            var sharingButton = false
             if modal == true {
                 cause = "AXModal"
             } else if children.contains(where: { AX.role($0) == kAXSheetRole }) {
@@ -278,18 +295,24 @@ extension DesktopService {
             } else if !window.normal, let row = visible[id],
                       AX.value(el, kAXSubroleAttribute, as: String.self) == kAXDialogSubrole {
                 if row.pid == pid, s.targets[id] == nil, AX.role(el) == kAXWindowRole {
-                    let button = children.count == 1 && Windows.pid(of: children[0]) == pid &&
+                    main = AX.value(el, kAXMainAttribute)
+                    focused = AX.value(el, kAXFocusedAttribute)
+                    sharingButton = children.count == 1 && Windows.pid(of: children[0]) == pid &&
                         AX.role(children[0]) == kAXButtonRole && AX.title(children[0]) == "WindowSharingSessionButton"
                     let match = SharingIndicator.identify(frame: row.frame, targets: s.targets.values.map(\.frame),
-                        modal: modal, main: AX.value(el, kAXMainAttribute), focused: AX.value(el, kAXFocusedAttribute),
-                        children: children.count, sharingButton: button)
-                    switch match {
-                    case .confirmed: continue
-                    case .pending where now < deadline:
+                        modal: modal, main: main, focused: focused,
+                        children: children.count, sharingButton: sharingButton)
+                    if match == .confirmed { continue }
+                    let firstCheck = verification.waitingSince == nil
+                    if verification.shouldRetry(match, at: now) {
+                        if firstCheck {
+                            let elapsed = Int((now - verification.scanStart) * 1000)
+                            windowLog.info("Sharing indicator pending pid=\(pid) window=\(id) scanMs=\(elapsed)")
+                        }
                         ready = false
                         continue
-                    default: break
                     }
+                    badge = match == .pending ? "timedOut" : "unrelated"
                 }
                 cause = "AXDialog"
             } else { continue }
@@ -299,12 +322,18 @@ extension DesktopService {
             let subrole = AX.value(el, kAXSubroleAttribute, as: String.self) ?? "unknown"
             let size = AX.frame(el).map { NSStringFromSize($0.size) } ?? "unknown"
             let modalState = modal.map(String.init) ?? "unknown"
+            let mainState = main.map(String.init) ?? "unknown"
+            let focusState = focused.map(String.init) ?? "unknown"
+            let scanMs = Int((now - verification.scanStart) * 1000)
+            let waitMs = verification.waitingSince.map { Int((now - $0) * 1000) } ?? 0
             let capture = s.movieFile != nil ? "record" : s.stream != nil ? "subscribe" : "none"
             windowLog.error("""
                 UNSAFE_DIALOG cause=\(cause, privacy: .public) pid=\(pid) window=\(id) \
                 role=\(role, privacy: .public) subrole=\(subrole, privacy: .public) modal=\(modalState, privacy: .public) \
                 visible=\(visible[id] != nil) bound=\(s.targets[id] != nil) size=\(size, privacy: .public) \
-                feed=\(capture, privacy: .public)
+                feed=\(capture, privacy: .public) badge=\(badge, privacy: .public) \
+                main=\(mainState, privacy: .public) focused=\(focusState, privacy: .public) children=\(children.count) \
+                sharingButton=\(sharingButton) scanMs=\(scanMs) waitMs=\(waitMs)
                 """)
             throw DesktopError("UNSAFE_DIALOG")
         }

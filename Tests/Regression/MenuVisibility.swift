@@ -64,6 +64,31 @@ struct MenuVisibility {
         }
     }
 
+    @MainActor static func drag(_ start: CGPoint, by delta: CGVector) async throws {
+        func post(_ kind: CGEventType, _ t: CGFloat) throws {
+            let point = CGPoint(x: start.x + t * delta.dx, y: start.y + t * delta.dy)
+            guard CGDisplayBounds(CGMainDisplayID()).contains(point),
+                  let event = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: point,
+                                      mouseButton: .left) else { throw Failure("Invalid preview drag") }
+            event.setIntegerValueField(.mouseEventClickState, value: 1)
+            event.post(tap: .cghidEventTap)
+        }
+        try post(.mouseMoved, 0)
+        try await Task.sleep(for: .milliseconds(70))
+        try post(.leftMouseDown, 0)
+        do {
+            for step in 1...12 {
+                try await Task.sleep(for: .milliseconds(22))
+                try post(.leftMouseDragged, CGFloat(step) / 12)
+            }
+            try post(.leftMouseUp, 1)
+        } catch {
+            try? post(.leftMouseUp, 0)
+            throw error
+        }
+        try await Task.sleep(for: .milliseconds(280))
+    }
+
     static func find(_ node: AXUIElement, _ key: String, _ value: String, depth: Int = 0) -> AXUIElement? {
         guard depth < 16 else { return nil }
         if attribute(node, key) as? String == value { return node }
@@ -99,8 +124,18 @@ struct MenuVisibility {
         guard try visible(app.processIdentifier), seat.isActive else { throw Failure("Menu did not open") }
         try await click(button("agent.preview"))
         try await Task.sleep(for: .milliseconds(600))
-        let close = try await button("notice.monitor.close")
+        var close = try await button("notice.monitor.close")
         guard try !visible(app.processIdentifier), seat.isActive else { throw Failure("Menu did not dismiss") }
+        // Use the close button as a stable landmark. Exercise both the title
+        // and the read-only surface, and verify that the window actually moves.
+        for offset: CGFloat in [0, 90] {
+            let start = CGPoint(x: close.x + 95, y: close.y + offset)
+            try await drag(start, by: CGVector(dx: -72, dy: 24))
+            let moved = try await button("notice.monitor.close")
+            guard seat.isActive, abs(moved.x - close.x + 72) < 5, abs(moved.y - close.y - 24) < 5
+            else { throw Failure("Preview did not follow the drag or stole focus") }
+            close = moved
+        }
         for code: CGKeyCode in [0, 1, 2] {
             for down in [true, false] {
                 guard seat.isActive, let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
@@ -114,7 +149,7 @@ struct MenuVisibility {
         guard attribute(editor, kAXValueAttribute) as? String == before + "asd"
         else { throw Failure("Typing did not return to the editor after dismissing the menu") }
         try await click(close)
-        print("Passed menu preview with foreground typing")
+        print("Passed menu preview, dragging and foreground typing")
     }
 
     @MainActor static func check(hidden: Bool) async throws {

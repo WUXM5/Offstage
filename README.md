@@ -67,7 +67,7 @@ Each command prints one line of JSON. A failure has `"ok": false` and an `error`
 
 <a id="start-a-supported-app-in-the-background"></a><a id="reuse-one-display-across-a-batch"></a>The [agent guide](Resources/SKILL.md) has the rest: starting a supported app in the background (`preflight`, `--strict`), following new windows, placing windows before they show, reusing one display across a batch, reporting progress, and recovery. `offstage --help` and `offstage desktop help` list every option. `offstage mcp` offers the session, window, input and capture tools over stdio once Offstage is running.
 
-When a managed task starts, a six-second banner offers a read-only preview. The menu shows a live thumbnail, elapsed time and recent activity. Choose **Menu bar only** in **Settings → For AI Agents** to keep the desktop clear.
+When a managed task starts, a six-second banner offers a read-only preview. Drag the title, picture or bottom bar to move this monitor without controlling the app inside it. The menu shows a live thumbnail, elapsed time and recent activity. Choose **Menu bar only** in **Settings → For AI Agents** to keep the desktop clear.
 
 ## How it works
 

@@ -26,7 +26,7 @@ final class PassivePanel: NSPanel {
         backgroundColor = .clear
         hasShadow = true
         isFloatingPanel = true
-        isMovableByWindowBackground = monitor
+        isMovable = monitor
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = true
         level = monitor ? .floating : .statusBar
@@ -50,7 +50,7 @@ final class PassivePanel: NSPanel {
     }
 }
 
-private final class PassiveHost<Content: View>: NSHostingView<Content> {
+final class PassiveHost<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var acceptsFirstResponder: Bool { false }
 }
@@ -303,7 +303,27 @@ struct ActivityDetails: View {
     }
 }
 
-private struct ActivityMonitor: View {
+// A borderless panel has no native title bar. Its hosting view covers the
+// background, so explicitly route non-control regions to AppKit's drag loop.
+private struct MonitorDragRegion: NSViewRepresentable {
+    final class Handle: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var acceptsFirstResponder: Bool { false }
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+
+    func makeNSView(context: Context) -> Handle {
+        let view = Handle()
+        view.identifier = NSUserInterfaceItemIdentifier("notice.monitor.drag")
+        return view
+    }
+
+    func updateNSView(_ view: Handle, context: Context) {}
+}
+
+struct ActivityMonitor: View {
     @EnvironmentObject private var m: AppModel
     let id: String
     let close: () -> Void
@@ -315,9 +335,12 @@ private struct ActivityMonitor: View {
             HStack(spacing:9) {
                 Button(action:close) { Image(systemName:"xmark").frame(width:22,height:22) }
                     .accessibilityLabel(L("关闭预览","Close preview")).accessibilityIdentifier("notice.monitor.close")
-                Text(task?.name ?? L("图片切换测试 · 演示","Gallery test · Demo")).fontWeight(.medium).lineLimit(1)
-                Pill.agent
-                Spacer()
+                HStack(spacing: 9) {
+                    Text(task?.name ?? L("图片切换测试 · 演示","Gallery test · Demo")).fontWeight(.medium).lineLimit(1)
+                    Pill.agent
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .overlay { MonitorDragRegion() }
                 if let task {
                     Button(L("接管","Take over")) { close(); m.showOverview(task,control:true) }
                         .foregroundStyle(Theme.cyan).disabled(task.manual || task.layout.windows.isEmpty)
@@ -346,6 +369,7 @@ private struct ActivityMonitor: View {
                 Label(L("仅预览","View only"),systemImage:"eye").font(.caption)
                     .padding(5).background(.black.opacity(0.55),in:Capsule()).padding(7)
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                .overlay { MonitorDragRegion() }
             HStack {
                 if let task {
                     Text(task.stateLabel).foregroundStyle(Theme.cyan)
@@ -355,6 +379,7 @@ private struct ActivityMonitor: View {
                 }
                 Spacer()
             }.padding(.horizontal,12).frame(height:40)
+                .overlay { MonitorDragRegion() }
         }
         .font(.system(size:12)).buttonStyle(.plain).foregroundStyle(.white)
         .background(Theme.bezel).environment(\.colorScheme,.dark)

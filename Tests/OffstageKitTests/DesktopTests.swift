@@ -26,6 +26,30 @@ struct DesktopTests {
                                           focused: false, children: 1, sharingButton: true) == .unrelated)
     }
 
+    @Test func slowCensusDoesNotConsumeSharingButtonReadinessTime() {
+        let target = CGRect(x: 4145, y: 2317, width: 1110, height: 905)
+        let badge = CGRect(x: 4151, y: 2323, width: 66, height: 20)
+        func read(_ count: Int, _ button: Bool) -> SharingIndicator {
+            SharingIndicator.identify(frame: badge, targets: [target], modal: false, main: false, focused: false,
+                                      children: count, sharingButton: button)
+        }
+        var probe = SharingIndicator.Verification(scanStart: 100)
+        // A slow first AX census, then the 214 ms delay seen in a real preview.
+        let first = probe.shouldRetry(read(0, false), at: 100.6)
+        let second = probe.shouldRetry(read(0, false), at: 100.8)
+        #expect(first && second)
+        let complete = read(1, true)
+        #expect(complete == .confirmed)
+        let decisions = [
+            probe.shouldRetry(complete, at: 100.814),
+            probe.shouldRetry(read(1, false), at: 100.82),
+            probe.shouldRetry(read(2, true), at: 100.83),
+            probe.shouldRetry(read(0, false), at: 101.06),
+        ]
+        #expect(decisions.allSatisfy { !$0 })
+        #expect(probe.waitingSince == 100.6)
+    }
+
     @MainActor @Test func recoveryKeepsUnconfirmedWorkUntilAcknowledged() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
