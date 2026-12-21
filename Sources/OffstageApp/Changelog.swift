@@ -23,6 +23,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.7.2", month: 12, day: 21, items: [
+            .init(title: L("拖动只读预览", "Move the read-only preview"),
+                  detail: L("拖动标题栏、画面或底栏就能移开预览窗，同时还能在原窗口打字。",
+                            "Drag the title, picture or bottom bar to move the preview while you keep typing in your app.")),
+            .init(title: L("减少预览时的误暂停", "Fewer unexpected pauses"),
+                  detail: L("Offstage 会等系统共享标记显示完整，遇到应用对话框时仍会暂停自动操作。",
+                            "Offstage gives the macOS sharing indicator time to appear and still pauses automation for app dialogs.")),
+        ]),
         ReleaseNote(version: "0.7.1", month: 12, day: 21, items: [
             .init(title: L("全新柔光图标", "A new app icon"),
                   detail: L("深蓝底上的光圈托起一扇小窗，在访达、快速设置和任务提醒中都能认出 Offstage。",
