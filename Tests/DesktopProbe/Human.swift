@@ -26,6 +26,8 @@ final class Human {
     private var source: CGEventSource?
     private var allowed = false
     private var moving = false
+    private var bannerTimes: [Int64] = []
+    private var bannerVisible = false
     private var dragging = false, dragSteps = 0
     private var untagged: [String: Int] = [:]
 
@@ -75,7 +77,7 @@ final class Human {
         }
     }
 
-    func start(moving: Bool) async throws {
+    func start(moving: Bool, banners: Bool) async throws {
         guard inGuest(), hasFocus, CGPreflightPostEventAccess(), CGPreflightScreenCaptureAccess(),
               let event = CGEvent(source: nil), let source = CGEventSource(stateID: .hidSystemState)
         else { throw OffstageError("Foreground or guest permissions missing") }
@@ -88,6 +90,13 @@ final class Human {
         let rect = CGRect(x: f.minX, y: NSScreen.screens[0].frame.maxY - f.maxY, width: f.width, height: f.height)
         let config = SCStreamConfiguration()
         config.sourceRect = rect
+        if banners {
+            // The right-hand banner is intentionally visible. Count all changed
+            // frames, and separately test for changes outside the banner + shadow.
+            let display = CGDisplayBounds(CGMainDisplayID())
+            let band = CGRect(x:display.maxX - 459, y:display.minY, width:459,height:162)
+            frames.observeBanner(band, within:rect)
+        }
         // Fill the audit buffer with the fixed document area. Aspect-fit
         // introduces letterbox boundaries that fluctuate at the first grid row.
         config.preservesAspectRatio = false
@@ -183,6 +192,16 @@ final class Human {
             CATransaction.commit()
             if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0)
                 as? [[String: Any]] {
+                let notice = list.contains { row in
+                    guard row[kCGWindowOwnerName as String] as? String == "Offstage",
+                          let raw = row[kCGWindowBounds as String] as? NSDictionary, let b = CGRect(dictionaryRepresentation:raw),
+                          (row[kCGWindowAlpha as String] as? Double ?? 0) > 0.7 else { return false }
+                    return b.height == 68 && [356,394].contains(b.width) && CGDisplayBounds(CGMainDisplayID()).contains(b)
+                }
+                if bannerVisible != notice {
+                    bannerVisible = notice
+                    bannerTimes.append(Int64(Date().timeIntervalSince1970 * 1000))
+                }
                 for row in list {
                     guard let owner = row[kCGWindowOwnerName as String] as? String,
                           owner == "DesktopProbe" && row[kCGWindowOwnerPID as String] as? pid_t != getpid(),
@@ -244,6 +263,7 @@ final class Human {
         var r = frames.summary
         r["samples"] = ticks
         r["maxGapMs"] = Int(maxGap * 1000)
+        r["bannerTimes"] = bannerTimes
         r["frontChanges"] = switches
         r["probeErrors"] = errors
         r["tapDrops"] = tapsDisabled
@@ -289,13 +309,29 @@ private final class FrameAudit: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         failures[cause, default: 0] += 1
     }
     private var firstChanged: [Int] = []
+    private var insideBanner = Set<Int>()
+    private var bannerChanges = 0
+
+    func observeBanner(_ region: CGRect, within source: CGRect) {
+        queue.sync {
+            var n = 0
+            for y in stride(from:12,to:180-12,by:6) {
+                for x in stride(from:12,to:320-12,by:6) {
+                    let p = CGPoint(x:source.minX + CGFloat(x)*source.width/320,
+                                    y:source.minY + CGFloat(y)*source.height/180)
+                    if region.contains(p) { insideBanner.insert(n) }
+                    n += 1
+                }
+            }
+        }
+    }
     private var last = ProcessInfo.processInfo.systemUptime, gap = 0.0
     func finish() {
         queue.sync { gap = max(gap, ProcessInfo.processInfo.systemUptime - last) }
     }
     var ready: Bool { queue.sync { count > 0 } }
     var summary: Report { queue.sync {
-        ["frames": count, "changedFrames": changed, "frameErrors": errors, "maxFrameGapMs": Int(gap * 1000),
+        ["frames": count, "changedFrames": changed, "bannerChangedFrames":bannerChanges, "bannerGridPoints":insideBanner.count, "frameErrors": errors, "maxFrameGapMs": Int(gap * 1000),
          "firstChangedGrid": firstChanged, "frameFailures": failures]
     } }
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -320,11 +356,13 @@ private final class FrameAudit: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         guard !pixels.isEmpty else { failed("emptyGrid"); return }
         if reference.isEmpty { reference = pixels }
         if reference != pixels {
-            changed += 1
-            if firstChanged.isEmpty {
-                guard reference.count == pixels.count else { failed("gridSize"); return }
+            guard reference.count == pixels.count else { failed("gridSize"); return }
+            let different = pixels.indices.filter { pixels[$0] != reference[$0] }
+            let diff = different.filter { !insideBanner.contains($0) }
+            if different.count != diff.count { bannerChanges += 1 }
+            if !diff.isEmpty { changed += 1 }
+            if firstChanged.isEmpty && !diff.isEmpty {
                 let width = (CVPixelBufferGetWidth(image) - 24 + 5) / 6
-                let diff = pixels.indices.filter { pixels[$0] != reference[$0] }
                 let cols = diff.map { $0 % width }, rows = diff.map { $0 / width }
                 firstChanged = [count, diff.count, cols.min()!, rows.min()!, cols.max()!, rows.max()!]
             }

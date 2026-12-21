@@ -227,6 +227,7 @@ final class DesktopSession {
     var streamLastRead: TimeInterval = 0
     var finishingFeed: Task<Bool, Never>?
     var movieFile: URL?
+    var progress: TaskProgress?
     var lastAction = ""
     var manualWindow: Int?
     /// Generation of a controller-initiated handoff, cleared on local interaction.
@@ -304,6 +305,7 @@ final class DesktopSession {
             "screen": .string(screen), "borrowed": .bool(borrowed), "actions": .int(gate.count),
             "controller": .string(gate.phase == .running ? "agent" : gate.phase == .manual ? "human" : "none"),
             "interruptions": .int(interruptions), "inFlight": .bool(gate.pending != nil || gate.external != nil)]
+        if let progress { out["progress"] = .object(["completed":.int(progress.completed), "total":.int(progress.total)]) }
         if let reason = gate.reason { out["reason"] = .string(reason) }
         if privateDetails {
             if let reservation { out["reservation"] = .string(reservation.uuidString) }

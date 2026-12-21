@@ -1,5 +1,5 @@
 // 出 App 图标：swift scripts/make-icon.swift <输出的 .iconset 目录>
-// 图在 Resources/AppIcon.svg（1024 画布，圆角方底 824 居中）；这里用系统的 SVG 渲染出各个尺寸。
+// 图在 Resources/AppIcon.svg（1024 画布，雾蓝折叠 O）；这里用系统的 SVG 渲染出各个尺寸。
 import AppKit
 
 let dir = URL(fileURLWithPath: CommandLine.arguments[1])

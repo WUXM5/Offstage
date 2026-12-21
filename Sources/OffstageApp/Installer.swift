@@ -3,7 +3,7 @@ import OffstageKit
 
 /// 给 AI agent 用：把命令行链接到 ~/.local/bin/offstage，把说明（SKILL.md）放进各家 agent 的 skills 目录。
 enum Installer {
-    struct Target: Identifiable {
+    struct Target: Identifiable, Sendable {
         let name: String
         /// skills 目录（相对家目录）
         let dir: String
@@ -40,24 +40,66 @@ enum Installer {
         Bundle.main.url(forResource: "SKILL", withExtension: "md").flatMap { try? String(contentsOf: $0, encoding: .utf8) }
     }
 
-    /// 把命令行链接到 ~/.local/bin/offstage。那里已经是别的普通文件时不覆盖。
-    static func installCLI() throws {
-        let fm = FileManager.default
-        try fm.createDirectory(at: cliLink.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let dest = try? fm.destinationOfSymbolicLink(atPath: cliLink.path) {
-            if dest != cliTarget.path { try fm.removeItem(at: cliLink) }
-        } else if fm.fileExists(atPath: cliLink.path) {
-            throw OffstageError(L("\(cliLink.path) 已经有一个文件（不是链接），没有覆盖", "\(cliLink.path) already exists and is not a link; left as it is"))
-        }
-        if !cliInstalled { try fm.createSymbolicLink(at: cliLink, withDestinationURL: cliTarget) }
+    static var temporaryCopy: Bool {
+        let url = Bundle.main.bundleURL
+        return url.path.contains("/AppTranslocation/") ||
+            (try? url.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) == true
     }
 
-    /// 给一家 agent 装说明；说明里用的是 offstage 命令，所以命令行一起装上。
-    static func install(_ t: Target) throws {
-        try installCLI()
-        guard let text = skillText() else { return }
-        try FileManager.default.createDirectory(at: t.file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try text.write(to: t.file, atomically: true, encoding: .utf8)
+    static func installCLI() throws { try install([]) }
+    static func install(_ t: Target) throws { try install([t]) }
+
+    static func install(_ selected: [Target]) throws {
+        guard !temporaryCopy else {
+            throw OffstageError(L("请先从「应用程序」打开 Offstage。","Open Offstage from Applications first."))
+        }
+        try writeTools(link: cliLink, executable: cliTarget, skills: selected.map(\.file), text: skillText())
+    }
+
+    static func writeTools(link: URL, executable: URL, skills: [URL], text: String?) throws {
+        let fm = FileManager.default
+        guard fm.isExecutableFile(atPath: executable.path), skills.isEmpty || text?.isEmpty == false else {
+            throw OffstageError(L("应用内缺少命令行或 Skill，请重新安装 Offstage。",
+                                  "Missing the bundled CLI or skill. Reinstall Offstage."))
+        }
+        try fm.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let old = try? fm.destinationOfSymbolicLink(atPath: link.path) {
+            if old != executable.path {
+                let tmp = link.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+                try fm.createSymbolicLink(at: tmp, withDestinationURL: executable)
+                defer { try? fm.removeItem(at: tmp) }
+                guard rename(tmp.path, link.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            }
+        } else if fm.fileExists(atPath: link.path) {
+            throw OffstageError(L("\(link.path) 已有普通文件，没有覆盖。", "\(link.path) already exists. Left it untouched."))
+        } else {
+            try fm.createSymbolicLink(at: link, withDestinationURL: executable)
+        }
+        guard let text else { return }
+        for file in skills {
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: file, atomically: true, encoding: .utf8)
+        }
+    }
+
+    /// Only run our bundled executable; check that the user link and responding app match it.
+    static func connected() async -> Bool {
+        await Task.detached(priority: .utility) {
+            guard cliInstalled else { return false }
+            let helper = Process(), output = Pipe()
+            helper.executableURL = cliTarget
+            helper.arguments = ["status", "--no-launch"]
+            helper.standardOutput = output
+            helper.standardError = FileHandle.nullDevice
+            do {
+                try helper.run()
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                helper.waitUntilExit()
+                guard helper.terminationStatus == 0 else { return false }
+                let reply = try JSONDecoder().decode(ControlResponse.self, from: data)
+                return cliInstalled && reply.ok && reply.servicePID == getpid()
+            } catch { return false }
+        }.value
     }
 
     /// 启动时把已经装过的说明换成这一版 App 自带的，App 更新后 agent 读到的说明跟着更新。

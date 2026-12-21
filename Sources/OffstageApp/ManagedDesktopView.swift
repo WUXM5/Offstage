@@ -80,8 +80,7 @@ struct ManagedDesktopView: View {
                 Circle().fill(task.phase == "running" ? Theme.teal : task.manual ? .blue : .orange).frame(width:8,height:8)
                 VStack(alignment:.leading,spacing:2) {
                     Text(task.name + " · " + task.stateLabel).font(.system(size:12,weight:.semibold)).lineLimit(1)
-                    Text([task.application,task.detail].filter { !$0.isEmpty }.joined(separator:" · "))
-                        .font(.system(size:11)).foregroundStyle(Theme.text2).lineLimit(1).help(task.detail)
+                    ActivityDetails(task:task).foregroundStyle(Theme.text2)
                 }
                 Spacer(minLength:1)
                 if task.phase == "running" { action(L("暂停","Pause"),.pause) }
@@ -95,7 +94,7 @@ struct ManagedDesktopView: View {
                 action(task.phase == "attention" ? L("重试清理","Retry cleanup") : L("结束任务","End task"),.stop,danger:true)
                     .disabled(!task.canStop)
             }
-            .padding(.horizontal,12).frame(height:47)
+            .padding(.horizontal,12).frame(height:task.progress == nil ? 47 : 66)
             .background(Theme.fill,in:RoundedRectangle(cornerRadius:10))
             .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(Theme.line))
             .padding(.horizontal,14).padding(.top,9)

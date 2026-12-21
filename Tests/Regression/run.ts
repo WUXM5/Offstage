@@ -18,11 +18,16 @@ const bin = resolve(process.argv[2] ?? ".");
 const tool = join(bin, "DesktopProbe");
 const cli = resolve(process.argv[4] ?? join(bin, "offstage"));
 const dialogs = process.argv[3] === "dialogs";
-const rounds = dialogs ? 1 : Number(process.argv[3] ?? "4");
+const preview = process.argv[3] === "preview";
+const installed = preview || process.argv[3] === "banners" || process.argv[3] === "quiet";
+const banners = process.argv[3] === "banners";
+
+const rounds = installed ? 3 : dialogs ? 1 : Number(process.argv[3] ?? "4");
 assert(Number.isInteger(rounds) && rounds >= 1 && rounds <= 10);
 assert(existsSync(tool) && existsSync(cli));
 const socket = join(homedir(), "Library/Application Support/Offstage/offstage.sock");
-assert(!existsSync(socket), "An existing desktop service owns the socket");
+assert(installed === existsSync(socket), installed ? "Launch the guest app first" : "An existing desktop service owns the socket");
+if (installed) assert.equal(cli, "/Applications/Offstage.app/Contents/Helpers/offstage");
 
 type Rect = { x: number; y: number; width: number; height: number };
 type Result = {
@@ -53,6 +58,8 @@ function rpc(op: string, session?: string, args: object = {}, expected?: string)
 const log = (label: string, data: object) => console.log(JSON.stringify({ label, ...data }));
 const document = (peer: Probe) => peer.ask<Document>("firstDocument");
 const sessions = new Set<string>();
+// The installed app survives assertion failures. Release only this run's grants.
+const owned = new Set<string>();
 const processes = new Set<number>();
 const refs = new Set<string>();
 const timings: number[][] = [];
@@ -63,6 +70,7 @@ async function runCase(seat: Probe, batch: Result, round: number, scenario: "edi
 	const args = { executable: tool, task: scenario + "-" + round };
 	const child = rpc("acquire", batch.session, args);
 	const id = child.session;
+	owned.add(id);
 	assert.equal(child.reservation, batch.session);
 	assert.notEqual(id, batch.session);
 	assert(!sessions.has(id));
@@ -79,7 +87,15 @@ async function runCase(seat: Probe, batch: Result, round: number, scenario: "edi
 		const initial = await document(peer);
 		assert(initial.unchanged && !initial.active && initial.activations === 0);
 		assert.equal(initial.a.text, "");
+		if (installed) await seat.ask("hold");
 		const attached = rpc("attach", id, { pid: peer.pid, window: initial.a.id });
+		if (installed) {
+			await delay(350);
+			await seat.ask("release");
+			rpc("progress", id, { completed: 3, total: 2 }, "INVALID_ARGUMENT");
+			const row = rpc("progress", id, { completed: 1, total: 3 }) as Result & { progress: object };
+			assert.deepEqual(row.progress, { completed: 1, total: 3 });
+		}
 		assert.equal(attached.windows.length, 1);
 		const { target, frame } = attached.windows[0];
 		assert(!refs.has(target));
@@ -139,6 +155,12 @@ async function runCase(seat: Probe, batch: Result, round: number, scenario: "edi
 			assert(Math.abs(done.a.lastX - 271) <= 1 && Math.abs(done.a.lastY - 164) <= 1);
 			drags.push(done.a.dragsAt);
 		}
+		if (installed && scenario === "editor") {
+			// Stay live through the 6-second auto-dismiss and check that updates do not re-arm it.
+			await delay(4600);
+			rpc("progress", id, { completed: 3, total: 3 });
+			await delay(500);
+		}
 		const retired = rpc("prepare-exit", id);
 		assert.equal(retired.state, "retiring");
 		assert.equal(retired.interruptions, 0);
@@ -148,6 +170,7 @@ async function runCase(seat: Probe, batch: Result, round: number, scenario: "edi
 		await peer.close();
 	}
 	const closed = rpc("close", id);
+	owned.delete(id);
 	assert(closed.closed && closed.reusable);
 	rpc("status", id, {}, "NOT_AUTHORIZED");
 	const idle = rpc("list");
@@ -186,9 +209,49 @@ async function testDialogs() {
 	assert(!existsSync(socket));
 }
 
+async function testPreview() {
+	const helper = join(bin, "MenuVisibility");
+	assert(existsSync(helper), "Compile MenuVisibility next to DesktopProbe first");
+	const idle = rpc("list");
+	assert.equal(idle.sessions.length + idle.reservations.length + idle.parked.length + idle.pixels, 0);
+	const task = rpc("open", undefined, { task: "Menu preview", executable: tool, strict: true, ...area });
+	owned.add(task.session);
+	const seat = await start(tool, "seat");
+	const peer = await start(tool, "peer", task.display);
+	try {
+		const initial = await document(peer);
+		rpc("attach", task.session, { pid: peer.pid, window: initial.a.id });
+		// Wait for the automatic banner to leave before testing the manual path.
+		await delay(6500);
+		for (let i = 1; i <= 2; i++) {
+			const before = await seat.ask("state");
+			assert(before.active && before.key && before.first);
+			execFileSync(helper, ["--preview", String(seat.pid)], { timeout: 15000, stdio: "inherit" });
+			await delay(350);
+			const after = await seat.ask("state");
+			assert(after.active && after.key && after.first);
+			assert.equal((await document(peer)).a.text, "");
+			assert.equal(rpc("status", task.session).interruptions, 0);
+			log("preview", { round: i, before, after });
+		}
+		rpc("prepare-exit", task.session);
+	} finally {
+		await peer.close();
+		await seat.close();
+	}
+	assert(rpc("close", task.session).closed);
+	owned.delete(task.session);
+	assert.equal(rpc("list").pixels, 0);
+}
+
 async function test() {
-	const service = await start(tool, "service");
+	const service = installed ? null : await start(tool, "service");
+	if (installed) {
+		const idle = rpc("list");
+		assert.equal(idle.sessions.length + idle.reservations.length + idle.parked.length + idle.pixels, 0);
+	}
 	const batch = rpc("reserve", undefined, { task: "Background tests", executable: tool, ...area, ttl: 90 });
+	owned.add(batch.session);
 	assert.equal(batch.state, "idle");
 	rpc("click", batch.session, {}, "INVALID_SCOPE");
 	rpc("acquire", batch.session, { task: "wrong", executable: cli }, "INSTANCE_MISMATCH");
@@ -199,12 +262,13 @@ async function test() {
 		await delay(100);
 	}
 	await delay(500);
-	await seat.ask("begin", { moving: true });
-	let audit: Seat & Timeline & { dragsAt: number[] };
+	await seat.ask("begin", { moving: true, banners });
+	let audit: Seat & Timeline & { dragsAt: number[]; bannerTimes: number[]; bannerChangedFrames: number; bannerGridPoints: number };
 	try {
 		for (let i = 1; i <= rounds; i++) {
 			await runCase(seat, batch, i, "editor");
 			await runCase(seat, batch, i, "layout");
+			if (installed) await delay(400);
 		}
 	} finally {
 		audit = await seat.ask<typeof audit>("finish");
@@ -212,6 +276,19 @@ async function test() {
 		log("foreground", stats);
 	}
 	verifySeat(audit, true);
+	if (installed) {
+		if (banners) assert(audit.bannerChangedFrames > 0 && audit.bannerGridPoints > 0 && audit.bannerGridPoints < 130);
+		assert.equal(audit.bannerTimes.length, banners ? 4 * rounds : 0);
+		for (let i = 0; i < audit.bannerTimes.length; i += 2) {
+			const [start, end] = audit.bannerTimes.slice(i, i+2);
+			assert(end - start > 500 && end - start < 6800);
+			if (i % 4 === 0) assert(end - start > 5400);
+			const during = (times: number[]) => times.filter(t => start <= t && t <= end).length;
+			const overlap = {keys:during(audit.keysAt), moves:during(audit.movesAt), drags:during(audit.dragsAt)};
+			assert(overlap.keys > 0 && overlap.moves > 0 && overlap.drags > 0);
+			log("visible", {ms:end-start, ...overlap});
+		}
+	}
 	assert.equal(sessions.size, rounds * 2);
 	assert.equal(processes.size, rounds * 2);
 	for (const [i, times] of timings.entries()) {
@@ -222,25 +299,34 @@ async function test() {
 	}
 	// An abandoned grant cannot be reused even after the peer slot becomes idle.
 	const abandoned = rpc("acquire", batch.session, { task: "abandon", executable: tool });
+	owned.add(abandoned.session);
 	assert.equal(rpc("close", abandoned.session).reusable, false);
+	owned.delete(abandoned.session);
 	rpc("acquire", batch.session, { task: "after-stop", executable: tool }, "RESERVATION_REVOKED");
 	assert(rpc("close", batch.session).closed);
+	owned.delete(batch.session);
 	const final = rpc("list");
 	assert.equal(final.sessions.length + final.parked.length + final.reservations.length + final.pixels, 0);
 	assert.equal(rpc("recovery").pending.length, 0);
 	await seat.close();
-	await service.close();
-	assert(!existsSync(socket));
+	if (service) {
+		await service.close();
+		assert(!existsSync(socket));
+	}
 	log("passed", { rounds, processes: processes.size, displays: 1, slotsAfter: 0 });
 }
 
 try {
 	if (dialogs) await testDialogs();
+	else if (preview) await testPreview();
 	else await test();
 } catch (error) {
 	const failures: unknown[] = [error];
 	for (const close of [...pending].reverse()) {
 		try { await close(); } catch (e) { failures.push(e); }
+	}
+	if (installed) for (const id of [...owned].reverse()) {
+		try { rpc("close", id); } catch (e) { failures.push(e); }
 	}
 	throw new AggregateError(failures, "Desktop regression failed");
 }

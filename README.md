@@ -24,8 +24,10 @@ The interface and messages are in English or Simplified Chinese, following the s
 
 1. Download the `.dmg` from the [latest release](https://github.com/WUXM5/Offstage/releases/latest). Open the disk image and drag Offstage into Applications.
 2. The app is self-signed and has no Apple notarization. If macOS blocks the first launch, verify that you downloaded it from this repository, then use **Open Anyway** in System Settings → Privacy & Security.
-3. Click the menu bar icon (a small screen) and grant Screen Recording and Accessibility from the two cards, then quit and reopen Offstage.
-4. The first time the panel opens after that, macOS asks whether Offstage may bypass the system window picker. Allow it.
+3. Open Offstage from Applications. **Quick Setup** explains Screen Recording (thumbnails, preview and capture) and Accessibility (window placement and targeted input). Enable both in System Settings, then reopen when prompted. Continue through the setup preview and review any macOS request to bypass the system window picker. An outstanding system prompt can take focus during a test.
+4. Install the CLI and selected skills together, or skip this step for manual use. Try the walkthrough for recording a window or copy an example prompt for an agent. Open **Quick Setup** again from the menu bar or Settings.
+
+For a background launch without Quick Setup, use `open -g /Applications/Offstage.app --args --offstage-background`. The additional `-j` flag hides the app. If an older build highlights the menu bar icon without showing the panel, finish any active tasks and recordings, quit Offstage and reopen it with `-g` alone.
 
 ### Upgrading from VDRec
 
@@ -44,7 +46,7 @@ Click the menu bar icon, pick a window, and click Record. Stop from the same pan
 - **Several recordings at once.** Start another recording while one is running; each gets its own virtual display.
 - **Watch it live.** Click a live thumbnail for a floating monitor. Double-click the picture or choose Control to work in Display Overview. The monitor stays read-only. Agent recordings are marked ✦ Agent.
 - **When it's done**, the panel shows the finished video with Play and Show in Finder. The three most recent videos are listed below.
-- **The menu bar icon** turns into a red pill with a timer while you record, and into a dark pill with ✦ and a count while only agents record.
+- **The menu bar icon** shows the folded O when idle, an Agent count for managed tasks and a timer for your own recording. A star beside the timer indicates concurrent agent activity.
 - **Settings**: the output folder, the window size (by default the same size as the Mac's built-in screen), the frame rate, H.264 or HEVC, video pixels at 2× or 1× the window size, the system pointer, and the app's sound.
 
 ### Use a desktop without recording
@@ -57,11 +59,15 @@ Click the menu bar icon, pick a window, and click Record. Stop from the same pan
 6. Drag a window by its title bar to another standing display or **This Mac**. The return arrow sends one window back. The display menu lets you rename the display, return all its windows, or remove it.
 7. **Record** captures the display. Closing the overview or monitor lets the recording continue. **Stop** keeps the display and layout. Stop before removing a display.
 
+In **This Mac**, click **×** at the top right of a local window thumbnail to close that specific window. The app handles any unsaved changes. You can cancel in its save sheet. Windows reserved by a recording or managed task are protected.
+
 When Display Overview is minimized or fully covered, it pauses its read-only previews and window scans. Bring the window back to refresh them. Recordings, running agent tasks and separate monitors continue independently.
 
 ## For AI agents
 
-In Settings, under For AI Agents, click Install next to the command line or an agent. Offstage links `~/.local/bin/offstage` and copies its skill file to `~/.claude/skills/offstage` (Claude Code) and `~/.agents/skills/offstage` (Codex, pi), for the agents found on the Mac. Settings shows which ones are installed. Installed skill files are refreshed when Offstage is updated.
+In **Quick Setup** or **Settings → For AI Agents → Manage**, select the detected agents and install once. Offstage links `~/.local/bin/offstage` to the bundled executable and copies its skill to `~/.claude/skills/offstage` for Claude Code and `~/.agents/skills/offstage` for Codex and pi. Installed skills update with the app. Start a new agent session to load the skill. The installer leaves shell startup files alone. If `~/.local/bin` is outside your PATH, use the full command path.
+
+Setup checks the running app by calling `status --no-launch` and matching the responding process ID. If this fails, finish any active tasks and recordings, quit duplicate copies, eject the disk image and reopen the copy in Applications. Run `~/.local/bin/offstage status --no-launch` to check the connection without launching a second app.
 
 ```bash
 offstage list                               # windows that can be recorded (and ego lite task spaces)
@@ -105,6 +111,12 @@ offstage desktop close "$SESSION"
 For a fresh instance, open with `--app /absolute/path/Example.app --follow`, then use `launch` instead of `bind`. Offstage preserves window sizes. Ordinary apps may appear or activate before placement. An app with verified pre-show placement can use `--executable /absolute/path --strict` and `attach --pid PID --window ID` after it launches on the returned display. After its last operation the launcher calls `offstage desktop prepare-exit "$SESSION"`, quits its process and closes the session.
 
 Use `offstage desktop help` for operations and [the agent guide](Resources/SKILL.md#managed-desktops) for observation, interruption and recovery. The optional `offstage mcp` process offers session, window, input and capture tools over stdio. Start Offstage first. The MCP process holds its own grants in memory.
+
+### Watch an agent task
+
+The first verified window of a running managed task triggers a six-second banner. Empty reservations do not trigger it. Hover to pause the timer, click **×** to dismiss it or click the body or **Preview** to watch without taking control. The banner avoids the current pointer when it appears. It still accepts clicks in its area. Choose **Settings → For AI Agents → Menu bar only** to keep the desktop clear. Open the menu for a live thumbnail, elapsed time and recent activity. **Overview** and **Take over** are explicit actions that can bring Offstage to the front.
+
+Agents can report actual progress with `offstage desktop progress "$SESSION" --completed 2 --total 5`. A task ending carries no pass/fail result. The agent must report that separately.
 
 ### Start a supported app in the background
 
@@ -258,6 +270,19 @@ node Tests/Regression/isolation.ts .build/release reuse /System/Applications/Tex
 # Optional when the guest has a supported Chrome build
 node Tests/Regression/isolation.ts .build/release reuse "/Applications/Google Chrome.app"
 ```
+
+For banner and focus tests, run the installed build in a disposable VM with permissions and setup complete and no active tasks. Select **Banner and menu bar** for the first command and **Menu bar only** for the second. Both generate foreground keystrokes, pointer movements and drags. The tests check the active app, input delivery, actual banner windows and sampled pixels in the foreground fixture.
+
+```bash
+node Tests/Regression/run.ts .build/release banners /Applications/Offstage.app/Contents/Helpers/offstage
+node Tests/Regression/run.ts .build/release quiet /Applications/Offstage.app/Contents/Helpers/offstage
+
+# With a US keyboard layout, check typing after clicking Preview in the menu twice.
+swiftc -parse-as-library Tests/Regression/MenuVisibility.swift -o .build/release/MenuVisibility
+node Tests/Regression/run.ts .build/release preview /Applications/Offstage.app/Contents/Helpers/offstage
+```
+
+To test the menu bar, install the build under test as `/Applications/Offstage.app` in the disposable VM and quit it first. Compile `swiftc -parse-as-library Tests/Regression/MenuVisibility.swift -o /tmp/MenuVisibility` and run the resulting executable in the VM. It checks that ordinary background and hidden launches both stay out of the foreground, then clicks the icon and checks the on-screen panel after each click.
 
 The dialog test verifies that ordinary dialogs, empty panels and sheets still pause input, even when a panel matches the system sharing indicator in size and position.
 

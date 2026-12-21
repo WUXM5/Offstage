@@ -8,10 +8,18 @@ struct OffstageApp: App {
     @StateObject private var model = AppModel.shared
     @StateObject private var clock = StatusClock.shared
 
-    /// 菜单栏上显示什么：人自己在录优先（红底计时），其次是 agent 在录（深色底、几路），平时是一块小屏
+    @Environment(\.openWindow) private var openWindow
+
+    /// Keep the user's recording timer visible even when an agent is running.
     private var status: StatusIcon.State {
         if let mine = model.recordings.first(where: { !model.byAgent.contains($0.id) }) {
-            return .recording(clockText(clock.now.timeIntervalSince(mine.startedAt)))
+            return .recording(clockText(clock.now.timeIntervalSince(mine.startedAt)),
+                              withAgent: !model.tasks.isEmpty || model.showDemo || !model.byAgent.isEmpty)
+        }
+        if !model.tasks.isEmpty || model.showDemo {
+            return .tasks(model.tasks.count + (model.showDemo ? 1 : 0),
+                          running: model.showDemo || model.tasks.contains { $0.phase == "running" },
+                          recording: !model.recordings.isEmpty || model.tasks.contains(where: \.recording))
         }
         if !model.recordings.isEmpty { return .agent(model.recordings.count) }
         return .idle(warn: !(model.axOK && model.screenOK))
@@ -24,6 +32,16 @@ struct OffstageApp: App {
             Image(nsImage: StatusIcon.image(status))
         }
         .menuBarExtraStyle(.window)
+        .onChange(of: model.destination) {
+            guard let destination = model.destination else { return }
+            model.destination = nil
+            NSApp.activate(ignoringOtherApps: true)
+            switch destination {
+            case .desktop: openWindow(id:"desktop")
+            case .settings: openWindow(id:"settings")
+            case .preview(let id): openWindow(id:"preview",value:id)
+            }
+        }
 
         Window(L("虚拟屏总览", "Display Overview"), id: "desktop") {
             DesktopView(state: model.desktop).environmentObject(model)
@@ -61,9 +79,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated {
+            let model = AppModel.shared
+            let fresh = UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == nil &&
+                UserDefaults.standard.object(forKey: "SULastCheckTime") == nil
+            let background = CommandLine.arguments.contains("--offstage-background")
+            // A disk image must never replace the installed app's service or CLI.
+            if Installer.temporaryCopy {
+                if !background { model.setup.open(.location) }
+                return
+            }
+            if let id = Bundle.main.bundleIdentifier,
+               let running = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: {
+                   $0.processIdentifier != getpid() && !$0.isTerminated && $0.isFinishedLaunching
+               }) {
+                if !background { running.activate() }
+                NSApp.terminate(nil)
+                return
+            }
+            // A CLI cold start must not consume the user's first Quick Setup.
+            if fresh && background { UserDefaults.standard.set(true, forKey: SetupController.pendingKey) }
             ChangelogModel.shared.launch()
-            AppModel.shared.launch()
+            model.launch()
             AppUpdater.shared.start()
+            if !background && (fresh || model.setup.resuming || UserDefaults.standard.bool(forKey: SetupController.pendingKey)) {
+                model.setup.open(model.setup.resuming ? .tools : .permissions)
+            }
             for event in [NSWindow.didBecomeKeyNotification, NSWindow.didChangeScreenNotification] {
                 NotificationCenter.default.addObserver(self, selector: #selector(keepControlsVisible(_:)), name: event, object: nil)
             }
@@ -100,23 +140,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// 菜单栏上的图标。平时是前后两块小屏（模板图，跟着菜单栏的明暗走；缺权限时右上角多一个琥珀色的点）；
-/// 人自己在录是红底胶囊带计时；只有 agent 在录是深色胶囊：✦、红点、几路。
+/// Folded O, agent task count, or recording status.
 enum StatusIcon {
     enum State: Equatable {
         case idle(warn: Bool)
-        case recording(String)
+        case recording(String, withAgent: Bool)
         case agent(Int)
+        case tasks(Int, running: Bool, recording: Bool)
     }
 
     static func image(_ state: State) -> NSImage {
         switch state {
         case .idle(let warn):
             return glyph(warn: warn)
-        case .recording(let time):
-            let img = pill(text: time, spark: false)
-            img.accessibilityDescription = L("Offstage 正在录制", "Offstage is recording")
+        case .recording(let time, let withAgent):
+            let img = pill(text: time, spark: withAgent, personal: true)
+            img.accessibilityDescription = withAgent
+                ? L("Offstage 正在录制，另有 Agent 任务", "Offstage is recording with agent activity")
+                : L("Offstage 正在录制", "Offstage is recording")
             return img
+        case .tasks(let n, let running, let recording):
+            return taskPill(n, running: running, recording: recording)
         case .agent(let n):
             let img = pill(text: "\(n)", spark: true)
             img.accessibilityDescription = L("agent 正在用 Offstage 录制", "An agent is recording with Offstage")
@@ -124,31 +168,38 @@ enum StatusIcon {
         }
     }
 
-    /// 和 App 图标同一个图形的最简形态：后面一块空心的屏（左上角一个录制点），前面一块实心的屏。右上角空着，留给缺权限时的琥珀色点。
+    private static func mark(in rect: NSRect, color: NSColor) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.translateBy(x: rect.minX, y: rect.minY)
+        ctx.scaleBy(x: rect.width / 20, y: rect.height / 20)
+        ctx.setFillColor(color.cgColor)
+        for _ in 0..<2 {
+            ctx.move(to: CGPoint(x: 2.3, y: 14.2))
+            ctx.addQuadCurve(to: CGPoint(x: 1.4,y: 10.7),control: CGPoint(x: 1.4,y: 12.6))
+            ctx.addLine(to: CGPoint(x: 1.4,y: 8.9))
+            ctx.addCurve(to: CGPoint(x: 8.9,y: 1.4),control1: CGPoint(x: 1.4,y: 4.4),control2: CGPoint(x: 4.4,y: 1.4))
+            ctx.addLine(to: CGPoint(x: 11.2,y: 1.4))
+            ctx.addQuadCurve(to: CGPoint(x: 17.1,y: 4.5),control: CGPoint(x: 15.2,y: 1.4))
+            ctx.addLine(to: CGPoint(x: 12.6,y: 7))
+            ctx.addQuadCurve(to: CGPoint(x: 10.7,y: 6.4),control: CGPoint(x: 12,y: 6.4))
+            ctx.addLine(to: CGPoint(x: 9.3,y: 6.4))
+            ctx.addQuadCurve(to: CGPoint(x: 6.4,y: 9.3),control: CGPoint(x: 6.4,y: 6.4))
+            ctx.addLine(to: CGPoint(x: 6.4,y: 11.9))
+            ctx.closePath()
+            ctx.fillPath()
+            ctx.translateBy(x:20,y:20)
+            ctx.scaleBy(x:-1,y:-1)
+        }
+    }
+
     private static func glyph(warn: Bool) -> NSImage {
-        let img = NSImage(size: NSSize(width: 19, height: 16), flipped: true) { _ in
-            // 不是模板图时自己上色：画的时候取当时菜单栏的前景色
-            let ink = warn ? NSColor.labelColor : NSColor.black
-            ink.setStroke()
-            ink.setFill()
-            let back = NSBezierPath()
-            back.move(to: NSPoint(x: 3.45, y: 10.3))
-            back.line(to: NSPoint(x: 3.3, y: 10.3))
-            back.curve(to: NSPoint(x: 1.45, y: 8.45), controlPoint1: NSPoint(x: 2.28, y: 10.3), controlPoint2: NSPoint(x: 1.45, y: 9.47))
-            back.line(to: NSPoint(x: 1.45, y: 3.35))
-            back.curve(to: NSPoint(x: 3.3, y: 1.5), controlPoint1: NSPoint(x: 1.45, y: 2.33), controlPoint2: NSPoint(x: 2.28, y: 1.5))
-            back.line(to: NSPoint(x: 10.8, y: 1.5))
-            back.curve(to: NSPoint(x: 12.65, y: 3.35), controlPoint1: NSPoint(x: 11.82, y: 1.5), controlPoint2: NSPoint(x: 12.65, y: 2.33))
-            back.line(to: NSPoint(x: 12.65, y: 4.65))
-            back.lineWidth = 1.65
-            back.lineCapStyle = .round
-            back.lineJoinStyle = .round
-            back.stroke()
-            NSBezierPath(ovalIn: NSRect(x: 3.35, y: 3.25, width: 3, height: 3)).fill()
-            NSBezierPath(roundedRect: NSRect(x: 5.95, y: 7.15, width: 11.4, height: 8.15), xRadius: 2.15, yRadius: 2.15).fill()
+        let img = NSImage(size: NSSize(width: 19, height: 18), flipped: true) { _ in
+            mark(in: NSRect(x: 0, y: 0, width: 18, height: 18),color: warn ? .labelColor : .black)
             if warn {
-                NSColor(hex: 0xD97706).setFill()
-                NSBezierPath(ovalIn: NSRect(x: 12.5, y: 0, width: 6.5, height: 6.5)).fill()
+                NSColor(hex: 0xF9AC29).setFill()
+                NSBezierPath(ovalIn:NSRect(x:13,y:0,width:6,height:6)).fill()
             }
             return true
         }
@@ -157,24 +208,42 @@ enum StatusIcon {
         return img
     }
 
-    private static func pill(text: String, spark: Bool) -> NSImage {
+    private static func taskPill(_ n: Int, running: Bool, recording: Bool) -> NSImage {
+        let img = NSImage(size: NSSize(width: 88, height: 20), flipped: true) { rect in
+            NSColor(hex:0x12243A).setFill()
+            NSBezierPath(roundedRect:rect,xRadius:7,yRadius:7).fill()
+            mark(in: NSRect(x:6,y:3,width:14,height:14),color:NSColor(hex:0xAFE6FF))
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize:11.5,weight:.semibold),.foregroundColor:NSColor.white]
+            ("Agent" as NSString).draw(at:CGPoint(x:24,y:3),withAttributes:attrs)
+            NSColor(hex:recording ? 0xFA5050 : running ? 0x52E1B5 : 0xFFC56C).setFill()
+            NSBezierPath(ovalIn:NSRect(x:64,y:7,width:6,height:6)).fill()
+            ("\(n)" as NSString).draw(at:CGPoint(x:74,y:3),withAttributes:attrs)
+            return true
+        }
+        img.accessibilityDescription = L("Offstage · \(n) 个 Agent 任务","Offstage · \(n) agent tasks")
+        return img
+    }
+
+    private static func pill(text: String, spark: Bool, personal: Bool = false) -> NSImage {
         let label = NSAttributedString(string: text, attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold), .foregroundColor: NSColor.white,
         ])
-        let star = NSAttributedString(string: "✦", attributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor(hex: 0x67E8F9)])
+        let star = NSAttributedString(string: "✦", attributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: personal ? NSColor.white : NSColor(hex: 0x67E8F9)])
         let lead = spark ? star.size().width + 4 : 0
         let width = ceil(7 + lead + 6 + 4 + label.size().width + 8)
         let img = NSImage(size: NSSize(width: width, height: 18), flipped: false) { rect in
             let shape = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 8.5, yRadius: 8.5)
-            NSColor(hex: spark ? 0x151B22 : 0xDC2626).setFill()
+            NSColor(hex: personal ? 0xDC2626 : 0x151B22).setFill()
             shape.fill()
-            if spark {
+            if !personal {
                 NSColor(hex: 0x0897B8).setStroke()
                 shape.lineWidth = 1
                 shape.stroke()
+            }
+            if spark {
                 star.draw(at: NSPoint(x: 7, y: (18 - star.size().height) / 2))
             }
-            (spark ? NSColor(hex: 0xEF4444) : NSColor.white).setFill()
+            (personal ? NSColor.white : NSColor(hex: 0xEF4444)).setFill()
             NSBezierPath(ovalIn: NSRect(x: 7 + lead, y: 6, width: 6, height: 6)).fill()
             label.draw(at: NSPoint(x: 7 + lead + 10, y: (18 - label.size().height) / 2))
             return true

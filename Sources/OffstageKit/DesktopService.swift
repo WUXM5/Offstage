@@ -367,6 +367,12 @@ package final class DesktopService {
         case "position":
             try s.gate.check(cmd.generation)
             return [:]
+        case "progress":
+            try s.gate.check(cmd.generation)
+            guard now < s.deadline else { throw DesktopError("CONTROL_REVOKED") }
+            let report = try TaskProgress(args)
+            if s.progress != report { s.progress = report; onChange?() }
+            return [:]
         case "heartbeat":
             try s.gate.check(cmd.generation)
             guard now < s.deadline else { throw DesktopError("CONTROL_REVOKED") }

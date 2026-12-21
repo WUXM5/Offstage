@@ -179,6 +179,26 @@ public enum Windows {
         return out
     }
 
+    /// Ask the original application to close this exact window. No keystroke,
+    /// process termination, or response to a document save sheet is involved.
+    package static func closeWindow(_ item: WindowInfo) throws {
+        guard AXIsProcessTrusted(), item.pid > 0, item.pid != getpid(),
+              let app = NSRunningApplication(processIdentifier:item.pid),
+              app.bundleIdentifier == item.bundleId,
+              let window = try? find(WindowQuery(id:item.id)),
+              pid(of:window) == item.pid, id(of:window) == item.id else {
+            throw OffstageError(L("窗口已变化，请刷新后重试。","The window changed. Refresh before retrying."))
+        }
+        guard let button: AXUIElement = AX.value(window,kAXCloseButtonAttribute),
+              pid(of:button) == item.pid, AX.value(button,kAXEnabledAttribute,as:Bool.self) != false else {
+            throw OffstageError(L("此窗口不支持关闭，请在原应用中处理。","This window cannot be closed here. Use the original app."))
+        }
+        AXUIElementSetMessagingTimeout(button,1)
+        guard !app.isTerminated, id(of:window) == item.id, AX.press(button) else {
+            throw OffstageError(L("请在原应用中确认窗口是否已关闭或需要存储。","Check the original app for a save request or a closed window."))
+        }
+    }
+
     /// 找到恰好一个窗口；没有或不止一个都报错（不止一个时列出候选，不替调用的人猜）。
     public static func find(_ q: WindowQuery) throws -> AXUIElement {
         if let id = q.id {

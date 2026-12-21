@@ -10,7 +10,7 @@ offstage：在独立虚拟桌面上运行后台任务、管理窗口和录屏
   offstage list [--app 名字]      可以录的窗口；ego lite 在运行时还有它的任务空间
   offstage start <录谁> [-o 输出.mp4] [-s laptop|宽x高] [-r 60] [-t 秒] [--cursor] [--audio] [--codec h264|hevc] [--scale 1|2]
   offstage stop [--id r1]         停止，返回视频路径、时长、大小；同时录着几段时要写 --id
-  offstage status                 在录的各段、常驻的虚拟屏
+  offstage status [--no-launch]   在录的各段、常驻的虚拟屏。--no-launch 只检查运行中的应用
 
 录谁（选一种）：
   --window-id N                        list 给的窗口编号（最准）
@@ -29,6 +29,7 @@ offstage：在独立虚拟桌面上运行后台任务、管理窗口和录屏
 在「虚拟屏总览」中切到「操作」，可铺满单个窗口、左右分屏、平铺或还原布局。脚本用 --frame 指定位置。
 
 结果是一行 JSON，ok 为 false 时退出码是 1。Offstage 没开会自动打开。
+如需手动在后台启动，请用 open -g /Applications/Offstage.app --args --offstage-background，省略隐藏参数 -j。
 不写 -o 时存到 Offstage 设置里的文件夹（默认 ~/Movies/Offstage）。
 -s 是窗口大小（点）。-s laptop 和这台 Mac 的笔记本屏幕一样大，合盖时也按笔记本屏幕算，没有内建屏的 Mac 用 1920x1080。
 固定大小的窗口按它自己的大小录。没写的选项用 Offstage 设置里的。
@@ -43,7 +44,7 @@ offstage: run background tasks, manage windows and record on a dedicated virtual
   offstage list [--app NAME]      windows that can be recorded; ego lite task spaces too when ego lite is running
   offstage start <what> [-o out.mp4] [-s laptop|WxH] [-r 60] [-t seconds] [--cursor] [--audio] [--codec h264|hevc] [--scale 1|2]
   offstage stop [--id r1]         stop; prints the video path, duration and size. --id is needed when several are running
-  offstage status                 running recordings and standing virtual screens
+  offstage status [--no-launch]   recordings and screens. --no-launch only checks the running app
 
 What to record (pick one):
   --window-id N                        a window id from list (the most exact)
@@ -62,6 +63,7 @@ Standing displays (create without recording, keep after stop, remove to return w
 In Display Overview, choose Control to fill, split, tile, or restore windows. Use --frame for scripted placement.
 
 Every command prints one line of JSON; when ok is false the exit code is 1. Offstage is opened if it is not running.
+To start the app in the background, use open -g /Applications/Offstage.app --args --offstage-background and omit the -j flag.
 Without -o the file goes to the folder set in Offstage (by default ~/Movies/Offstage).
 -s is the window size in points. -s laptop is the size of this Mac's built-in screen, also with the lid closed; a Mac without one gets 1920x1080.
 A window that cannot be resized is recorded at its own size. Options you leave out come from Offstage's settings.
@@ -90,6 +92,7 @@ guard let cmd = args.first, ["start", "stop", "status", "list", "screen"].contai
     exit(["-h", "--help", "help"].contains(args.first ?? "") ? 0 : 2)
 }
 
+var noLaunch = false
 var req = ControlRequest(cmd: cmd)
 var i = 1
 if cmd == "screen" {
@@ -117,6 +120,7 @@ func int(_ flag: String) -> Int {
 while i < args.count {
     let a = args[i]
     switch a {
+    case "--no-launch" where cmd == "status": noLaunch = true
     case "--window-id": req.windowId = int(a)
     case "--app": req.app = value(a)
     case "--title", "--window", "-w": req.title = value(a)
@@ -153,14 +157,15 @@ func launchApp() {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
     p.arguments = appBundle().map { ["-g", $0.path] } ?? ["-g", "-b", Control.bundleID]
-    try? p.run()
-    p.waitUntilExit()
+    p.arguments?.append(contentsOf: ["--args", "--offstage-background"])
+    do { try p.run(); p.waitUntilExit() } catch { return }
 }
 
 func send(_ req: ControlRequest) -> ControlResponse {
     do {
-        return try ControlClient.send(req)
+        return try ControlClient.send(req, timeout: noLaunch ? 3 : 180)
     } catch is ControlClient.NotRunning {
+        if noLaunch { fail(L("无法连接运行中的 Offstage", "Cannot reach the running Offstage app")) }
         launchApp()
         for _ in 0..<60 {
             usleep(250_000)

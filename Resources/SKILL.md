@@ -7,11 +7,15 @@ description: Use Offstage on macOS to run approved background UI tests, reuse a 
 
 Use the [managed desktop workflow](#managed-desktops) for scoped automation. For a regular recording, use the existing commands below.
 
+If you need to start Offstage explicitly, use `open -g /Applications/Offstage.app --args --offstage-background`. Omit `-j` and `--hide`. Hidden launches can leave the menu panel invisible on older builds.
+
 `offstage` asks the Offstage app to record a window. Offstage moves the window onto an invisible virtual display, records only that window, and puts it back when you stop. The user's own screens are not used, and the window is never covered by other windows.
 
 While it is recorded, the window is on a separate display. The user can watch it in Offstage and explicitly enter Control mode. This does not pause your work. Drive it in ways that don't need the real mouse pointer: CDP or Playwright, a browser automation CLI, accessibility actions, AppleScript, `simctl`, `tmux send-keys`. Don't use tools that move the system pointer.
 
 If `offstage` is not on PATH, use `~/.local/bin/offstage` or the running app's `Contents/Helpers/offstage`. The default path is `/Applications/Offstage.app/Contents/Helpers/offstage`. If the app moved after an update, reinstall the command in Settings → For AI Agents.
+
+Run `offstage status --no-launch` to check an already-running app without opening it. If the command cannot connect, have the user finish Quick Setup from the Offstage menu, check permissions, and verify the CLI connection in **Manage**. Never move a failed test to the main display. The user can install the CLI and selected skills together, then start a new agent session to load the skill.
 
 ## Commands
 
@@ -100,6 +104,8 @@ When the space is not open on screen, Offstage opens it in its own window: it br
 ## Managed desktops
 
 Use matching versions of Offstage and its CLI. Offstage handles local desktop requests without a confirmation dialog. Any process running under the same macOS account can request a session. Only inspect, control or record the targets the user requested. macOS Screen Recording and Accessibility permissions still apply. A managed desktop shares the user's login, focus and system permissions. Keep tests requiring global input, app activation, native menu tracking or clipboard assertions in a separate VM.
+
+Choose a short, non-sensitive task name. The first verified window of a running task can show its name, app and display in a banner. The user may disable banners, dismiss one or watch a read-only preview without interrupting the task. Check session state before input and respect pause and takeover. To report measurable steps use `offstage desktop progress SESSION --completed 2 --total 5`. Omit progress if the total is unknown. Report test results separately. Closing a session tells the user only that it ended.
 
 Connecting or disconnecting a display can cause visible flashes or window rearrangement. When the user needs an undisturbed desktop, run the test in a VM. Report visible changes separately from pointer movement and keyboard focus.
 

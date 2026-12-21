@@ -34,6 +34,7 @@ struct DesktopView: View {
     @EnvironmentObject private var m: AppModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var filter = ""
     @State private var previewLayout = false
 
@@ -257,8 +258,27 @@ struct DesktopView: View {
             }.frame(height: 48)
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 145, maximum: 255), spacing: 26)], spacing: 22) {
-                    ForEach(filtered) { w in localItem(w, large: true) }
+                    ForEach(filtered) { w in
+                        localItem(w, large:true)
+                            .overlay(alignment:.topTrailing) {
+                                Button { state.closeWindow(w) } label: {
+                                    Image(systemName:"xmark").font(.system(size:10,weight:.bold))
+                                        .foregroundStyle(Color(nsColor:NSColor(hex:0x263140)))
+                                        .frame(width:20,height:20).background(.white.opacity(0.95),in:Circle())
+                                        .shadow(color:.black.opacity(0.24),radius:2,y:1)
+                                        .frame(width:28,height:28).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(state.closing.contains(w.id) || m.busy)
+                                .help(L("关闭窗口","Close window"))
+                                .accessibilityLabel(L("关闭窗口 ","Close window ") + (w.title.isEmpty ? w.app : w.title))
+                                .accessibilityIdentifier("local.close.\(w.id)")
+                                .offset(x:8,y:-8)
+                            }
+                            .transition(.opacity)
+                    }
                 }.padding(22)
+                .animation(reduceMotion ? .linear(duration:0.13) : .easeOut(duration:0.24),value:filtered.map(\.id))
             }
             .background(LinearGradient(colors: [Color(nsColor: NSColor(hex: 0x637EAA)), Color(nsColor: NSColor(hex: 0x304966))],
                                        startPoint: .topLeading, endPoint: .bottomTrailing))

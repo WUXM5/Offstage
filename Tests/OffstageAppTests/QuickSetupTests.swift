@@ -1,0 +1,71 @@
+import AppKit
+import Testing
+@testable import OffstageApp
+
+struct QuickSetupTests {
+    @Test func onlySelectedSkillsAreInstalledAndOrdinaryFilesArePreserved() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at:root) }
+        let link = root.appendingPathComponent("bin/offstage")
+        let tool = URL(fileURLWithPath:"/usr/bin/true")
+        let a = root.appendingPathComponent("a/SKILL.md")
+        let b = root.appendingPathComponent("b/SKILL.md")
+        try Installer.writeTools(link:link,executable:tool,skills:[],text:nil)
+        #expect(try fm.destinationOfSymbolicLink(atPath:link.path) == tool.path)
+        #expect(!fm.fileExists(atPath:a.path))
+        try Installer.writeTools(link:link,executable:tool,skills:[a],text:"skill")
+        #expect(try String(contentsOf:a,encoding:.utf8) == "skill")
+        #expect(!fm.fileExists(atPath:b.path))
+        try Installer.writeTools(link:link,executable:tool,skills:[a,b],text:"updated")
+        #expect(try Data(contentsOf:a) == Data(contentsOf:b))
+        try fm.removeItem(at:link)
+        try Data("keep".utf8).write(to:link)
+        #expect(throws: (any Error).self) {
+            try Installer.writeTools(link:link,executable:tool,skills:[a,b],text:"new")
+        }
+        #expect(try String(contentsOf:link,encoding:.utf8) == "keep")
+        #expect(try String(contentsOf:a,encoding:.utf8) == "updated")
+    }
+
+    @Test func missingBundleFilesCannotReportSuccess() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let link = root.appendingPathComponent("test")
+        let tool = URL(fileURLWithPath:"/usr/bin/true")
+        #expect(throws: (any Error).self) {
+            try Installer.writeTools(link:link,executable:tool,skills:[link],text:nil)
+        }
+        #expect(throws: (any Error).self) {
+            try Installer.writeTools(link:link,executable:link,skills:[],text:nil)
+        }
+        #expect(!FileManager.default.fileExists(atPath:root.path))
+    }
+
+    @Test func onlyFirstBindingNotifiesEvenAcrossPauseAndRebind() {
+        var starts = TaskStarts()
+        #expect(starts.update(live:["one"],ready:[]) == [])
+        #expect(starts.update(live:["one"],ready:["one"]) == ["one"])
+        #expect(starts.update(live:["one"],ready:[]) == [])
+        #expect(starts.update(live:["one","two"],ready:["one","two"]) == ["two"])
+        #expect(starts.update(live:[],ready:[]).isEmpty)
+        #expect(!starts.started("one"))
+    }
+
+    @Test func hoverSuspendsRatherThanResetsDismissal() {
+        var countdown = NoticeLifetime(last:100)
+        let events = [countdown.expired(at:104,hovering:false), countdown.expired(at:162,hovering:true),
+                      countdown.expired(at:163,hovering:false), countdown.expired(at:164,hovering:false)]
+        #expect(events == [false,false,false,true])
+    }
+
+    @MainActor @Test func noticeAvoidsThePointerOnOffsetScreens() {
+        let area = CGRect(x:-1440,y:88,width:1440,height:813)
+        let size = CGSize(width:356,height:68)
+        let ordinary = AgentActivity.placement(in:area,size:size,pointer:CGPoint(x:-800,y:300))
+        let pointer = CGPoint(x:ordinary.midX,y:ordinary.midY)
+        let moved = AgentActivity.placement(in:area,size:size,pointer:pointer)
+        #expect(area.contains(moved))
+        #expect(!ordinary.intersects(moved))
+        #expect(!moved.contains(pointer))
+    }
+}

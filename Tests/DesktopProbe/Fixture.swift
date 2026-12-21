@@ -288,7 +288,7 @@ final class Fixture {
             d.pad.dragsAt = []
             startDown = d.pad.downs; startUp = d.pad.ups
             let user = Human(window: d.window, editor: d.editor, pad: d.pad, pulse: d.pulse)
-            try await user.start(moving: c.moving == true)
+            try await user.start(moving: c.moving == true,banners:c.banners == true)
             human = user
             return ["started": true]
         case "hold", "release":

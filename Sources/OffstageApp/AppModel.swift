@@ -122,6 +122,32 @@ final class AppModel: ObservableObject {
     @Published var busy = false
     @Published var axOK = false
     @Published var screenOK = false
+    let locationRequired = Installer.temporaryCopy
+    @Published var cliConnected: Bool?
+    @Published var bannerEnabled = UserDefaults.standard.object(forKey: "agent.showBanner") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(bannerEnabled, forKey: "agent.showBanner")
+            if !bannerEnabled { activity.dismiss() }
+        }
+    }
+    lazy var activity = AgentActivity(model: self)
+    lazy var setup = SetupController(model: self)
+    @Published var lastTask: String?
+    @Published var showDemo = false
+    enum Destination: Equatable { case desktop, settings, preview(String) }
+    @Published var destination: Destination?
+    func present(_ target: Destination) {
+        setup.dismissMenu()
+        destination = target
+    }
+    func showOverview(_ task: DesktopOverview? = nil, control: Bool = false) {
+        if let task {
+            guard let current = managed(task.id), current.generation == task.generation else { return }
+            desktop.open(id: task.id, control: control)
+        } else { desktop.select(nil) }
+        present(.desktop)
+    }
+
     @Published var cliInstalled = false
     @Published var skillStates: [String: Installer.State] = [:]
 
@@ -194,7 +220,9 @@ final class AppModel: ObservableObject {
             let next = self.desktops.overview
             guard next != self.tasks else { return }
             let layoutChanged = self.tasks.map(\.layout) != next.map(\.layout) || self.tasks.map(\.id) != next.map(\.id)
+            let previous = self.tasks
             self.tasks = next
+            self.activity.update(previous: previous, tasks: next)
             if layoutChanged { self.desktop.sync() }
             else { self.desktop.syncControl() }
             self.sync()
@@ -251,11 +279,14 @@ final class AppModel: ObservableObject {
     }
 
     func refreshPermissions() {
-        axOK = AXIsProcessTrusted()
-        screenOK = CGPreflightScreenCaptureAccess()
+        let trusted = AXIsProcessTrusted()
+        let authorized = CGPreflightScreenCaptureAccess()
+        if axOK != trusted { axOK = trusted }
+        if screenOK != authorized { screenOK = authorized }
     }
 
     func refreshAgentStatus() {
+        if !Installer.cliInstalled { cliConnected = nil }
         cliInstalled = Installer.cliInstalled
         skillStates = Dictionary(uniqueKeysWithValues: Installer.targets.map { ($0.id, Installer.state($0)) })
     }
@@ -494,6 +525,7 @@ final class AppModel: ObservableObject {
                 guard let command = req.desktop else { throw DesktopError("INVALID_REQUEST") }
                 return await desktops.handle(command)
             case "status":
+                r.servicePID = getpid()
                 refreshPermissions()
                 r.recordings = statuses()
                 r.recording = !recorder.recordings.isEmpty

@@ -66,6 +66,7 @@ public struct ControlResponse: Codable, Sendable {
     public var ok: Bool
     public var error: String?
     /// 有没有在录的
+    public var servicePID: Int32?
     public var recording: Bool?
     public var recordings: [RecordingStatus]?
     /// 这一段录制的 id

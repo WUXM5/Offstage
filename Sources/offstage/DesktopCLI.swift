@@ -10,7 +10,7 @@ final class DesktopCLI {
     init(memoryOnly: Bool) { self.memoryOnly = memoryOnly }
 
     static let flags: Set<String> = ["save", "cursor", "follow", "strict", "failed", "focused", "acknowledge", "mayHide", "ifIdle"]
-    static let numbers: Set<String> = ["width","height","window","previous","wait","ttl","pid","code","generation","steps","x","y","toX","toY","dx","dy","fps","after","deadline"]
+    static let numbers: Set<String> = ["completed","total","width","height","window","previous","wait","ttl","pid","code","generation","steps","x","y","toX","toY","dx","dy","fps","after","deadline"]
     static let operations = DesktopRequest.arguments.keys.sorted()
     static let help = L("""
     offstage desktop preflight --app /路径/App.app  检查严格启动支持，不接屏、不启动目标
@@ -33,6 +33,7 @@ final class DesktopCLI {
       move --x X --y Y 按屏内点数定位，click 可省略坐标。截图像素需加 --capture 截图ID。
       drag --to-x X --to-y Y，scroll --dx X --dy Y，key --code 编码，text --stdin。
       capture [--save]，subscribe 或 record [--cursor]，frame [--after 序号]，unsubscribe 或 stop-recording。
+      progress SESSION --completed 2 --total 5  在菜单栏和预览中报告实际步骤数。
       status，heartbeat，pause，resume，take-over，give-back，close。list、recovery 无需会话。
       本机请求不再弹窗确认。人工暂停或操作后，请在总览中交还控制权。
     offstage desktop rpc 从标准输入读取一条 JSON 请求。offstage mcp 启用 stdio 服务。
@@ -57,6 +58,7 @@ final class DesktopCLI {
       move --x X --y Y uses display points. click can reuse the position. Add --capture ID for image pixels.
       drag --to-x X --to-y Y, scroll --dx X --dy Y, key --code NUMBER, text --stdin.
       capture [--save], subscribe or record [--cursor], frame [--after INDEX], unsubscribe or stop-recording.
+      progress SESSION --completed 2 --total 5  Report actual steps in the menu and preview.
       status, heartbeat, pause, resume, take-over, give-back, close. list and recovery require no session.
       Local requests run without a confirmation dialog. After local input or a human pause, use Hand back in Display Overview.
     offstage desktop rpc accepts one JSON request on stdin. offstage mcp serves tools over stdio.

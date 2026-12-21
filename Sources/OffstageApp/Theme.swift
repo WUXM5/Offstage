@@ -14,6 +14,10 @@ enum Theme {
     static let text = dyn(0x1A1D21, 0xE8EAED)
     static let text2 = dyn(0x646D78, 0x9BA4AF)
     static let text3 = dyn(0x8C95A1, 0x737C88)
+    static let mist = dyn(0x355676, 0xBBD0EA)
+    static let accent = dyn(0x285FC7, 0x97BFFF)
+    static let accentFill = Color(nsColor: NSColor(hex: 0x306CE0))
+    static let accentWash = dyn(0xE7EFFF, 0x283F66)
     static let teal = dyn(0x0897B8, 0x2BB5D4)
     /// 青色的字
     static let tealInk = dyn(0x007B98, 0x53C6E0)

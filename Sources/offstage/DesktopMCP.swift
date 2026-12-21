@@ -6,7 +6,7 @@ import OffstageKit
 extension DesktopCLI {
     private static let groups: [(String, String, [String])] = [
         ("session", "Request a scoped desktop, inspect it, send heartbeats, pause or close.",
-            ["preflight","open","reserve","acquire","keep-alive","status","heartbeat","pause","resume","close","action"]),
+            ["preflight","open","reserve","acquire","keep-alive","status","heartbeat","progress","pause","resume","close","action"]),
         ("window", "Bind the selected window, launch the specified app, or inspect session windows.",
             ["bind","launch","new-window","attach","detach","prepare-exit","suspend-window","rebind","begin-action","end-action","windows","controls","capabilities","position"]),
         ("input", "Use display points or one recent capture ID. Set target to the window reference. Verify posted actions separately.",

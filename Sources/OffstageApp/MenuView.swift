@@ -2,11 +2,21 @@ import AppKit
 import SwiftUI
 import OffstageKit
 
+/// End MenuBarExtra tracking on the next event-loop turn. Simply hiding
+/// or closing the host window can leave typing routed to the invisible menu.
+@MainActor
+func afterClosingMenu(_ action: @escaping @MainActor () -> Void) {
+    let panel = NSApp.currentEvent?.window
+    DispatchQueue.main.async {
+        panel?.cancelOperation(nil)
+        action()
+    }
+}
+
 /// 点菜单栏图标弹出的面板。从上到下：更新提示 → 监视区（在录的、常驻的虚拟屏，带实时小画面）→ 刚录完的成片
 /// → Agent 空间 → 应用窗口 → 录制栏（多选时换成并排预览）→ 最近录制 → 脚栏。缺权限时中间整块换成授权引导。
 struct MenuView: View {
     @EnvironmentObject var m: AppModel
-    @Environment(\.openWindow) private var openWindow
     @State private var height: CGFloat = 0
 
     var body: some View {
@@ -15,7 +25,9 @@ struct MenuView: View {
         let cards = m.recordings.count + standby.count + m.tasks.count
         VStack(alignment: .leading, spacing: 0) {
             ChangelogHint()
-            if m.axOK && m.screenOK {
+            if m.locationRequired {
+                Button(L("将 Offstage 放入「应用程序」","Move Offstage to Applications")) { afterClosingMenu { m.setup.open(.location) } }.padding()
+            } else if m.axOK && m.screenOK {
                 MonitorDeck(standby: standby, preview: preview)
                 if let done = m.finished { DoneZone(item: done) }
                 TargetSections(maxRows: cards == 0 && m.finished == nil ? 9 : cards >= 3 ? 4 : 6)
@@ -53,6 +65,10 @@ struct MenuView: View {
             .disabled(!(m.axOK && m.screenOK))
             .opacity(m.axOK && m.screenOK ? 1 : 0.45)
             Spacer(minLength: 0)
+            Button(L("快速设置","Quick setup")) {
+                afterClosingMenu { m.setup.open(.permissions) }
+            }.buttonStyle(.plain).font(.system(size:11.5)).foregroundStyle(Theme.text2)
+                .accessibilityIdentifier("setup.open")
             IconButton(symbol: "gearshape", kind: .bare, help: L("设置", "Settings"), action: settings)
             IconButton(symbol: "power", kind: .bare, help: L("退出 Offstage", "Quit Offstage")) { NSApp.terminate(nil) }
         }
@@ -68,14 +84,11 @@ struct MenuView: View {
     }
 
     private func settings() {
-        NSApp.activate()
-        openWindow(id: "settings")
+        afterClosingMenu { m.present(.settings) }
     }
 
     private func preview(_ id: String) {
-        NSApp.currentEvent?.window?.orderOut(nil)
-        NSApp.activate()
-        openWindow(id: "preview", value: id)
+        afterClosingMenu { m.present(.preview(id)) }
     }
 }
 
@@ -86,17 +99,32 @@ struct PanelSizer: NSViewRepresentable {
     let height: CGFloat
 
     final class Probe: NSView {
-        private var watching: NSObjectProtocol?
-
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let watching { NotificationCenter.default.removeObserver(watching) }
-            watching = window.map { w in
-                NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: w, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.report() }
-                }
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+            center.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+            if let window {
+                center.addObserver(self, selector: #selector(windowChanged(_:)), name: NSWindow.didBecomeKeyNotification, object: window)
+                center.addObserver(self, selector: #selector(windowChanged(_:)), name: NSWindow.didChangeOcclusionStateNotification, object: window)
             }
-            DispatchQueue.main.async { self.report() }
+            // SwiftUI can attach the probe after the first key notification.
+            DispatchQueue.main.async { [weak self] in
+                self?.revealIfNeeded()
+                self?.report()
+            }
+        }
+
+        @objc private func windowChanged(_ event: Notification) {
+            if event.name == NSWindow.didBecomeKeyNotification { revealIfNeeded() }
+            else { report() }
+        }
+
+        // A hidden launch (open -j) can leave the menu key but off screen.
+        // Only an explicit presentation of this panel should reveal the app.
+        private func revealIfNeeded() {
+            guard window?.isKeyWindow == true, NSApp.isHidden else { return }
+            NSApp.unhideWithoutActivation()
         }
 
         private func report() {
@@ -126,7 +154,6 @@ struct PanelSizer: NSViewRepresentable {
 /// 待机时也能直接进入桌面或创建新屏。
 struct MonitorDeck: View {
     @EnvironmentObject var m: AppModel
-    @Environment(\.openWindow) private var openWindow
     let standby: [ScreenInfo]
     let preview: (String) -> Void
 
@@ -149,7 +176,7 @@ struct MonitorDeck: View {
                         .background(RoundedRectangle(cornerRadius: 7).fill(Theme.tealFill))
                 }.buttonStyle(.plain).disabled(m.busy)
             }
-            if m.recordings.count + standby.count + m.tasks.count > 3 {
+            if m.recordings.count + standby.count + m.tasks.count * 2 > 3 {
                 ScrollView { VStack(spacing: 6) { cards } }.frame(height: 192)
             } else {
                 cards
@@ -162,33 +189,36 @@ struct MonitorDeck: View {
     }
 
     private func openDesktop(create: Bool) {
-        NSApp.currentEvent?.window?.orderOut(nil)
-        m.desktop.open(create: create)
-        NSApp.activate(ignoringOtherApps: true)
-        openWindow(id: "desktop")
+        afterClosingMenu {
+            m.desktop.open(create: create)
+            m.present(.desktop)
+        }
     }
 
     @ViewBuilder private var cards: some View {
+        if m.showDemo {
+            HStack {
+                Text(L("图片切换测试 · 演示","Gallery test · Demo"))
+                Spacer()
+                Button(L("预览","Preview")) { afterClosingMenu { m.activity.preview() } }
+                Button(L("结束","End")) { m.activity.endExample() }
+            }.controlSize(.small).padding(.vertical,4)
+        }
+        if let name = m.lastTask, m.tasks.isEmpty {
+            HStack {
+                VStack(alignment:.leading,spacing:3) {
+                    Text(name + L(" · 已结束"," · Ended")).fontWeight(.medium).lineLimit(1)
+                    Text(L("测试结果请在 Agent 会话中确认","Check the test result in the agent conversation."))
+                        .font(.caption).foregroundStyle(Theme.text2)
+                }
+                Spacer()
+                IconButton(symbol:"xmark",kind:.bare,help:L("收起","Dismiss")) { m.lastTask = nil }
+            }.padding(7).background(Theme.card,in:RoundedRectangle(cornerRadius:9))
+        }
         ForEach(m.tasks) { task in
-            Button {
-                NSApp.currentEvent?.window?.orderOut(nil)
-                m.desktop.open(id:task.id)
-                NSApp.activate(ignoringOtherApps:true)
-                openWindow(id:"desktop")
-            } label: {
-                HStack(spacing:9) {
-                    ZStack {
-                        Theme.bezel
-                        if m.panelVisible { ManagedPreview(task:task,thumbnail:true) }
-                    }.frame(width:78,height:44).clipShape(RoundedRectangle(cornerRadius:6))
-                    VStack(alignment:.leading,spacing:4) {
-                        HStack { Text(task.name).fontWeight(.medium).lineLimit(1); Pill.agent }
-                        Text(task.stateLabel + " · " + task.detail).font(.system(size:11)).lineLimit(1).foregroundStyle(Theme.text2)
-                    }
-                    Spacer(minLength:0)
-                    Image(systemName:"chevron.right").foregroundStyle(Theme.text2)
-                }.padding(7).background(Theme.fill,in:RoundedRectangle(cornerRadius:10))
-            }.buttonStyle(.plain)
+            ManagedTaskCard(task:task) {
+                afterClosingMenu { m.showOverview(task) }
+            }
         }
         ForEach(m.recordings) { info in
             RecordingCard(info: info, large: m.recordings.count == 1 && standby.isEmpty) { preview(info.screen ?? info.id) }
@@ -318,7 +348,6 @@ struct RecordingCard: View {
 
 /// 一块常驻的虚拟屏（agent 用 offstage screen create 建的），没在录：能看画面、直接录、移除。
 struct StandbyCard: View {
-    @Environment(\.openWindow) private var openWindow
     @EnvironmentObject var m: AppModel
     let screen: ScreenInfo
     let preview: () -> Void
@@ -353,11 +382,11 @@ struct StandbyCard: View {
                 IconButton(symbol: "circle.fill", kind: .record, help: L("录制此虚拟屏", "Record this screen")) { m.recordScreen(screen.id) }
                     .disabled(m.busy)
                 IconButton(symbol: "eject.fill", kind: .eject, help: L("移除虚拟屏并放回窗口", "Remove the screen and put its windows back")) {
-                    NSApp.currentEvent?.window?.orderOut(nil)
-                    m.desktop.open(id: screen.id)
-                    m.desktop.prompt = .remove(screen.id)
-                    NSApp.activate(ignoringOtherApps: true)
-                    openWindow(id: "desktop")
+                    afterClosingMenu {
+                        m.desktop.open(id: screen.id)
+                        m.desktop.prompt = .remove(screen.id)
+                        m.present(.desktop)
+                    }
                 }
             }
         }

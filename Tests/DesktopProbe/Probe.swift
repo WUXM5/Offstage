@@ -13,6 +13,7 @@ struct Command: Decodable {
     var y: Double?
     var key: UInt16?
     var moving: Bool?
+    var banners: Bool?
 }
 
 func report(_ data: Report) {

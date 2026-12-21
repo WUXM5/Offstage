@@ -51,12 +51,15 @@ struct PreviewView: View {
                     .padding(.horizontal, 5).frame(height: 16)
                     .background(RoundedRectangle(cornerRadius: 4).fill(.black.opacity(0.45))).padding(7)
             }
+            if let task = m.managed(id) {
+                ActivityDetails(task:task).foregroundStyle(.white).frame(height:40)
+            }
         }
         .frame(minWidth: 360, maxWidth: .infinity, minHeight: 200, maxHeight: .infinity)
         .background(Theme.bezel)
         .overlay(RoundedRectangle(cornerRadius: corner).strokeBorder(Theme.teal.opacity(0.65), lineWidth: 1).allowsHitTesting(false))
         .ignoresSafeArea()
-        .background(WindowTuner(ratio: ratio, chrome: Self.bar, pinned: pinned))
+        .background(WindowTuner(ratio: ratio, chrome: Self.bar + (m.managed(id) == nil ? 0 : 40), pinned: pinned))
         .task {
             do {
                 if let task = m.managed(id) {

@@ -41,13 +41,27 @@ struct SettingsView: View {
                 }
 
                 group(L("给 AI Agent 用", "For AI Agents")) {
+                    row(L("命令行与 Skill","Command line and skills")) {
+                        if let connected = m.cliConnected {
+                            dot(connected,connected ? L("已连接","Connected") : L("未连接","Offline"))
+                        }
+                        Button(L("管理…","Manage…")) { m.setup.open(.tools) }.accessibilityIdentifier("settings.tools")
+                        Button(L("复制说明", "Copy Instructions")) { copySkill() }
+                    }
+                    hair
+                    row(L("任务开始时","When a task starts")) {
+                        Segments(value:$m.bannerEnabled,options:[
+                            (true,L("横幅和菜单栏","Banner and menu bar")),(false,L("仅菜单栏","Menu bar only"))])
+                        Button(L("试一下","Try it")) { m.activity.tryExample() }.disabled(!m.tasks.isEmpty)
+                            .accessibilityIdentifier("settings.demo")
+                    }
+                    hair
                     row(L("命令行", "Command Line")) {
                         pathPill("~/.local/bin/offstage")
                         status(m.cliInstalled ? .installed : .missing)
                         if !m.cliInstalled {
                             Button(L("安装", "Install")) { run { try Installer.installCLI() } }.buttonStyle(.borderedProminent)
                         }
-                        Button(L("复制说明", "Copy Instructions")) { copySkill() }
                     }
                     ForEach(Installer.targets) { t in
                         let state = m.skillStates[t.id] ?? .noAgent
@@ -81,12 +95,15 @@ struct SettingsView: View {
             .padding(.bottom, 14)
 
             HStack(spacing: 7) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 20, height: 20)
+                Button { m.setup.open(.about) } label: {
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 20, height: 20)
+                }.buttonStyle(.plain).help(L("关于 Offstage","About Offstage"))
                 Text("Offstage \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
                     .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.text).help(AppUpdater.version)
                 // 稿上写的是「已是最新版本」；这里只说确实知道的
                 Text("· " + updateLine).font(.system(size: 11.5)).foregroundStyle(readyVersion == nil ? Theme.text2 : Theme.tealInk)
                 Spacer(minLength: 0)
+                Button(L("快速设置…","Quick setup…")) { m.setup.open(.permissions) }
                 Button(L("更新记录", "Release Notes")) { showChangelog(update: false) }
                 if AppUpdater.enabled {
                     Button(L("检查更新", "Check for Updates")) { AppUpdater.shared.checkForUpdates() }
@@ -102,6 +119,7 @@ struct SettingsView: View {
         .tint(Theme.tealFill)
         .frame(width: 560)
         .fixedSize(horizontal: false, vertical: true)
+        .task { if Installer.cliInstalled { m.cliConnected = await Installer.connected() } }
         .onAppear {
             m.refreshPermissions()
             m.refreshAgentStatus()

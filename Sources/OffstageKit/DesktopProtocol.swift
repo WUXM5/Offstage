@@ -83,7 +83,7 @@ package struct DesktopRequest: Codable, Sendable {
         "acquire":["task","executable","app","follow"], "keep-alive":["idle"],
         "status":[],"position":[],"list":[],"recovery":[],"recover":["acknowledge"],"action":["id"],
         "launch":["url","x","y","width","height"],"new-window":["url","x","y","width","height"],
-        "bind":[],"attach":["pid","window","wait"],"detach":[],"prepare-exit":[],"heartbeat":[],"close":["ifIdle"],
+        "bind":[],"attach":["pid","window","wait"],"detach":[],"prepare-exit":[],"progress":["completed","total"],"heartbeat":[],"close":["ifIdle"],
         "suspend-window":["target"],"rebind":["window","previous"],
         "windows":[],"pause":[],"resume":[],"take-over":[],"give-back":[],
         "begin-action":["target","mayHide"],"end-action":["id","failed"],

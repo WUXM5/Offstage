@@ -1,11 +1,24 @@
 import AppKit
 import ScreenCaptureKit
 
+/// Steps are explicit owner reports, independent of input counts and test results.
+package struct TaskProgress: Equatable, Sendable {
+    package let completed: Int
+    package let total: Int
+
+    init(_ args: DesktopFields) throws {
+        total = try args.int("total", 1...1_000_000)
+        completed = try args.int("completed", 0...total)
+    }
+}
+
 /// Read-only projection for the local operator. No credentials or AX handles.
 package struct DesktopOverview: Identifiable, Equatable {
     package let id: String
     package let screen: String
     package let name: String
+    package let opened: Date
+    package let progress: TaskProgress?
     package let application: String
     package let phase: String
     package let generation: Int
@@ -32,7 +45,7 @@ extension DesktopService {
                 DesktopWindow(id:target.number,pid:target.pid,title:target.title.isEmpty ? "#\(target.number)" : target.title,
                     frame:target.frame.offsetBy(dx:-s.initialArea.minX,dy:-s.initialArea.minY),resizable:false)
             }
-            return DesktopOverview(id:s.id.uuidString,screen:s.screen,name:s.task,application:s.app?.localizedName ?? "",
+            return DesktopOverview(id:s.id.uuidString,screen:s.screen,name:s.task,opened:s.opened,progress:s.progress,application:s.app?.localizedName ?? "",
                 phase:s.gate.phase.rawValue,generation:s.gate.generation,
                 layout:DesktopLayout(area:s.initialArea,windows:windows,temporary:true,arrangement:nil),
                 point:s.device?.position,lastAction:s.lastAction,reason:s.gate.reason,

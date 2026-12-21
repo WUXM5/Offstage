@@ -38,6 +38,7 @@ final class DesktopState: ObservableObject {
     @Published var prompt: DesktopPrompt?
     @Published var focused: Int?
     @Published var expanded = false
+    @Published private(set) var closing: Set<Int> = []
     @Published private(set) var local: [WindowInfo] = []
     @Published private(set) var thumbs: [Int: NSImage] = [:]
     @Published private(set) var layout: DesktopLayout?
@@ -179,6 +180,29 @@ final class DesktopState: ObservableObject {
             thumbs = thumbs.filter { ids.contains($0.key) }.merging(shots.mapValues {
                 NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height))
             }) { $1 }
+        }
+    }
+
+    func closeWindow(_ window: WindowInfo) {
+        guard current == nil, prompt == nil, !model.busy, !model.unavailableWindows.contains(window.id),
+              local.contains(window), closing.insert(window.id).inserted else { return }
+        let origin = NSApp.keyWindow
+        model.notice = nil
+        Task {
+            defer { closing.remove(window.id); reload() }
+            do {
+                try await Task.detached(priority:.userInitiated) { try Windows.closeWindow(window) }.value
+                // Keep the row until the original app actually closes its window.
+                try? await Task.sleep(for:.milliseconds(260))
+                guard visible, current == nil, NSApp.isActive, let origin, NSApp.keyWindow === origin,
+                      !model.unavailableWindows.contains(window.id),
+                      let item = try? Windows.find(WindowQuery(id:window.id)),
+                      Windows.pid(of:item) == window.pid,
+                      AX.children(item).contains(where: { AX.role($0) == kAXSheetRole }) else { return }
+                // Only the user-initiated close can reveal the native save sheet.
+                AXUIElementPerformAction(item,kAXRaiseAction as CFString)
+                NSRunningApplication(processIdentifier:window.pid)?.activate()
+            } catch { model.notice = error.localizedDescription }
         }
     }
 
