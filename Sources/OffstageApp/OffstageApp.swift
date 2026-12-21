@@ -140,7 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// Folded O, agent task count, or recording status.
+/// Offstage mark, agent task count, or recording status.
 enum StatusIcon {
     enum State: Equatable {
         case idle(warn: Bool)
@@ -154,7 +154,7 @@ enum StatusIcon {
         case .idle(let warn):
             return glyph(warn: warn)
         case .recording(let time, let withAgent):
-            let img = pill(text: time, spark: withAgent, personal: true)
+            let img = pill(text: time, personal: true, withAgent: withAgent)
             img.accessibilityDescription = withAgent
                 ? L("Offstage 正在录制，另有 Agent 任务", "Offstage is recording with agent activity")
                 : L("Offstage 正在录制", "Offstage is recording")
@@ -162,7 +162,7 @@ enum StatusIcon {
         case .tasks(let n, let running, let recording):
             return taskPill(n, running: running, recording: recording)
         case .agent(let n):
-            let img = pill(text: "\(n)", spark: true)
+            let img = pill(text: "\(n)", personal: false)
             img.accessibilityDescription = L("agent 正在用 Offstage 录制", "An agent is recording with Offstage")
             return img
         }
@@ -174,32 +174,30 @@ enum StatusIcon {
         defer { ctx.restoreGState() }
         ctx.translateBy(x: rect.minX, y: rect.minY)
         ctx.scaleBy(x: rect.width / 20, y: rect.height / 20)
-        ctx.setFillColor(color.cgColor)
-        for _ in 0..<2 {
-            ctx.move(to: CGPoint(x: 2.3, y: 14.2))
-            ctx.addQuadCurve(to: CGPoint(x: 1.4,y: 10.7),control: CGPoint(x: 1.4,y: 12.6))
-            ctx.addLine(to: CGPoint(x: 1.4,y: 8.9))
-            ctx.addCurve(to: CGPoint(x: 8.9,y: 1.4),control1: CGPoint(x: 1.4,y: 4.4),control2: CGPoint(x: 4.4,y: 1.4))
-            ctx.addLine(to: CGPoint(x: 11.2,y: 1.4))
-            ctx.addQuadCurve(to: CGPoint(x: 17.1,y: 4.5),control: CGPoint(x: 15.2,y: 1.4))
-            ctx.addLine(to: CGPoint(x: 12.6,y: 7))
-            ctx.addQuadCurve(to: CGPoint(x: 10.7,y: 6.4),control: CGPoint(x: 12,y: 6.4))
-            ctx.addLine(to: CGPoint(x: 9.3,y: 6.4))
-            ctx.addQuadCurve(to: CGPoint(x: 6.4,y: 9.3),control: CGPoint(x: 6.4,y: 6.4))
-            ctx.addLine(to: CGPoint(x: 6.4,y: 11.9))
-            ctx.closePath()
-            ctx.fillPath()
-            ctx.translateBy(x:20,y:20)
-            ctx.scaleBy(x:-1,y:-1)
-        }
+        // 20-point template. Leave a transparent gap where the window crosses the disc.
+        color.setFill()
+        let disc = NSBezierPath()
+        disc.appendArc(withCenter: NSPoint(x: 8.296, y: 11.598), radius: 6.5,
+                       startAngle: -91.28, endAngle: -7.5, clockwise: true)
+        disc.line(to: NSPoint(x: 11.1, y: 10.75))
+        disc.appendArc(withCenter: NSPoint(x: 11.1, y: 7.8), radius: 2.95,
+                       startAngle: 90, endAngle: 180)
+        disc.close()
+        disc.fill()
+
+        color.setStroke()
+        let window = NSBezierPath(roundedRect: NSRect(x: 10, y: 3.3, width: 7.8, height: 5.6),
+                                  xRadius: 1.3, yRadius: 1.3)
+        window.lineWidth = 1.4
+        window.stroke()
     }
 
     private static func glyph(warn: Bool) -> NSImage {
         let img = NSImage(size: NSSize(width: 19, height: 18), flipped: true) { _ in
             mark(in: NSRect(x: 0, y: 0, width: 18, height: 18),color: warn ? .labelColor : .black)
             if warn {
-                NSColor(hex: 0xF9AC29).setFill()
-                NSBezierPath(ovalIn:NSRect(x:13,y:0,width:6,height:6)).fill()
+                NSColor(hex: 0xFFAE28).setFill()
+                NSBezierPath(ovalIn: NSRect(x: 13.5, y: 0, width: 5.5, height: 5.5)).fill()
             }
             return true
         }
@@ -224,14 +222,16 @@ enum StatusIcon {
         return img
     }
 
-    private static func pill(text: String, spark: Bool, personal: Bool = false) -> NSImage {
+    private static func pill(text: String, personal: Bool, withAgent: Bool = false) -> NSImage {
         let label = NSAttributedString(string: text, attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold), .foregroundColor: NSColor.white,
         ])
-        let star = NSAttributedString(string: "✦", attributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: personal ? NSColor.white : NSColor(hex: 0x67E8F9)])
-        let lead = spark ? star.size().width + 4 : 0
+        let star = NSAttributedString(string: "✦", attributes: [
+            .font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.white,
+        ])
+        let lead: CGFloat = personal ? (withAgent ? star.size().width + 4 : 0) : 17
         let width = ceil(7 + lead + 6 + 4 + label.size().width + 8)
-        let img = NSImage(size: NSSize(width: width, height: 18), flipped: false) { rect in
+        let img = NSImage(size: NSSize(width: width, height: 18), flipped: true) { rect in
             let shape = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 8.5, yRadius: 8.5)
             NSColor(hex: personal ? 0xDC2626 : 0x151B22).setFill()
             shape.fill()
@@ -239,8 +239,8 @@ enum StatusIcon {
                 NSColor(hex: 0x0897B8).setStroke()
                 shape.lineWidth = 1
                 shape.stroke()
-            }
-            if spark {
+                mark(in: NSRect(x: 6, y: 2, width: 14, height: 14), color: NSColor(hex: 0xAFE6FF))
+            } else if withAgent {
                 star.draw(at: NSPoint(x: 7, y: (18 - star.size().height) / 2))
             }
             (personal ? NSColor.white : NSColor(hex: 0xEF4444)).setFill()

@@ -283,7 +283,7 @@ struct QuickSetup: View {
             }
         } else {
             card {
-                lesson(1,L("打开菜单栏中的 Offstage","Open Offstage in the menu bar"),L("点 O 图标，选择一个应用窗口。","Click the O icon and choose an app window."))
+                lesson(1,L("打开菜单栏中的 Offstage","Open Offstage in the menu bar"),L("点击 Offstage 图标，选择一个应用窗口。","Click the Offstage icon and choose an app window."))
                 Divider()
                 lesson(2,L("点击「录制」","Click Record"),L("窗口会移到虚拟屏，点缩略图就能预览。","The window moves to a virtual display. Click its thumbnail to watch."))
                 Divider()
@@ -371,8 +371,11 @@ struct QuickSetup: View {
             icon.frame(width:160,height:160)
             Text(verbatim:"Offstage").font(.system(size:25,weight:.bold))
             Text(L("给 Agent 一张独立的虚拟桌面","A separate virtual desktop for your agent")).foregroundStyle(Theme.text2)
-            Label(L("菜单栏应用 · macOS","Menu bar app · macOS"),systemImage:"menubar.rectangle")
-                .font(.caption).foregroundStyle(Theme.text2)
+            HStack(spacing: 5) {
+                Image(nsImage: StatusIcon.image(.idle(warn: false))).accessibilityHidden(true)
+                Text(L("菜单栏应用 · macOS", "Menu bar app · macOS"))
+            }
+            .font(.caption).foregroundStyle(Theme.text2)
             Button(L("返回","Back")) { controller.backFromAbout() }.keyboardShortcut(.defaultAction)
         }.padding(.top,16)
     }

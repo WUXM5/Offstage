@@ -89,7 +89,7 @@ When the space is not open on screen, Offstage opens it in its own window: it br
 ## What the user will notice
 
 - The recorded window leaves their screen for the duration of the recording and comes back to the same place afterwards. Tell the user before you record a window they are looking at.
-- While only you are recording, Offstage's menu bar icon is a dark pill with ✦ and the number of recordings (a red pill with a timer when the user records). Offstage's panel shows each recording as a card with a live picture, marks yours "✦ Agent", and lets the user stop it or open a floating monitor window. Display Overview opens in View mode for an Agent recording. A confirmation is required before the user can control that recording. When a recording ends, the panel shows the finished video.
+- While only you are recording, Offstage's menu bar icon is a dark pill with the Offstage icon, a red dot and the number of recordings (a red pill with a timer when the user records). Offstage's panel shows each recording as a card with a live picture, marks yours "✦ Agent", and lets the user stop it or open a floating monitor window. Display Overview opens in View mode for an Agent recording. A confirmation is required before the user can control that recording. When a recording ends, the panel shows the finished video.
 - Only ego lite draws an agent cursor. In other apps the video shows no pointer unless your automation tool draws one.
 - A window Offstage opened or restored for the recording is minimized to the Dock afterwards.
 
