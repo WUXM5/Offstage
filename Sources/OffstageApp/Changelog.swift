@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.8.0", month: 12, day: 22, items: [
+            .init(title: L("Agent 抢不走你的键盘", "Your keyboard stays yours"),
+                  detail: L("任务运行时，它打开的应用跳不到前台，也收不到你打的字。任务结束后恢复正常。",
+                            "While a task runs, the apps it opens can't jump to the front or receive what you type. They work normally again when it ends.")),
+            .init(title: L("所有画面都在一个窗口里", "Everything in one window"),
+                  detail: L("虚拟屏和 Agent 任务放在一起看。点画面放大，也能缩成小窗放在一边，不影响你打字。",
+                            "Watch your virtual displays and agent tasks side by side. Click a picture to enlarge it, or shrink it to a small window that never takes your keyboard.")),
+            .init(title: L("任务结束时停顿更短", "Shorter pauses when a task ends"),
+                  detail: L("虚拟屏撤走时，打字的停顿比以前短。接入虚拟屏时仍可能停顿一下。",
+                            "Typing pauses for less time when a virtual display goes away. You may still notice a short pause when one connects.")),
+        ]),
         ReleaseNote(version: "0.7.2", month: 12, day: 21, items: [
             .init(title: L("拖动只读预览", "Move the read-only preview"),
                   detail: L("拖动标题栏、画面或底栏就能移开预览窗，同时还能在原窗口打字。",
