@@ -10,11 +10,16 @@ enum Installer {
         /// 有其中任何一个目录，就算这台机器在用这个 agent
         let detect: [String]
         var id: String { dir }
-        var file: URL { home.appendingPathComponent("\(dir)/offstage/SKILL.md") }
-        var label: String { "~/\(dir)/offstage" }
+        var file: URL { home.appendingPathComponent("\(dir)/\(skill)/SKILL.md") }
+        /// 0.8.0 以前装在这里
+        var oldFile: URL { home.appendingPathComponent("\(dir)/offstage/SKILL.md") }
+        var label: String { "~/\(dir)/\(skill)" }
     }
 
     enum State { case installed, missing, noAgent }
+
+    /// Skill 的目录名，和 SKILL.md 里的 name 一致。Codex 默认只给模型看名字，不给描述，用途要写在名字里。
+    static let skill = "offstage-virtual-screen-for-ui-checks"
 
     /// Claude Code 读 ~/.claude/skills；Codex、pi 都读 ~/.agents/skills（2026-12-04 查过 codex 0.173、pi 的代码）。
     static let targets = [
@@ -68,6 +73,17 @@ enum Installer {
         if try fm.contentsOfDirectory(atPath: folder.path).isEmpty { try fm.removeItem(at: folder) }
     }
 
+    /// 改名后把旧目录里的那一份换成新名字。先写好新的再删旧的；旧的是链接时两头都不动。
+    static func moveSkill(from old: URL, to new: URL, text: String) throws {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: old.path),
+              ![old.deletingLastPathComponent(), old].contains(where: { (try? fm.destinationOfSymbolicLink(atPath: $0.path)) != nil })
+        else { return }
+        try fm.createDirectory(at: new.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: new, atomically: true, encoding: .utf8)
+        try removeSkill(old)
+    }
+
     static func writeTools(link: URL, executable: URL, skills: [URL], text: String?) throws {
         let fm = FileManager.default
         guard fm.isExecutableFile(atPath: executable.path), skills.isEmpty || text?.isEmpty == false else {
@@ -117,6 +133,7 @@ enum Installer {
     /// 启动时把已经装过的说明换成这一版 App 自带的，App 更新后 agent 读到的说明跟着更新。
     static func syncInstalledSkills() {
         guard let text = skillText() else { return }
+        for t in targets { try? moveSkill(from: t.oldFile, to: t.file, text: text) }
         for t in targets where state(t) == .installed {
             if (try? String(contentsOf: t.file, encoding: .utf8)) != text {
                 try? text.write(to: t.file, atomically: true, encoding: .utf8)

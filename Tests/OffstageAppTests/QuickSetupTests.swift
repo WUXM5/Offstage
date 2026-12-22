@@ -54,6 +54,32 @@ struct QuickSetupTests {
         #expect(fm.fileExists(atPath:skill.path) && fm.fileExists(atPath:link.path))
     }
 
+    @Test func renamedSkillReplacesTheOldFolderOnce() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at:root) }
+        let old = root.appendingPathComponent("a/offstage/SKILL.md")
+        let new = root.appendingPathComponent("a/\(Installer.skill)/SKILL.md")
+        // 没装过：什么都不建
+        try Installer.moveSkill(from:old,to:new,text:"new")
+        #expect(!fm.fileExists(atPath:root.path))
+        try fm.createDirectory(at:old.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try Data("old".utf8).write(to:old)
+        try Installer.moveSkill(from:old,to:new,text:"new")
+        #expect(try String(contentsOf:new,encoding:.utf8) == "new")
+        #expect(!fm.fileExists(atPath:old.deletingLastPathComponent().path))
+        // 旧目录是链接：两头都不动，也不另装一份
+        let mine = root.appendingPathComponent("mine"), link = root.appendingPathComponent("b/offstage")
+        try fm.createDirectory(at:mine,withIntermediateDirectories:true)
+        try Data("mine".utf8).write(to:mine.appendingPathComponent("SKILL.md"))
+        try fm.createDirectory(at:link.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try fm.createSymbolicLink(at:link,withDestinationURL:mine)
+        let other = root.appendingPathComponent("b/\(Installer.skill)/SKILL.md")
+        try Installer.moveSkill(from:link.appendingPathComponent("SKILL.md"),to:other,text:"new")
+        #expect(!fm.fileExists(atPath:other.path))
+        #expect(try String(contentsOf:mine.appendingPathComponent("SKILL.md"),encoding:.utf8) == "mine")
+    }
+
     @Test func missingBundleFilesCannotReportSuccess() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let link = root.appendingPathComponent("test")

@@ -42,7 +42,7 @@ Click the menu bar icon, click a window, and click **Record**. Stop from the sam
 
 ## For AI agents
 
-Install the command and skills when you first open Offstage or in **Settings → Agent**. Offstage links `~/.local/bin/offstage` and copies its skill to `~/.claude/skills/offstage` for Claude Code and `~/.agents/skills/offstage` for Codex and pi. Start a new agent session to load the skill.
+Install the command and skills when you first open Offstage or in **Settings → Agent**. Offstage links `~/.local/bin/offstage` and copies its skill to `~/.claude/skills/offstage-virtual-screen-for-ui-checks` for Claude Code and `~/.agents/skills/offstage-virtual-screen-for-ui-checks` for Codex and pi. The skill was named `offstage` up to 0.8.0, and the app moves an installed copy to the new name. Start a new agent session to load the skill.
 
 Record a window:
 
