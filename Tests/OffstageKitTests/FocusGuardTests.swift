@@ -78,4 +78,20 @@ struct FocusGuardTests {
         peer.endedAt = 1
         #expect(service.focusRules.isEmpty)
     }
+
+    @Test func theListIsFilledBeforeADisplayConnectsAndClearedBeforeItLeaves() {
+        let service = DesktopService(recorder: Recorder())
+        let peer = URL(fileURLWithPath: "/usr/bin/true"), opened = Date()
+        service.expected = .init(path: peer.path, since: opened.timeIntervalSince1970)
+        let before = service.focusRules
+        #expect(!before.isEmpty)
+        let s = DesktopSession(id: UUID(), name: "t", screen: "s1", display: 17, area: .zero, borrowed: false, scope: .peer(peer),
+            follow: false, title: nil, existing: [], ttl: 90, opened: opened, now: 0)
+        service.sessions[s.id] = s
+        service.expected = nil
+        // No second round of calls once the display is there.
+        #expect(service.focusRules == before)
+        s.vacated = true
+        #expect(service.focusRules.isEmpty && s.endedAt == nil)
+    }
 }

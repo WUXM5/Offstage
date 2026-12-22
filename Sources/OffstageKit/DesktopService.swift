@@ -11,6 +11,8 @@ package final class DesktopService {
     let recorder: Recorder
     let store: DesktopStore
     let focus = FocusGuard()
+    /// The peer of a session whose display is still being connected.
+    var expected: FocusRules.Program?
     var sessions: [UUID: DesktopSession] = [:]
     var reservations: [UUID: DesktopReservation] = [:]
     var lastTransition: DesktopValue?
@@ -323,6 +325,13 @@ package final class DesktopService {
         try requireIdleIfRequested(cmd)
         allocating = true
         defer { allocating = false }
+        // Fill the list first. The calls compete with every app that is
+        // adapting to a new display.
+        if case .peer(let url) = scope, reserved.isEmpty {
+            expected = .init(path: url.path, since: opened.timeIntervalSince1970)
+            await syncFocus()
+        }
+        defer { expected = nil }
         let before = DesktopTransition()
         let screen = try await recorder.reserveDesktop(id, loan: loan, width: width, height: height)
         lastTransition = before.measure("reserve")

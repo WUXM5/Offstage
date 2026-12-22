@@ -371,7 +371,8 @@ extension DesktopService {
     /// person to act in the app itself.
     var focusRules: FocusRules {
         var rules = FocusRules()
-        for s in sessions.values where s.endedAt == nil && s.gate.phase != .attention {
+        if let expected { rules.programs.insert(expected) }
+        for s in sessions.values where s.endedAt == nil && !s.vacated && s.gate.phase != .attention {
             let program: URL?
             switch s.scope {
             case .borrow: continue
@@ -386,6 +387,6 @@ extension DesktopService {
 
     func syncFocus() async {
         await focus.apply(focusRules)
-        if reservations.isEmpty && !sessions.values.contains(where: { $0.endedAt == nil }) { focus.stop() }
+        if expected == nil && reservations.isEmpty && !sessions.values.contains(where: { $0.endedAt == nil }) { focus.stop() }
     }
 }

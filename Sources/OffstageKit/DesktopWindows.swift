@@ -407,6 +407,10 @@ extension DesktopService {
                 try item.finish(s.id, clean: clean, now: now)
                 result["reusable"] = .bool(clean)
             } else {
+                // Clearing the list takes one call per running app. While a
+                // display disconnects, those calls hold up every other app.
+                s.vacated = true
+                await syncFocus()
                 let before = DesktopTransition()
                 try await recorder.returnDesktop(s.screen, owner: s.id, borrowed: s.borrowed)
                 lastTransition = before.measure("release")

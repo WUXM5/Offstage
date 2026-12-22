@@ -12,6 +12,8 @@ public final class VirtualScreen {
     /// 在用的序列号。同时有几块虚拟屏时各用一个；用完还回来，只录一段时一直是 1，
     /// 系统按序列号记显示器排列，不会越记越多。
     private static var serials: Set<UInt32> = []
+    /// 上一次接上或撤掉虚拟屏的时刻
+    private static var changed: ContinuousClock.Instant?
 
     /// width × height 是点；按 2 倍像素出画面。
     public convenience init(width w: Int, height h: Int) async throws {
@@ -19,6 +21,9 @@ public final class VirtualScreen {
     }
 
     init(width w: Int, height h: Int, isolatedTrial: Bool, agent: Bool = false) async throws {
+        // 每接撤一次，所有应用都要适应约半秒。挨得太近会叠在一起，前台应用卡得更久（2026-12-22 宿主实测：
+        // 相隔 0.6 秒最长卡 0.6–1.2 秒，相隔 1 秒卡 0.5–0.65 秒）。用户自己点的录制不等。
+        if agent, let last = Self.changed { try await Task.sleep(until: last + .seconds(1)) }
         let before = Self.origins()
         // The OS can restore a user's hidden windows on a familiar display.
         // Never borrow the identity of a normal recording screen for an isolated test.
@@ -52,7 +57,6 @@ public final class VirtualScreen {
         let s = CGVirtualDisplaySettings()
         s.hiDPI = 1
         s.modes = [CGVirtualDisplayMode(width: UInt(w), height: UInt(h), refreshRate: 60)]
-        guard vd.apply(s) else { throw OffstageError(L("虚拟显示器设置分辨率失败", "Could not set the virtual display's resolution")) }
         let id = vd.displayID
         display = vd
         displayID = id
@@ -60,12 +64,17 @@ public final class VirtualScreen {
         Self.serials.insert(serial)
         Self.live.add(self)
         Self.watchDisplays()
+        Self.changed = .now
+        guard await Self.apply(s, to: vd) else {
+            remove()
+            throw OffstageError(L("虚拟显示器设置分辨率失败", "Could not set the virtual display's resolution"))
+        }
         Self.refreshFence()
         guard await waitUntil(5, { CGDisplayBounds(id).width > 0 }) else {
             remove()
             throw OffstageError(L("虚拟显示器没有上线", "The virtual display did not come online"))
         }
-        Self.ensureHiDPI(id, width: w, height: h)
+        await Self.ensureHiDPI(id, width: w, height: h)
         _ = await waitUntil(3) { CGDisplayCopyDisplayMode(id)?.pixelWidth == w * 2 }
         await moveAside(restoring: before)
         if agent {
@@ -82,6 +91,26 @@ public final class VirtualScreen {
             throw DesktopError("POINTER_GUARD_UNAVAILABLE")
         }
         ready = true
+    }
+
+    // 屏幕上线、改排列时，窗口服务要等每个登记了显示器回调的应用回话，最多等 0.25 秒，其间整台机器收不到按键。
+    // 在主线程上调用，主线程就卡在这里回不了话，等的正是自己（2026-12-22 宿主日志，每次接屏都超时）。
+    private nonisolated static func apply(_ settings: CGVirtualDisplaySettings, to display: CGVirtualDisplay) async -> Bool {
+        nonisolated(unsafe) let settings = settings, display = display
+        return await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async { done.resume(returning: display.apply(settings)) }
+        }
+    }
+
+    private nonisolated static func configure(_ option: CGConfigureOption, _ change: @escaping @Sendable (CGDisplayConfigRef?) -> Void) async -> Bool {
+        await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async {
+                var cfg: CGDisplayConfigRef?
+                guard CGBeginDisplayConfiguration(&cfg) == .success else { return done.resume(returning: false) }
+                change(cfg)
+                done.resume(returning: CGCompleteDisplayConfiguration(cfg, option) == .success)
+            }
+        }
     }
 
     public nonisolated var bounds: CGRect { CGDisplayBounds(displayID) }
@@ -106,6 +135,7 @@ public final class VirtualScreen {
     public func remove() {
         guard display != nil else { return }
         display = nil
+        Self.changed = .now
         Self.serials.remove(serial)
         Self.live.remove(self)
         Self.refreshFence()
@@ -155,14 +185,13 @@ public final class VirtualScreen {
             .max(by: { $0.maxX + $0.maxY < $1.maxX + $1.maxY }) else { return }
         let target = CGPoint(x: last.maxX, y: last.maxY)
         if online[displayID] == target && keep.allSatisfy({ online[$0.key] == $0.value }) { return }
-        var cfg: CGDisplayConfigRef?
-        guard CGBeginDisplayConfiguration(&cfg) == .success else { return }
-        for (id, o) in keep { CGConfigureDisplayOrigin(cfg, id, Int32(o.x), Int32(o.y)) }
-        CGConfigureDisplayOrigin(cfg, displayID, Int32(target.x), Int32(target.y))
-        // 系统按显示器组合记排列；记下这个摆法，下次建屏、插拔显示器时一开始就不挤
-        guard CGCompleteDisplayConfiguration(cfg, isolatedTrial ? .forSession : .permanently) == .success else { return }
-        Self.refreshFence()
         let id = displayID
+        // 系统按显示器组合记排列；记下这个摆法，下次建屏、插拔显示器时一开始就不挤
+        guard await Self.configure(isolatedTrial ? .forSession : .permanently, { cfg in
+            for (id, o) in keep { CGConfigureDisplayOrigin(cfg, id, Int32(o.x), Int32(o.y)) }
+            CGConfigureDisplayOrigin(cfg, id, Int32(target.x), Int32(target.y))
+        }) else { return }
+        Self.refreshFence()
         _ = await waitUntil(3) { CGDisplayBounds(id).origin == target }
     }
 
@@ -223,14 +252,11 @@ public final class VirtualScreen {
     }
 
     /// 系统没自动选 2 倍模式时，手动切到「w×h 点、2w×2h 像素」那一档。
-    static func ensureHiDPI(_ id: CGDirectDisplayID, width w: Int, height h: Int) {
+    static func ensureHiDPI(_ id: CGDirectDisplayID, width w: Int, height h: Int) async {
         if let m = CGDisplayCopyDisplayMode(id), m.width == w, m.pixelWidth == w * 2 { return }
         let opts = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
         let modes = (CGDisplayCopyAllDisplayModes(id, opts) as? [CGDisplayMode]) ?? []
         guard let m = modes.first(where: { $0.width == w && $0.height == h && $0.pixelWidth == w * 2 }) else { return }
-        var cfg: CGDisplayConfigRef?
-        CGBeginDisplayConfiguration(&cfg)
-        CGConfigureDisplayWithDisplayMode(cfg, id, m, nil)
-        CGCompleteDisplayConfiguration(cfg, .forSession)
+        _ = await configure(.forSession) { CGConfigureDisplayWithDisplayMode($0, id, m, nil) }
     }
 }

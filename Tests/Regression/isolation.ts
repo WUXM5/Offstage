@@ -299,6 +299,17 @@ async function crash(service: Probe) {
 	log("recovered", { wardens: 0 });
 }
 
+/** WindowServer halts all input for 250 ms when the process connecting a display does not answer its notice. */
+function unanswered(pid: number) {
+	const found = spawnSync("/usr/bin/log", ["show", "--last", "10m", "--style", "compact", "--predicate",
+		`process == "WindowServer" AND eventMessage CONTAINS "second wait for reply"`], { encoding: "utf8" });
+	assert.equal(found.status, 0);
+	const waits = new Map<string, number[]>();
+	for (const [, at, owner] of found.stdout.matchAll(/^(\S+ \S+) .*Timed out.*PID (\d+)\)/gm)) waits.set(at, [...waits.get(at) ?? [], Number(owner)]);
+	// When everyone misses the deadline, the whole guest stalled.
+	return [...waits.values()].filter(owners => owners.includes(pid) && owners.length < 4).length;
+}
+
 async function idle() {
 	const active = await seat();
 	await delay(2600);
@@ -572,7 +583,9 @@ try {
 	if (process.argv[3] !== "crash") {
 		const report = rpc("list");
 		assert.equal(report.sessions.length + report.reservations.length + report.pixels + rpc("recovery").pending.length, 0);
-		log("clean", { released: true });
+		const waits = unanswered(service.pid);
+		log("clean", { released: true, unanswered: waits });
+		assert.equal(waits, 0);
 	}
 } finally {
 	for (const close of [...pending].reverse()) await close();

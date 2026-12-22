@@ -580,6 +580,8 @@ public final class Recorder {
             guard !self.stages.contains(where:{ $0.agent != nil && !$0.parked }) else { return }
             let physical = VirtualScreen.origins().filter { CGDisplayVendorNumber($0.key) != 0x7664 }
             let idle = self.stages.reversed().filter(\.parked)
+            // Disconnect them together, so that every app adapts once.
+            for item in idle where item.placed.isEmpty { item.display.remove() }
             for item in idle {
                 await self.remove(item)
                 if let id = item.agent { self.desktopBudget.release(id) }

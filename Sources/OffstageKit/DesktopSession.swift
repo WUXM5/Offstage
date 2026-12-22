@@ -222,6 +222,8 @@ final class DesktopSession {
     var scanning = false
     /// From just before the app starts until its process is known.
     var launching = false
+    /// Its app has quit and its windows are back. Only the display is left.
+    var vacated = false
     var device: VirtualInput?
     var pointerTarget: String?
     var stream: DesktopFeed?
