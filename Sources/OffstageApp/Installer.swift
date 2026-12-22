@@ -56,6 +56,18 @@ enum Installer {
         try writeTools(link: cliLink, executable: cliTarget, skills: selected.map(\.file), text: skillText())
     }
 
+    /// 只撤自己放进去的那一份。目录或文件是链接时不动：删了会伤到链接另一头。
+    static func remove(_ t: Target) throws { try removeSkill(t.file) }
+
+    static func removeSkill(_ file: URL) throws {
+        let fm = FileManager.default, folder = file.deletingLastPathComponent()
+        for path in [folder.path, file.path] where (try? fm.destinationOfSymbolicLink(atPath: path)) != nil {
+            throw OffstageError(L("\(path) 是一个链接，没有删除。", "\(path) is a link. Left it untouched."))
+        }
+        try fm.removeItem(at: file)
+        if try fm.contentsOfDirectory(atPath: folder.path).isEmpty { try fm.removeItem(at: folder) }
+    }
+
     static func writeTools(link: URL, executable: URL, skills: [URL], text: String?) throws {
         let fm = FileManager.default
         guard fm.isExecutableFile(atPath: executable.path), skills.isEmpty || text?.isEmpty == false else {

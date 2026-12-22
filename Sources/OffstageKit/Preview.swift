@@ -29,6 +29,9 @@ public final class Preview: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
 
     public override init() {}
 
+    // 配置只记指针、不持有颜色，临时建的会在复制配置时崩（macOS 27.2 实测）
+    private static let night = CGColor(srgbRed: 0x26 / 255, green: 0x36 / 255, blue: 0x4E / 255, alpha: 1)
+
     private static func config(_ source: PreviewSource, fps: Int, width: Int?) -> SCStreamConfiguration {
         let k = width.map { CGFloat($0) / source.size.width } ?? 1
         let cfg = SCStreamConfiguration()
@@ -37,6 +40,8 @@ public final class Preview: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         cfg.height = Int(source.size.height * k)
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
         cfg.showsCursor = source.showsCursor
+        // 只采某个应用时，桌面那部分没有画面：垫夜蓝，不留纯黑
+        cfg.backgroundColor = night
         return cfg
     }
 
@@ -58,11 +63,12 @@ public final class Preview: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
 
     /// 截一张当前画面垫着。采集那一路只在画面有变化时才来帧：画面不动、又正赶上刚开始录，可能一帧都等不到
     /// （2026-12-06 虚拟机里面板上的小画面一直黑过）。已经来过帧、或者已经停了，就不动。
-    @MainActor
-    public func seed(_ source: PreviewSource, width: Int? = nil) async {
-        guard let owner = stream, !live, !Task.isCancelled else { return }
+    @MainActor @discardableResult
+    public func seed(_ source: PreviewSource, width: Int? = nil) async -> CGImage? {
+        guard let owner = stream, !live, !Task.isCancelled else { return nil }
         let still = try? await SCScreenshotManager.captureImage(contentFilter: source.filter, configuration: Self.config(source, fps: 1, width: width))
         if let still, stream === owner, !live { layer.contents = still }
+        return still
     }
 
     @MainActor

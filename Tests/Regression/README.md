@@ -21,7 +21,7 @@ node Tests/Regression/isolation.ts .build/release reuse /System/Applications/Tex
 node Tests/Regression/isolation.ts .build/release reuse "/Applications/Google Chrome.app"
 ```
 
-For banner and focus tests, run the installed build in a disposable VM with permissions and setup complete and no active tasks. Select **Banner and menu bar** for the first command and **Menu bar only** for the second. Both generate foreground keystrokes, pointer movements and drags. The tests check the active app, input delivery, actual banner windows and sampled pixels in the foreground fixture.
+For banner and focus tests, run the installed build in a disposable VM with permissions and setup complete and no active tasks. In Settings → Agent, turn **Tell me when a task starts** on for the first command and off for the second. Both generate foreground keystrokes, pointer movements and drags. The tests check the active app, input delivery, actual banner windows and sampled pixels in the foreground fixture.
 
 ```bash
 node Tests/Regression/run.ts .build/release banners /Applications/Offstage.app/Contents/Helpers/offstage

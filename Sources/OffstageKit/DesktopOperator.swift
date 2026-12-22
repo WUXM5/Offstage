@@ -34,7 +34,7 @@ package struct DesktopOverview: Identifiable, Equatable {
 }
 
 extension DesktopService {
-    package enum OperatorAction { case pause, takeOver, leave, handBack, stop, record, finishMovie }
+    package enum OperatorAction { case pause, takeOver, leave, handBack, stop, record, finishMovie, bringHere }
 
     package var overview: [DesktopOverview] {
         sessions.values.filter { $0.endedAt == nil }.sorted { $0.opened < $1.opened }.map { s in
@@ -97,6 +97,7 @@ extension DesktopService {
         case .handBack:
             if s.gate.phase == .manual { leave(item) }
             try resume(s,human:true)
+        case .bringHere: try bringHere(s)
         case .stop:
             return try await close(s)["movie"]?.text
         case .record:
@@ -115,6 +116,22 @@ extension DesktopService {
             return result["movie"]?.text
         }
         return nil
+    }
+
+    /// Cleanup stopped because the app is still open, usually on a save dialog.
+    /// Dialogs never receive forwarded input, so put its windows on the user's
+    /// screen and let them answer there. Cleanup is retried afterwards.
+    private func bringHere(_ s: DesktopSession) throws {
+        guard s.gate.phase == .attention, let app = s.app, let pid = s.scopePID, ProcessBirth(pid) == s.process,
+              let real = NSScreen.screens.first(where: { !VirtualScreen.owns($0) }) else { throw DesktopError("CONTROL_REVOKED") }
+        let top = NSScreen.screens[0].frame.maxY, room = real.visibleFrame
+        for target in s.targets.values where ProcessBirth(target.pid) == target.birth && Windows.id(of: target.element) == target.number {
+            guard let frame = AX.frame(target.element) else { continue }
+            var origin = CGPoint(x: room.midX - min(frame.width, room.width) / 2, y: top - room.maxY + max(0, (room.height - frame.height) / 3))
+            if let value = AXValueCreate(.cgPoint, &origin) { AX.set(target.element, kAXPositionAttribute, value) }
+            AXUIElementPerformAction(target.element, kAXRaiseAction as CFString)
+        }
+        app.activate()
     }
 
     /// Local events are scoped through the same process/window binding as agent

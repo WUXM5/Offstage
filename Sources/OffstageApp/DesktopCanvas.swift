@@ -10,6 +10,8 @@ struct DesktopCanvas: View {
     @State private var preview = Preview()
     @State private var error: String?
     @State private var ready = false
+    /// 指针下面的窗口，只看不操作时角上出现「放回」
+    @State private var under: DesktopWindow?
 
     var body: some View {
         GeometryReader { geo in
@@ -19,38 +21,35 @@ struct DesktopCanvas: View {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.white).padding()
                 } else if ready {
                     if layout.windows.isEmpty {
-                        VStack(spacing: 7) {
-                            Image(systemName: "macwindow.on.rectangle").font(.system(size: 27))
-                            Text(control ? L("把本机窗口拖到这里", "Drag a Mac window here") : L("双击进入操作", "Double-click to control"))
-                                .font(.system(size: 15, weight: .semibold))
-                            if control { Text(L("也可以点左侧的窗口移入", "Or click a window in the sidebar")) }
+                        VStack(spacing: 8) {
+                            Image(systemName: "macwindow.on.rectangle").font(.system(size: 26))
+                            Text(L("还没有窗口", "No windows yet"))
                         }
-                        .padding(17).foregroundStyle(.white).background(.black.opacity(0.42), in: RoundedRectangle(cornerRadius: 13))
-                        .allowsHitTesting(false)
+                        .foregroundStyle(.white.opacity(0.85)).shadow(color: .black.opacity(0.6), radius: 6).allowsHitTesting(false)
                     }
-                    DesktopInput(state: state, id: id, layout: layout, control: control)
-                } else { ProgressView().controlSize(.small) }
+                    DesktopInput(state: state, id: id, layout: layout, control: control) { if under != $0 { under = $0 } }
+                    if let under, !control, !layout.temporary { home(under, scale: geo.size.width / layout.area.width) }
+                }
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .background(Theme.bezel)
-            .clipShape(RoundedRectangle(cornerRadius: 11))
-            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(control ? Theme.teal : Theme.line).allowsHitTesting(false))
-            .modifier(WindowDrop { item, p in
+            .modifier(WindowDrop(radius: 10) { item, p in
                 guard !layout.temporary, let at = DesktopGeometry(layout.area.size).point(p, in: geo.size) else { return }
                 state.move(item, to: id, point: at)
             })
         }
         .task {
+            Stills.seed(preview.layer, id)
             do {
                 let source = try await state.model.recorder.previewSource(id)
                 try Task.checkCancellation()
                 preview.onEnd = {
                     ready = false
-                    error = L("预览已断开，请重新选择这块屏", "Preview ended. Select this display again.")
+                    error = L("画面已断开，请重新选择这块屏", "The picture ended. Select this screen again.")
                     state.viewOnly()
                 }
                 try await preview.start(source)
-                await preview.seed(source)
+                Stills.keep(await preview.seed(source), id)
                 try Task.checkCancellation()
                 ready = true
             } catch {
@@ -59,6 +58,17 @@ struct DesktopCanvas: View {
         }
         .onDisappear { preview.onEnd = nil; preview.stop() }
     }
+
+    private func home(_ w: DesktopWindow, scale: CGFloat) -> some View {
+        Button { under = nil; state.sendHome(w, from: id) } label: {
+            Image(systemName: "arrow.uturn.backward").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 26, height: 26).background(Theme.ink, in: Circle()).overlay(Circle().strokeBorder(.white.opacity(0.3), lineWidth: 0.5))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain).disabled(state.model.busy)
+        .help(L("放回这台 Mac", "Return to this Mac")).accessibilityLabel(L("放回这台 Mac", "Return to this Mac")).accessibilityIdentifier("stage.home")
+        .position(x: min(w.frame.maxX, layout.area.width) * scale - 20, y: max(0, w.frame.minY) * scale + 19)
+    }
 }
 
 private struct DesktopInput: NSViewRepresentable {
@@ -66,12 +76,14 @@ private struct DesktopInput: NSViewRepresentable {
     let id: String
     let layout: DesktopLayout
     let control: Bool
+    let hover: (DesktopWindow?) -> Void
 
     func makeNSView(context: Context) -> InputView {
         InputView(state: state, id: id, layout: layout)
     }
 
     func updateNSView(_ view: InputView, context: Context) {
+        view.hover = hover
         view.update(layout, selected: state.focused, control: control)
     }
 
@@ -81,6 +93,8 @@ private struct DesktopInput: NSViewRepresentable {
 /// 只处理本视图收到的输入。键盘始终发给上一次在画面内选中的窗口，绝不全局广播。
 private final class InputView: NSView {
     private var transfer: DesktopDrag?
+    /// 指针下面是哪扇窗
+    var hover: ((DesktopWindow?) -> Void)?
     typealias Edges = DesktopGeometry.Edges
     private let state: DesktopState
     private let id: String
@@ -107,7 +121,7 @@ private final class InputView: NSView {
         self.id = id
         desktop = layout
         super.init(frame: .zero)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseMoved, .cursorUpdate],
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .cursorUpdate],
                                        owner: self, userInfo: nil))
     }
 
@@ -138,7 +152,7 @@ private final class InputView: NSView {
         guard r.width > 0, r.height > 0 else { return }
         let path = NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6)
         NSColor.white.setStroke(); path.lineWidth = 3; path.stroke()
-        let tint = NSColor(hex: 0x009DBE)
+        let tint = NSColor(hex: 0x14171C)
         tint.setStroke(); path.lineWidth = 1.6; path.stroke()
         if w.resizable {
             for x in [r.minX, r.midX, r.maxX] {
@@ -231,7 +245,7 @@ private final class InputView: NSView {
         if g.edges.isEmpty, !desktop.temporary, !bounds.insetBy(dx: -2, dy: -2).contains(convert(e.locationInWindow, from: nil)) {
             cancelAdjustment()
             let icon = NSRunningApplication(processIdentifier: g.window.pid)?.icon
-            transfer = DesktopDrag(WindowDrag(g.window.id, from: id), icon: icon)
+            transfer = DesktopDrag(WindowDrag(g.window.id, from: id), image: state.model.thumbs[g.window.id], icon: icon)
             transfer?.update(e)
             return
         }
@@ -310,8 +324,11 @@ private final class InputView: NSView {
         else { NSCursor.arrow.set() }
     }
 
+    override func mouseExited(with e: NSEvent) { hover?(nil) }
     override func mouseMoved(with e: NSEvent) {
         updateCursor(e)
+        let p = point(e)
+        hover?(desktop.windows.first { $0.frame.contains(p) })
         if enabled, let w = hit(point(e))?.0 { post(e, to: w, at: point(e)) }
     }
     override func rightMouseDown(with e: NSEvent) {

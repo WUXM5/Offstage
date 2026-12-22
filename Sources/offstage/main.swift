@@ -26,7 +26,7 @@ offstage：在独立虚拟桌面上运行后台任务、管理窗口和录屏
   offstage screen remove s1                               移除，上面的窗口放回原处
   offstage screen list
 
-在「虚拟屏总览」中切到「操作」，可铺满单个窗口、左右分屏、平铺或还原布局。脚本用 --frame 指定位置。
+在 Offstage 主窗口里点「排列窗口」，可铺满单个窗口、左右分屏、平铺或还原布局。脚本用 --frame 指定位置。
 
 结果是一行 JSON，ok 为 false 时退出码是 1。Offstage 没开会自动打开。
 如需手动在后台启动，请用 open -g /Applications/Offstage.app --args --offstage-background，省略隐藏参数 -j。
@@ -60,7 +60,7 @@ Standing displays (create without recording, keep after stop, remove to return w
   offstage screen remove s1                               remove it and put its windows back
   offstage screen list
 
-In Display Overview, choose Control to fill, split, tile, or restore windows. Use --frame for scripted placement.
+In the Offstage window, choose Arrange windows to fill, split, tile, or restore them. Use --frame for scripted placement.
 
 Every command prints one line of JSON; when ok is false the exit code is 1. Offstage is opened if it is not running.
 To start the app in the background, use open -g /Applications/Offstage.app --args --offstage-background and omit the -j flag.

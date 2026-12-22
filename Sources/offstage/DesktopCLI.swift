@@ -35,7 +35,7 @@ final class DesktopCLI {
       capture [--save]，subscribe 或 record [--cursor]，frame [--after 序号]，unsubscribe 或 stop-recording。
       progress SESSION --completed 2 --total 5  在菜单栏和预览中报告实际步骤数。
       status，heartbeat，pause，resume，take-over，give-back，close。list、recovery 无需会话。
-      本机请求不再弹窗确认。人工暂停或操作后，请在总览中交还控制权。
+      本机请求不再弹窗确认。人工暂停或操作后，请在 Offstage 主窗口里交还控制权。
     offstage desktop rpc 从标准输入读取一条 JSON 请求。offstage mcp 启用 stdio 服务。
     """, """
     offstage desktop preflight --app /path/App.app  Check strict launch support before connecting a display.
@@ -60,7 +60,7 @@ final class DesktopCLI {
       capture [--save], subscribe or record [--cursor], frame [--after INDEX], unsubscribe or stop-recording.
       progress SESSION --completed 2 --total 5  Report actual steps in the menu and preview.
       status, heartbeat, pause, resume, take-over, give-back, close. list and recovery require no session.
-      Local requests run without a confirmation dialog. After local input or a human pause, use Hand back in Display Overview.
+      Local requests run without a confirmation dialog. After local input or a human pause, use Hand back in the Offstage window.
     offstage desktop rpc accepts one JSON request on stdin. offstage mcp serves tools over stdio.
     """) + "\n" + operations.joined(separator: " ")
 

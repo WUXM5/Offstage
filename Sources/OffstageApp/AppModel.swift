@@ -34,6 +34,10 @@ struct TargetItem: Identifiable, Hashable {
         case .window(let w): .window(WindowQuery(id: w.id))
         }
     }
+
+    var window: WindowInfo? { if case .window(let w) = kind { w } else { nil } }
+    var app: String { window?.app ?? L("ego lite 空间", "ego lite space") }
+    @MainActor var pid: pid_t { window?.pid ?? Ego.app()?.processIdentifier ?? 0 }
 }
 
 struct RecentItem: Identifiable, Hashable {
@@ -95,6 +99,11 @@ func clockText(_ seconds: TimeInterval) -> String {
 final class AppModel: ObservableObject {
     static let shared = AppModel()
     static let sizes = ["laptop", "1280x720", "1920x1080", "2560x1440"]
+    /// 新建一块屏时的几档
+    static var screenSizes: [String] { (laptopSize == nil ? [] : ["laptop"]) + ["1920x1080", "2560x1440"] }
+    static func sizeLabel(_ size: String) -> String {
+        (size == "laptop" ? laptopSize ?? "1920x1080" : size).replacingOccurrences(of: "x", with: " × ")
+    }
     /// 笔记本屏幕的大小（"1512x982" 这样）；没有内建屏的 Mac 为 nil，"laptop" 按 1920x1080 录
     static var laptopSize: String? { VirtualScreen.laptopSize().map { "\(Int($0.width))x\(Int($0.height))" } }
 
@@ -119,6 +128,21 @@ final class AppModel: ObservableObject {
     /// 面板现在开着：小画面只在这时候采集
     @Published var panelVisible = false
     @Published var notice: String?
+    /// 主窗口底下一闪而过的一句
+    @Published var toast: String?
+    /// 说的是一个文件时，旁边带一个「在访达中显示」
+    private(set) var toastFile: URL?
+    private var toastTurn = 0
+    func say(_ text: String, file: URL? = nil) {
+        toastTurn += 1
+        let turn = toastTurn
+        toastFile = file
+        toast = text
+        Task {
+            try? await Task.sleep(for: .seconds(file == nil ? 3 : 6))
+            if turn == toastTurn { toast = nil }
+        }
+    }
     @Published var busy = false
     @Published var axOK = false
     @Published var screenOK = false
@@ -133,18 +157,21 @@ final class AppModel: ObservableObject {
     lazy var activity = AgentActivity(model: self)
     lazy var setup = SetupController(model: self)
     @Published var lastTask: String?
-    @Published var showDemo = false
-    enum Destination: Equatable { case desktop, settings, preview(String) }
+    @Published var showDemo = false { didSet { if oldValue != showDemo { desktop.sync() } } }
+    enum Destination: Equatable { case desktop, settings }
     @Published var destination: Destination?
-    func present(_ target: Destination) {
-        setup.dismissMenu()
-        destination = target
+    func present(_ target: Destination) { destination = target }
+
+    enum SettingsPage { case record, agent, general, changelog }
+    @Published var settingsPage = SettingsPage.record
+    func openSettings(_ page: SettingsPage = .record) {
+        settingsPage = page
+        present(.settings)
     }
-    func showOverview(_ task: DesktopOverview? = nil, control: Bool = false) {
-        if let task {
-            guard let current = managed(task.id), current.generation == task.generation else { return }
-            desktop.open(id: task.id, control: control)
-        } else { desktop.select(nil) }
+
+    /// 主窗口打开一块屏；nil 是这台 Mac
+    func openStage(_ id: String?, control: Bool = false) {
+        desktop.open(id: id, control: control)
         present(.desktop)
     }
 
@@ -165,7 +192,7 @@ final class AppModel: ObservableObject {
     @Published var screenNames: [String: String] = [:]
 
     var desktopIDs: [String] {
-        tasks.map(\.id) + screens.map(\.id) + recordings.filter { $0.screen == nil }.map(\.id)
+        (showDemo ? [AgentActivity.sample] : []) + tasks.map(\.id) + screens.map(\.id) + recordings.filter { $0.screen == nil }.map(\.id)
     }
 
     func recordingOn(_ id: String) -> RecordingInfo? {
@@ -174,6 +201,7 @@ final class AppModel: ObservableObject {
 
     func screenName(_ id: String) -> String {
         if let task = managed(id) { return task.name }
+        if id == AgentActivity.sample { return L("图片切换测试", "Gallery test") }
         if let name = screenNames[id] { return name }
         if let r = recordingOn(id), r.screen == nil { return r.target }
         return L("虚拟屏 ", "Display ") + String(id.dropFirst())
@@ -232,6 +260,8 @@ final class AppModel: ObservableObject {
         recorder.onFinish = { [weak self] info, res in
             self?.finished = FinishedItem(url: res.output, seconds: res.seconds, bytes: res.bytes, width: res.width, height: res.height,
                                           date: Date(), restored: info.screen == nil, windows: info.pids.count)
+            self?.say(L("已存到 ", "Saved to ") + (res.output.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
+                      + (info.screen == nil ? L("，窗口已放回", ". The window is back.") : ""))
         }
         recorder.onAutoStop = { [weak self] info, result in
             self?.byAgent.remove(info.id)
@@ -268,7 +298,11 @@ final class AppModel: ObservableObject {
             changed = true
         }
         // agent 用命令行开录、停录、摆窗口时面板可能正开着：能选的对象跟着变
-        if changed { desktop.sync() }
+        if changed {
+            desktop.sync()
+            activity.prune(desktopIDs)
+            Stills.prune(Set(desktopIDs))
+        }
         if changed, panelVisible { Task { await refreshTargets() } }
         let files = Set(recorder.recordings.map(\.output)).union(recorder.finishing)
         if writing != files {
@@ -307,11 +341,23 @@ final class AppModel: ObservableObject {
         // 要问每个应用一遍（本机 24 个应用约半秒），放到后台线程
         let windows = await Task.detached { Windows.list() }.value
         let ego = Ego.app()?.processIdentifier
-        if ego == nil {
-            agentSpaces = []
-        } else if let spaces = try? await Ego.spaces() {
+        if ego == nil { agentSpaces = [] }
+        // 空间要另外问 ego，慢一些：先把窗口列出来
+        var items = list(windows, ego)
+        if ego != nil, let spaces = try? await Ego.spaces() {
             agentSpaces = spaces.filter { $0.createdBy == "agent" && !$0.name.isEmpty }.map(\.name)
+            items = list(windows, ego)
         }
+        guard screenOK else { return }
+        let ids = items.compactMap { $0.window?.id }
+        let shots = await Snapshot.windows(ids, width: 380)
+        // 这次没截到的（比如窗口去了别的桌面）先留着上一张
+        let listed = Set(shots.keys).union(ids)
+        thumbs = thumbs.filter { listed.contains($0.key) }
+            .merging(shots.mapValues { NSImage(cgImage: $0, size: NSSize(width: $0.width / 2, height: $0.height / 2)) }) { $1 }
+    }
+
+    private func list(_ windows: [WindowInfo], _ ego: pid_t?) -> [TargetItem] {
         // 已经在虚拟屏上（在录或摆着）的不再列
         let busy = unavailableWindows
         let inUse = Set(recordings.map(\.target))
@@ -322,15 +368,10 @@ final class AppModel: ObservableObject {
             if w.pid == ego, agentSpaces.contains(w.title) { continue }
             items.append(TargetItem(kind: .window(w)))
         }
-        targets = items
+        if targets != items { targets = items }
         let ids = Set(items.map(\.id))
-        selected.removeAll { !ids.contains($0) }
-        guard screenOK else { return }
-        let shots = await Snapshot.windows(items.compactMap { if case .window(let w) = $0.kind { w.id } else { nil } }, width: 240)
-        // 这次没截到的（比如窗口去了别的桌面）先留着上一张
-        let listed = Set(shots.keys).union(items.compactMap { if case .window(let w) = $0.kind { w.id } else { nil } })
-        thumbs = thumbs.filter { listed.contains($0.key) }
-            .merging(shots.mapValues { NSImage(cgImage: $0, size: NSSize(width: $0.width / 2, height: $0.height / 2)) }) { $1 }
+        if selected.contains(where: { !ids.contains($0) }) { selected.removeAll { !ids.contains($0) } }
+        return items
     }
 
     func loadRecents() {
@@ -341,7 +382,7 @@ final class AppModel: ObservableObject {
             .filter { ["mp4", "mov"].contains($0.pathExtension.lowercased()) && !skip.contains($0.path) }
             .map { RecentItem(id: $0, date: (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
             .sorted { $0.date > $1.date }
-            .prefix(3)
+            .prefix(1)
             .map { r in meta[r.url].map { RecentItem(id: r.id, date: r.date, seconds: $0.seconds, bytes: $0.bytes) } ?? r }
         // 时长和封面要读视频文件，慢一点补上
         let missing = (recents.map(\.url) + [finished?.url].compactMap { $0 }).filter { posters[$0] == nil }
@@ -365,11 +406,6 @@ final class AppModel: ObservableObject {
 
     /// 设置里的画面大小换成点数
     var resolvedSize: (Int, Int) { (try? Self.parseSize(size)) ?? (1920, 1080) }
-
-    static func icon(window id: Int) -> NSImage? {
-        let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [[String: Any]])?.first
-        return (info?[kCGWindowOwnerPID as String] as? pid_t).flatMap { NSRunningApplication(processIdentifier: $0)?.icon }
-    }
 
     // MARK: 录制
 
@@ -400,18 +436,12 @@ final class AppModel: ObservableObject {
 
     // MARK: 界面上的操作
 
-    /// 点一行：只选这一个；点行首的环或按着 ⌘ 点：加进去或拿出来（几个窗口一起录）。
-    func select(_ id: String, extend: Bool) {
-        if !extend {
-            selected = [id]
-        } else if let i = selected.firstIndex(of: id) {
-            selected.remove(at: i)
-        } else {
-            selected.append(id)
-        }
+    /// 点一下选中，再点拿出来。选几个就几个一起录或一起移走，先后就是从左到右的次序。
+    func pick(_ id: String) {
+        if let i = selected.firstIndex(of: id) { selected.remove(at: i) } else { selected.append(id) }
     }
 
-    /// 行首的环里写什么：nil 没选；"" 只选了它；"2" 多选里的第二个
+    /// 角上写什么：nil 没选；"" 只选了它；"2" 多选里的第二个
     func mark(_ id: String) -> String? {
         guard let i = selected.firstIndex(of: id) else { return nil }
         return selected.count == 1 ? "" : "\(i + 1)"
@@ -454,7 +484,9 @@ final class AppModel: ObservableObject {
     func recordScreen(_ id: String) {
         Task {
             do {
-                _ = try await recorder.start([.screen(id)], try options())
+                var o = try options()
+                o.output = Recorder.defaultOutput(in: o.folder, name: screenName(id))
+                _ = try await recorder.start([.screen(id)], o)
                 notice = nil
             } catch {
                 notice = error.localizedDescription

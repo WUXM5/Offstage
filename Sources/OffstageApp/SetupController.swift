@@ -3,19 +3,16 @@ import ScreenCaptureKit
 import SwiftUI
 import OffstageKit
 
+/// 首次使用：一页里两项权限、连接 Agent、看一次演示。
 @MainActor
 final class SetupController: NSObject, ObservableObject, NSWindowDelegate {
-    enum Page: Int { case location, permissions, tools, connection, learn, about }
     unowned let model: AppModel
-    @Published var page = Page.permissions
-    @Published var selection = Set<String>()
     @Published var busy = false
     @Published var message: String?
     @Published var restartNeeded = false
-    @Published var agentLesson = false
-    @Published var copied = false
+    /// 这次刚装好：提醒新开一个会话
+    @Published var installed = false
     private var window: NSWindow?
-    private var returnPage: Page?
     private var ticket = UUID()
     static let pendingKey = "setup.firstManualLaunch"
     private let resumeKey = "setup.resumeTools"
@@ -23,57 +20,44 @@ final class SetupController: NSObject, ObservableObject, NSWindowDelegate {
 
     init(model: AppModel) { self.model = model }
 
-    func open(_ requested: Page) {
+    func open() {
         model.refreshPermissions()
         model.refreshAgentStatus()
         ticket = UUID()
         busy = false
         message = nil
-        agentLesson = false
-        returnPage = nil
-        selectedDefaults()
-        let requested = model.locationRequired ? Page.location : requested
-        let resume = resuming
-        page = resume && !model.locationRequired ? .permissions : requested
-        if page == .permissions || page == .tools {
+        installed = false
+        let resumed = resuming
+        if !model.locationRequired {
             UserDefaults.standard.removeObject(forKey:Self.pendingKey)
             UserDefaults.standard.removeObject(forKey:resumeKey)
         }
         if window == nil {
-            let w = NSWindow(contentRect:NSRect(x:0,y:0,width:702,height:470),
+            let w = NSWindow(contentRect:NSRect(x:0,y:0,width:520,height:620),
                              styleMask:[.titled,.closable,.fullSizeContentView],
                              backing:.buffered,defer:false)
-            w.title = L("Offstage 快速设置","Offstage Quick Setup")
-            w.titleVisibility = .hidden
+            w.title = L("开始使用 Offstage","Get started with Offstage")
             w.titlebarAppearsTransparent = true
             w.isMovableByWindowBackground = true
             w.isReleasedWhenClosed = false
             w.isRestorable = false
             w.delegate = self
+            TallTitleBar.Probe.apply(w)
             let host = NSHostingView(rootView:QuickSetup(controller:self).environmentObject(model))
-            host.sizingOptions = []
+            // 内容画到窗口顶，标题栏的高度不再另算
+            host.safeAreaRegions = []
             w.contentView = host
+            w.setContentSize(host.fittingSize)
             w.center()
             window = w
         }
-        resize()
         NSApp.activate(ignoringOtherApps:true)
         window?.makeKeyAndOrderFront(nil)
-        if resume && page == .permissions && model.screenOK && model.axOK {
-            continueSetup()
-        } else if page == .tools && model.cliInstalled { check(showResult:false) }
-    }
-
-    func selectedDefaults() {
-        selection = Set(Installer.targets.filter { model.skillStates[$0.id] == .missing }.map(\.id))
+        if resumed, model.screenOK, model.axOK { verify {} }
+        if model.cliInstalled { check() }
     }
 
     func windowWillClose(_ notification: Notification) {
-        if let panel = notification.object as? SetupMenuPanel, panel === launcher {
-            launcher = nil
-            model.panelVisible = false
-            return
-        }
         ticket = UUID()
         window = nil
         if Installer.temporaryCopy { NSApp.terminate(nil) }
@@ -81,30 +65,7 @@ final class SetupController: NSObject, ObservableObject, NSWindowDelegate {
 
     func close() { window?.close() }
 
-    func go(_ next: Page) {
-        ticket = UUID()
-        busy = false
-        copied = false
-        message = nil
-        if next == .about { returnPage = page }
-        page = next
-        if next == .tools { model.refreshAgentStatus(); selectedDefaults() }
-        resize()
-    }
-
-    func backFromAbout() {
-        if let returnPage { go(returnPage) } else { close() }
-    }
-
-    private func resize() {
-        guard let w = window else { return }
-        let size = page == .about ? CGSize(width:345,height:380) : CGSize(width:702,height:470)
-        w.setFrame(NSRect(x:w.frame.midX-size.width/2,y:w.frame.midY-size.height/2,width:size.width,height:size.height),
-                   display:true,animate:w.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-    }
-
     func refresh() {
-        guard page == .permissions else { return }
         let previous = model.screenOK
         model.refreshPermissions()
         if !previous && model.screenOK { restartNeeded = true }
@@ -112,28 +73,33 @@ final class SetupController: NSObject, ObservableObject, NSWindowDelegate {
 
     func requestScreen() {
         restartNeeded = true
-        UserDefaults.standard.set(true,forKey:resumeKey)
+        // 从首次使用里去开的，重开后回到这里接着走
+        if window != nil { UserDefaults.standard.set(true,forKey:resumeKey) }
         model.requestScreen()
         refresh()
     }
 
-    func continueSetup() {
-        refresh()
-        guard !busy else { return }
-        if restartNeeded { reopen(Bundle.main.bundleURL); return }
-        guard model.screenOK && model.axOK, let number = window?.windowNumber, number > 0 else { return }
-        // Ask macOS about the content picker while the person is still setting up.
-        // Use only our own setup window, never the desktop or another app's pixels.
+    /// Ask macOS about the content picker while the person is still setting up.
+    /// Use only our own setup window, never the desktop or another app's pixels.
+    private func verify(_ done: @escaping @MainActor () -> Void) {
+        guard !busy, model.screenOK, model.axOK, let number = window?.windowNumber, number > 0 else { return }
         busy = true
+        message = nil
         let request = UUID()
         ticket = request
         Task {
             do {
-                let content = try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
-                guard ticket == request else { return }
-                guard let own = content.windows.first(where:{
-                    $0.windowID == CGWindowID(number) && $0.owningApplication?.processID == getpid()
-                }) else { throw OffstageError(L("未找到设置窗口，请重试。","Setup window unavailable. Try again.")) }
+                // 窗口刚打开时系统的清单里还没有它，等它出现
+                var found: SCWindow?
+                for _ in 0..<15 where found == nil {
+                    let content = try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
+                    guard ticket == request else { return }
+                    found = content.windows.first {
+                        $0.windowID == CGWindowID(number) && $0.owningApplication?.processID == getpid()
+                    }
+                    if found == nil { try? await Task.sleep(for:.milliseconds(200)) }
+                }
+                guard let own = found else { throw OffstageError("") }
                 let filter = SCContentFilter(desktopIndependentWindow:own)
                 let config = SCStreamConfiguration()
                 config.width = 12
@@ -141,12 +107,21 @@ final class SetupController: NSObject, ObservableObject, NSWindowDelegate {
                 config.showsCursor = false
                 _ = try await SCScreenshotManager.captureImage(contentFilter:filter,configuration:config)
                 guard ticket == request else { return }
-                go(.tools)
+                busy = false
+                done()
             } catch {
                 guard ticket == request else { return }
                 busy = false
-                message = L("未能预览设置窗口，请确认屏幕录制权限。","Check Screen Recording permission and try the setup preview again.")
+                message = L("读不到画面，请在系统设置里确认屏幕录制已打开。","Can’t read the screen. Check Screen Recording in System Settings.")
             }
+        }
+    }
+
+    func demo() {
+        verify { [weak self] in
+            guard let self else { return }
+            close()
+            model.activity.tryExample()
         }
     }
 
@@ -165,7 +140,7 @@ final class SetupController: NSObject, ObservableObject, NSWindowDelegate {
         relaunch.arguments = ["-c", #"i=0; while [ "$i" -lt 150 ]; do i=$((i+1)); if ! kill -0 "$1" 2>/dev/null; then exec /usr/bin/open "$2"; fi; sleep 0.1; done"#,
                               "offstage-reopen",String(getpid()),url.path]
         do {
-            if !Installer.temporaryCopy { UserDefaults.standard.set(true,forKey:resumeKey) }
+            if window != nil, !Installer.temporaryCopy { UserDefaults.standard.set(true,forKey:resumeKey) }
             try relaunch.run()
             NSApp.terminate(nil)
         } catch {
@@ -174,83 +149,25 @@ final class SetupController: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
+    /// 命令行，加上这台 Mac 上找得到的每个 Agent 的说明
     func install() {
         guard !busy else { return }
-        let selected = Installer.targets.filter { selection.contains($0.id) && model.skillStates[$0.id] == .missing }
         do {
-            try Installer.install(selected)
+            try Installer.install(Installer.targets.filter { model.skillStates[$0.id] == .missing })
+            installed = true
+            message = nil
             model.refreshAgentStatus()
-            check(showResult:true)
+            check()
         } catch {
             model.refreshAgentStatus()
             message = error.localizedDescription
         }
     }
 
-    func check(showResult: Bool) {
-        let current = UUID()
-        ticket = current
-        busy = true
-        message = nil
+    func check() {
         Task {
-            let connected = await Installer.connected()
-            guard ticket == current else { return }
+            model.cliConnected = await Installer.connected()
             model.refreshAgentStatus()
-            model.cliConnected = connected
-            busy = false
-            if showResult { go(.connection) }
         }
     }
-
-    func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        copied = NSPasteboard.general.setString(text,forType:.string)
-    }
-
-    private var launcher: SetupMenuPanel?
-
-    func dismissMenu() { launcher?.close() }
-
-    func openMenu() {
-        func statusButton(_ view: NSView) -> NSStatusBarButton? {
-            if let button = view as? NSStatusBarButton { return button }
-            for child in view.subviews {
-                if let button = statusButton(child) { return button }
-            }
-            return nil
-        }
-        guard let screen = NSScreen.screens.first(where: { !VirtualScreen.owns($0) }) else { return }
-        let visible = screen.visibleFrame
-        let button = NSApp.windows.compactMap(\.contentView).compactMap(statusButton).first
-        let anchor = button?.window?.frame.midX ?? visible.maxX
-        close()
-        // MenuBarExtra has no programmatic presentation API. On an explicit click
-        // place the same MenuView under its status item, without global input.
-        let host = NSHostingView(rootView:MenuView().environmentObject(model)
-            .clipShape(RoundedRectangle(cornerRadius:12)))
-        let size = host.fittingSize
-        host.sizingOptions = []
-        let h = min(visible.height - 10, max(116, size.height))
-        let x = max(visible.minX + 6, min(visible.maxX - 350, anchor - 172))
-        let panel = SetupMenuPanel(contentRect:NSRect(x:x,y:visible.maxY-h-2,width:344,height:h),
-                                   styleMask:.borderless,backing:.buffered,defer:false)
-        panel.isOpaque = false
-        panel.isReleasedWhenClosed = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.level = .popUpMenu
-        panel.delegate = self
-        panel.contentView = host
-        launcher = panel
-        panel.makeKeyAndOrderFront(nil)
-    }
-}
-
-private final class SetupMenuPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override func resignKey() {
-        super.resignKey()
-        if isVisible { close() }
-    }
-    override func cancelOperation(_ sender: Any?) { close() }
 }

@@ -28,6 +28,32 @@ struct QuickSetupTests {
         #expect(try String(contentsOf:a,encoding:.utf8) == "updated")
     }
 
+    @Test func removingASkillLeavesOtherFilesAndLinksAlone() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at:root) }
+        let skill = root.appendingPathComponent("a/offstage/SKILL.md"), folder = skill.deletingLastPathComponent()
+        func write() throws {
+            try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+            try Data("skill".utf8).write(to:skill)
+        }
+        try write()
+        try Installer.removeSkill(skill)
+        #expect(!fm.fileExists(atPath:folder.path))
+        try write()
+        let note = folder.appendingPathComponent("mine.md")
+        try Data("mine".utf8).write(to:note)
+        try Installer.removeSkill(skill)
+        #expect(!fm.fileExists(atPath:skill.path) && fm.fileExists(atPath:note.path))
+        // 目录是链接：两头都不动
+        try write()
+        let link = root.appendingPathComponent("b/offstage")
+        try fm.createDirectory(at:link.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try fm.createSymbolicLink(at:link,withDestinationURL:folder)
+        #expect(throws: (any Error).self) { try Installer.removeSkill(link.appendingPathComponent("SKILL.md")) }
+        #expect(fm.fileExists(atPath:skill.path) && fm.fileExists(atPath:link.path))
+    }
+
     @Test func missingBundleFilesCannotReportSuccess() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let link = root.appendingPathComponent("test")

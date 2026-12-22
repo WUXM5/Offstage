@@ -205,7 +205,7 @@ final class ChangelogModel: ObservableObject {
     let current = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? Changelog.notes[0].version
     /// 更新了、还没看过
     @Published var pending: Pending?
-    /// 更新说明窗口里放什么
+    /// 更新记录页里放什么
     @Published var shown: Shown = .all
 
     func launch() {
@@ -241,130 +241,45 @@ final class ChangelogModel: ObservableObject {
     }
 }
 
-/// 更新说明窗口
-struct ChangelogView: View {
+/// 设置里的更新记录。刚更新完时先只看这一版，看过就不再提醒。
+struct ChangelogPage: View {
     @ObservedObject private var model = ChangelogModel.shared
-    @Environment(\.dismissWindow) private var dismissWindow
-    @State private var expanded = false
+    let back: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.headline)
-                if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
-            }
-            .padding(.horizontal, 18).padding(.vertical, 14)
-            Divider()
-            if isUpdate {
-                content.padding(18)
-            } else {
-                ScrollView { content.padding(18) }.frame(height: 300)
-            }
-            Divider()
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
-                if isUpdate { Button(L("全部更新记录", "All Release Notes")) { model.showAll() }.buttonStyle(.link) }
+                Key(symbol: "chevron.left", kind: .quiet, label: L("返回", "Back"), text: L("返回", "Back"), id: "changelog.back") { model.record(); back() }.padding(.leading, -12)
                 Spacer()
-                Button(isUpdate ? L("知道了", "OK") : L("关闭", "Close")) { dismissWindow(id: "changelog") }
-                    .keyboardShortcut(.defaultAction)
+                if isUpdate { Key(symbol: nil, kind: .quiet, label: L("全部更新记录", "All release notes"), text: L("全部更新记录", "All release notes")) { model.record(); model.showAll() } }
             }
-            .padding(.horizontal, 18).padding(.vertical, 12)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) { ForEach(notes) { section($0) } }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(height: isUpdate ? 220 : 380)
         }
-        .frame(width: 400)
-        .fixedSize(horizontal: false, vertical: true)
-        .focusEffectDisabled()
-        .onDisappear { model.record() }
     }
 
     private var isUpdate: Bool { if case .update = model.shown { true } else { false } }
-    private var title: String { isUpdate ? L("已更新到 \(model.current)", "Updated to \(model.current)") : L("更新记录", "Release Notes") }
 
-    private var subtitle: String? {
+    private var notes: [ReleaseNote] {
         switch model.shown {
-        case .update(let from):
-            let line = [from.map { L("从 \($0) 升级", "From \($0)") }, Changelog.note(model.current)?.date].compactMap { $0 }.joined(separator: " · ")
-            return line.isEmpty ? nil : line
-        case .all:
-            return L("当前 \(model.current)", "Current: \(model.current)")
+        case .update(let from): Changelog.between(from, model.current)
+        case .all: Changelog.notes
         }
-    }
-
-    @ViewBuilder private var content: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            switch model.shown {
-            case .update(let from):
-                let range = Changelog.between(from, model.current)
-                let main = range.first { Changelog.compare($0.version, model.current) == 0 }
-                let skipped = range.filter { Changelog.compare($0.version, model.current) != 0 }
-                if let main { items(main) }
-                if !skipped.isEmpty {
-                    DisclosureGroup(L("之前跳过的 \(skipped.count) 个版本", skipped.count == 1 ? "1 earlier version" : "\(skipped.count) earlier versions"), isExpanded: $expanded) {
-                        VStack(alignment: .leading, spacing: 14) {
-                            ForEach(skipped) { n in section(n) }
-                        }
-                        .padding(.top, 8)
-                    }
-                    .font(.callout)
-                }
-            case .all:
-                ForEach(Changelog.notes) { n in section(n) }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func section(_ n: ReleaseNote) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("\(n.version) · \(n.date)").font(.callout.weight(.semibold)).foregroundStyle(.secondary).monospacedDigit()
-            items(n)
-        }
-    }
-
-    private func items(_ n: ReleaseNote) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(n.version).font(.system(size: 14, weight: .semibold))
+                Text(n.date).font(.system(size: 12)).foregroundStyle(Theme.text3)
+            }.monospacedDigit().accessibilityAddTraits(.isHeader)
             ForEach(n.items) { item in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title).font(.body.weight(.semibold))
-                    Text(item.detail).font(.callout).foregroundStyle(.secondary)
-                }
-                .fixedSize(horizontal: false, vertical: true)
+                    Text(item.title).fontWeight(.medium)
+                    Text(item.detail).foregroundStyle(Theme.text2)
+                }.fixedSize(horizontal: false, vertical: true)
             }
-        }
-    }
-}
-
-/// 菜单栏面板顶上的一行：更新后、看过之前一直在。点「查看变更」看这一版改了什么，× 算看过。
-struct ChangelogHint: View {
-    @ObservedObject private var model = ChangelogModel.shared
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        if model.pending != nil {
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.up.circle").font(.system(size: 12)).foregroundStyle(Theme.teal)
-                Text(L("已更新到 \(model.current)", "Updated to \(model.current)")).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.tealDeep).lineLimit(1)
-                Spacer(minLength: 0)
-                Button {
-                    model.showUpdate()
-                    NSApp.activate()
-                    openWindow(id: "changelog")
-                } label: {
-                    Text(L("查看变更", "What’s New")).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.tealInk)
-                        .frame(height: 28).contentShape(Rectangle())
-                }
-                Button { model.record() } label: {
-                    Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.text3)
-                        .frame(width: 18, height: 28).contentShape(Rectangle())
-                }
-                .help(L("不看了", "Dismiss"))
-            }
-            .buttonStyle(.plain)
-            .padding(.leading, 9)
-            .padding(.trailing, 4)
-            .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Theme.tealTint))
-            .padding(.horizontal, 10)
-            .padding(.top, 8)
-            .padding(.bottom, 2)
         }
     }
 }

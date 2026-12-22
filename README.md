@@ -24,25 +24,25 @@ Requires macOS 15 or later, on Apple silicon or Intel. Testing has focused on Ap
    xattr -dr com.apple.quarantine /Applications/Offstage.app
    ```
 
-3. Open Offstage from Applications. **Quick Setup** asks for Screen Recording and Accessibility. Enable both in System Settings, then reopen the app when prompted.
-4. Optionally install the `offstage` command and the skill for your agents in the same setup. You can open Quick Setup again from the menu bar or Settings.
+3. Open Offstage from Applications. The first window asks for Screen Recording and Accessibility. Turn on both in System Settings, then reopen the app when prompted.
+4. Optionally install the `offstage` command and the skill for your agents in the same window, then watch the demo. You can change both later in Settings.
 
 Release builds update themselves with [Sparkle](https://sparkle-project.org). An update waits for recordings to finish and virtual displays to close.
 
-**Upgrading from VDRec.** VDRec is now Offstage. Update in the app or install the DMG, and keep only one copy. Replace `vdrec` with `offstage` in scripts and reinstall the command and skill from **Settings → For AI Agents**. There is no alias for the old command.
+**Upgrading from VDRec.** VDRec is now Offstage. Update in the app or install the DMG, and keep only one copy. Replace `vdrec` with `offstage` in scripts and reinstall the command and skill from **Settings → Agent**. There is no alias for the old command.
 
 ## Use it
 
-Click the menu bar icon, pick a window, and click **Record**. Stop from the same panel. Videos are saved to `~/Movies/Offstage` unless you choose another folder.
+Click the menu bar icon, click a window, and click **Record**. Stop from the same panel. Videos are saved to `~/Movies/Offstage` unless you choose another folder.
 
-- **Several windows in one video.** Click the ring at the start of each row (or ⌘-click the rows), then Record Together. They are recorded side by side on one virtual display.
-- **Watch it live.** Click a live thumbnail for a floating read-only monitor. Double-click the picture or choose **Control** to work in Display Overview. Press Esc to leave.
-- **A display without recording.** Choose **New Display**, drag windows onto it, and lay them out with **Fill**, **Split** or **Tile**. **Restore** returns the previous sizes and positions.
+- **Several windows in one video.** Click each window, then **Record together**. They are recorded side by side in the order you clicked them.
+- **Watch it live.** Click the picture in the panel to open it in the Offstage window, or shrink it to a small floating window that never takes the keyboard. Move the pointer over the small window for its controls, and double-click to go back to the full view. Choose **Control** to work in it yourself. Press Esc to leave.
+- **A display without recording.** In the Offstage window, choose **Move offstage** or drag a window onto the **+** at the bottom left. Lay windows out with **Fill**, **Split** or **Tile**. **Restore** returns the previous sizes and positions.
 - **Settings.** The output folder, the window size (by default the size of the Mac's built-in screen), the frame rate, H.264 or HEVC, 1× or 2× pixels, the system pointer, and the app's sound.
 
 ## For AI agents
 
-Install the command and skills in **Quick Setup** or **Settings → For AI Agents**. Offstage links `~/.local/bin/offstage` and copies its skill to `~/.claude/skills/offstage` for Claude Code and `~/.agents/skills/offstage` for Codex and pi. Start a new agent session to load the skill.
+Install the command and skills when you first open Offstage or in **Settings → Agent**. Offstage links `~/.local/bin/offstage` and copies its skill to `~/.claude/skills/offstage` for Claude Code and `~/.agents/skills/offstage` for Codex and pi. Start a new agent session to load the skill.
 
 Record a window:
 
@@ -67,7 +67,9 @@ Each command prints one line of JSON. A failure has `"ok": false` and an `error`
 
 <a id="start-a-supported-app-in-the-background"></a><a id="reuse-one-display-across-a-batch"></a>The [agent guide](Resources/SKILL.md) has the rest: starting a supported app in the background (`preflight`, `--strict`), following new windows, placing windows before they show, reusing one display across a batch, reporting progress, and recovery. `offstage --help` and `offstage desktop help` list every option. `offstage mcp` offers the session, window, input and capture tools over stdio once Offstage is running.
 
-When a managed task starts, a six-second banner offers a read-only preview. Drag the title, picture or bottom bar while you keep typing in your foreground app. The preview stays read-only. Opening the menu manually takes keyboard focus until the menu closes. The menu shows a live thumbnail, elapsed time and recent activity. Choose **Menu bar only** in **Settings → For AI Agents** to keep the desktop clear.
+When a managed task starts, a notice with a live picture appears for six seconds. Click it for a small window you can drag and resize while you keep typing in your foreground app. Opening the menu manually takes keyboard focus until the menu closes. Turn off **Tell me when a task starts** in **Settings → Agent** to keep the desktop clear.
+
+A glow around the picture means an agent is working. A solid outline means you have control. A dimmed picture is paused, and amber means the task needs you. If an app stays open because of an unsaved document, **Handle it** brings its window to your screen, and the task finishes once you save or close it.
 
 ## How it works
 

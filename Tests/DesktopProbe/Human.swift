@@ -194,9 +194,10 @@ final class Human {
                 as? [[String: Any]] {
                 let notice = list.contains { row in
                     guard row[kCGWindowOwnerName as String] as? String == "Offstage",
+                          row[kCGWindowName as String] as? String == "Offstage · Agent",
                           let raw = row[kCGWindowBounds as String] as? NSDictionary, let b = CGRect(dictionaryRepresentation:raw),
                           (row[kCGWindowAlpha as String] as? Double ?? 0) > 0.7 else { return false }
-                    return b.height == 68 && [356,394].contains(b.width) && CGDisplayBounds(CGMainDisplayID()).contains(b)
+                    return CGDisplayBounds(CGMainDisplayID()).contains(b)
                 }
                 if bannerVisible != notice {
                     bannerVisible = notice

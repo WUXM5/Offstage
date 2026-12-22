@@ -7,6 +7,7 @@ public struct DesktopWindow: Identifiable, Equatable {
     public let title: String
     public internal(set) var frame: CGRect
     public let resizable: Bool
+    public mutating func move(to frame: CGRect) { self.frame = frame }
 }
 
 public struct DesktopLayout: Equatable {

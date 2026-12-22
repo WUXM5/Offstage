@@ -594,7 +594,7 @@ public final class Recorder {
         }
     }
 
-    /// 应用可在常驻屏上直接新建窗口。打开总览时将这些标准窗口纳入同一套归属和恢复逻辑。
+    /// 应用可在常驻屏上直接新建窗口。打开主窗口时将这些标准窗口纳入同一套归属和恢复逻辑。
     /// 它们没有移入前的位置，送回时放在实体屏可见范围内。
     public func discoverDesktopWindows() {
         guard pending == 0, stages.contains(where: { !$0.temporary }),
@@ -887,7 +887,7 @@ public final class Recorder {
         DesktopArranger.cells(n, in: size)
     }
 
-    static func defaultOutput(in folder: URL, name: String) -> URL {
+    public static func defaultOutput(in folder: URL, name: String) -> URL {
         let safe = name.components(separatedBy: CharacterSet(charactersIn: "/:\\?*\"<>|\n")).joined(separator: "-")
             .trimmingCharacters(in: .whitespaces)
         let f = DateFormatter()

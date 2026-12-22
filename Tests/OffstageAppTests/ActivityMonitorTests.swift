@@ -6,21 +6,26 @@ import Testing
 @MainActor
 struct ActivityMonitorTests {
     // Never show a window or post events to the user's session.
-    @Test func dragRoutesToTheMonitorAndLeavesControlsClickable() throws {
+    private func small(hover: Bool) -> (AppModel, PassivePanel, PassiveHost<some View>) {
         _ = NSApplication.shared
         let model = AppModel()
         model.showDemo = true
-        let frame = NSRect(x: 0, y: 0, width: 770, height: 510)
+        let frame = NSRect(x: 0, y: 0, width: 440, height: 275)
         let panel = PassivePanel(frame: frame, title: "Test", monitor: true)
-        defer { panel.orderOut(nil) }
-        let body = ActivityMonitor(id: "offstage-demo", close: {}, pin: { _ in })
-            .environmentObject(model).frame(width: frame.width, height: frame.height)
+        let body = SmallWindow(id: "offstage-demo", ratio: 1.6, hover: hover, close: {}, pin: { _ in }, expand: { _ in }).environmentObject(model)
         let view = PassiveHost(rootView: body)
+        view.sizingOptions = []
         panel.contentView = view
+        panel.setFrame(frame, display: false)
         view.layoutSubtreeIfNeeded()
+        return (model, panel, view)
+    }
+
+    @Test func dragRoutesToTheMonitorAndLeavesControlsClickable() throws {
+        let (model, panel, view) = small(hover: true)
+        defer { panel.orderOut(nil); withExtendedLifetime(model) {} }
         #expect(!panel.isVisible)
-        for point in [NSPoint(x: 70, y: 492), NSPoint(x: 370, y: 492),
-                      NSPoint(x: 385, y: 250), NSPoint(x: 250, y: 20)] {
+        for point in [NSPoint(x: 180, y: 254), NSPoint(x: 220, y: 130), NSPoint(x: 60, y: 14)] {
             let target = try #require(view.hitTest(point))
             try #require(target.identifier?.rawValue == "notice.monitor.drag")
             #expect(target.acceptsFirstMouse(for: nil))
@@ -42,9 +47,47 @@ struct ActivityMonitorTests {
             #expect(panel.frame.origin == NSPoint(x: origin.x + 8, y: origin.y - 8))
             #expect(!panel.isVisible)
         }
-        for x: CGFloat in [21, 748] {
-            let button = try #require(view.hitTest(NSPoint(x: x, y: 492)))
+        for x: CGFloat in [21, 385, 418] {
+            let button = try #require(view.hitTest(NSPoint(x: x, y: 254)))
             #expect(button.identifier?.rawValue != "notice.monitor.drag")
+        }
+    }
+
+    /// 没移上去时按键看不见，也不能挡着拖动
+    @Test func hiddenControlsDoNotTakeClicks() throws {
+        let (model, panel, view) = small(hover: false)
+        defer { panel.orderOut(nil); withExtendedLifetime(model) {} }
+        for x: CGFloat in [21, 418] {
+            #expect(try #require(view.hitTest(NSPoint(x: x, y: 254))).identifier?.rawValue == "notice.monitor.drag")
+        }
+    }
+
+    @Test func cornerResizesFromTheTopLeftAndKeepsTheRatio() throws {
+        let (model, panel, view) = small(hover: false)
+        defer { panel.orderOut(nil); withExtendedLifetime(model) {} }
+        let corner = try #require(view.hitTest(NSPoint(x: 434, y: 6)))
+        #expect(corner.identifier?.rawValue != "notice.monitor.drag")
+        func event(_ type: NSEvent.EventType, _ p: NSPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0,
+                windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        let before = panel.frame
+        corner.mouseDown(with: try event(.leftMouseDown, NSPoint(x: 434, y: 6)))
+        corner.mouseDragged(with: try event(.leftMouseDragged, NSPoint(x: 514, y: 6)))
+        #expect(panel.frame.width == 520 && panel.frame.height == 325)
+        #expect(panel.frame.minX == before.minX && panel.frame.maxY == before.maxY)
+        #expect(!panel.isVisible)
+    }
+
+    /// 几个小窗往上摞，不互相盖住，也不出屏幕
+    @Test func smallWindowsStackWithoutOverlap() {
+        let room = CGRect(x: 0, y: 0, width: 1512, height: 920), size = CGSize(width: 440, height: 275)
+        var placed: [CGRect] = []
+        for _ in 0..<5 {
+            let next = AgentActivity.corner(in: room, size: size, others: placed)
+            #expect(room.contains(next))
+            #expect(!placed.contains { $0.intersects(next) })
+            placed.append(next)
         }
     }
 

@@ -2,23 +2,22 @@ import AppKit
 import SwiftUI
 import OffstageKit
 
-/// 本机列表、桌面缩略图与预览使用同一套落点。只在总览自己的窗口内传递编号，不接受外部粘贴板数据。
+/// 本机列表、桌面缩略图与预览使用同一套落点。只在主窗口自己里面传递编号，不接受外部粘贴板数据。
 struct WindowDrop: ViewModifier {
+    let radius: CGFloat
+    var enabled = true
     let accept: (WindowDrag, CGPoint) -> Void
     @State private var active = false
 
     func body(content: Content) -> some View {
-        content.background(DropLocation(accept: accept, active: $active))
+        content.background { if enabled { DropLocation(accept: accept, active: $active) } }
             .overlay {
-                if active {
-                    RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.teal, lineWidth: 3)
-                        .background(Theme.teal.opacity(0.12)).allowsHitTesting(false)
-                }
+                if active { RoundedRectangle(cornerRadius: radius + 4).strokeBorder(Theme.text, lineWidth: 3).padding(-4).allowsHitTesting(false) }
             }
     }
 }
 
-private struct DropLocation: NSViewRepresentable {
+struct DropLocation: NSViewRepresentable {
     let accept: (WindowDrag, CGPoint) -> Void
     @Binding var active: Bool
 
@@ -49,24 +48,35 @@ private struct DropLocation: NSViewRepresentable {
     }
 }
 
-/// 拖动中的图标只存在于总览层，离开有效落点或取消时不改变窗口归属。
+/// 拖动中的小图只存在于主窗口里，离开有效落点或取消时不改变窗口归属。
 @MainActor
 final class DesktopDrag {
     private let item: WindowDrag
     private weak var spot: DropLocation.Spot?
     private let image = NSImageView()
+    private var size = CGSize(width: 34, height: 34)
 
-    init(_ item: WindowDrag, icon: NSImage?) {
+    /// 有窗口小图就拖着小图，没有就拖应用图标
+    init(_ item: WindowDrag, image shot: NSImage?, icon: NSImage?) {
         self.item = item
-        image.image = icon ?? NSApp.applicationIconImage
-        image.alphaValue = 0.87
+        image.image = shot ?? icon ?? NSApp.applicationIconImage
+        image.imageScaling = .scaleProportionallyUpOrDown
+        image.wantsLayer = true
+        if let shot, shot.size.width > 0 {
+            let k = min(150 / shot.size.width, 110 / shot.size.height)
+            size = CGSize(width: shot.size.width * k, height: shot.size.height * k)
+            image.shadow = NSShadow()
+            image.layer?.shadowOpacity = 0.4
+            image.layer?.shadowRadius = 14
+            image.layer?.shadowOffset = CGSize(width: 0, height: -8)
+        }
     }
 
     func update(_ event: NSEvent) {
         guard let content = event.window?.contentView else { return }
         if image.superview == nil { content.addSubview(image) }
         let p = content.convert(event.locationInWindow, from: nil)
-        image.frame = CGRect(x: p.x - 17, y: p.y - 17, width: 34, height: 34)
+        image.frame = CGRect(x: p.x - size.width / 2, y: p.y - size.height / 2, width: size.width, height: size.height)
         let next = DropLocation.Spot.target(event)
         if next !== spot {
             spot?.highlight?(false)
@@ -86,6 +96,7 @@ final class DesktopDrag {
 
 struct WindowDragSource: NSViewRepresentable {
     let item: WindowDrag
+    let image: NSImage?
     let icon: NSImage?
     let click: () -> Void
 
@@ -108,7 +119,7 @@ struct WindowDragSource: NSViewRepresentable {
             guard let config, let start else { return }
             let p = event.locationInWindow
             if drag == nil && hypot(p.x - start.x, p.y - start.y) >= 4 {
-                drag = DesktopDrag(config.item, icon: config.icon)
+                drag = DesktopDrag(config.item, image: config.image, icon: config.icon)
             }
             drag?.update(event)
         }
@@ -131,7 +142,7 @@ struct WindowDragSource: NSViewRepresentable {
 }
 
 
-/// 别的 App 拖标题栏时不会发粘贴板拖放。仅在置顶监视窗可接收时观察系统拖动，
+/// 别的 App 拖标题栏时不会发粘贴板拖放。仅在置顶小窗可接收时观察系统拖动，
 /// 按下和松开都要核对同一扇窗口，位置随指针一起改变才算。普通选字、拖文件不移窗。
 struct MonitorDrop: NSViewRepresentable {
     let size: CGSize
