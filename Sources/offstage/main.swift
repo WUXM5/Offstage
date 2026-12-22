@@ -87,6 +87,8 @@ let args = Array(CommandLine.arguments.dropFirst())
 if args.first == "desktop" || args.first == "mcp" {
     DesktopCLI(memoryOnly: args.first == "mcp").run(Array(args.dropFirst()))
 }
+// Started by the app while a task is running. See FocusGuard.
+if args.first == "focus-guard" { MainActor.assumeIsolated { FocusWarden.run() } }
 guard let cmd = args.first, ["start", "stop", "status", "list", "screen"].contains(cmd) else {
     print(usage)
     exit(["-h", "--help", "help"].contains(args.first ?? "") ? 0 : 2)

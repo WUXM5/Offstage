@@ -206,6 +206,7 @@ final class AppModel: ObservableObject {
         Installer.syncInstalledSkills()
         refreshAgentStatus()
         loadRecents()
+        FocusGuard.recover()
         startControl()
     }
 

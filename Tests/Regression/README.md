@@ -1,6 +1,6 @@
 # Desktop regression tests
 
-Use a disposable Apple silicon macOS VM with a logged-in desktop and Node.js 22.18+ or 24+. The test types and drags in a foreground editor inside the guest. Give the test runner Accessibility, Screen Recording and input permissions there. Quit any running copy of Offstage in that guest first. Run the commands from the repository root.
+Use a disposable Apple silicon macOS VM with a logged-in desktop and Node.js 22.18+ or 24+. The test types and drags in a foreground editor inside the guest. Give the test runner Accessibility, Screen Recording and input permissions there. Quit any running copy of Offstage in that guest first. Dismiss notifications, and shrink the Dock until opening another app no longer resizes it. The foreground audit counts both as changes. Run the commands from the repository root.
 
 ```bash
 swift build -c release
@@ -8,6 +8,8 @@ node Tests/Regression/run.ts .build/release 4
 node Tests/Regression/run.ts .build/release dialogs
 node Tests/Regression/isolation.ts .build/release lifecycle
 node Tests/Regression/isolation.ts .build/release escape
+node Tests/Regression/isolation.ts .build/release focus
+node Tests/Regression/isolation.ts .build/release crash
 node Tests/Regression/isolation.ts .build/release idle
 node Tests/Regression/isolation.ts .build/release mixed
 clang -O2 -framework ApplicationServices -framework IOKit Tests/Regression/Corner.c -o .build/release/Corner
@@ -35,6 +37,8 @@ To test the menu bar, install the build under test as `/Applications/Offstage.ap
 The dialog test verifies that ordinary dialogs, empty panels and sheets still pause input, even when a panel matches the system sharing indicator in size and position.
 
 The isolation suite needs a disposable, logged-in guest. The `escape` case deliberately creates windows on the guest's primary display. The `reuse` cases open a supported app three times on one display. For Chrome, two local test pages independently confirm native clicks and exact text delivery. The `idle` case checks that an expired grant is unusable while disconnection waits for the foreground user to stop typing. The `shutdown` case keeps a late window on its original display.
+
+The `focus` case lets a background peer activate itself, take the keyboard with a panel and open a menu while the foreground editor keeps typing. It then kills the guard process and checks that the same actions pause the task. The `crash` case kills the desktop service and checks that existing and new windows still receive the keyboard. Start the foreground editor before opening a session for the same binary.
 
 The `corner` test requires a single primary display in the VM. It sends relative HID movement and checks the raw pointer, the delivered events and session state. The `mixed` test requires Calculator and TextEdit to be closed. It alternates four children across three authorized binaries and checks scope rejection. The foreground audit fails on every screen-parameter notification. Compare `displaySamples` to distinguish display movement from work-area changes.
 

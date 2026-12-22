@@ -74,12 +74,14 @@ When a managed task starts, a six-second banner offers a read-only preview. Drag
 - **Virtual display.** The private CoreGraphics class `CGVirtualDisplay` creates a HiDPI display. Offstage moves the window there with the Accessibility API, and ScreenCaptureKit records only that window. The window stays on a real display the whole time, so the app keeps drawing at full frame rate. When you stop, the window goes back and the display is removed.
 - **Out of your way.** Offstage keeps its display outside the bottom-right corner of your screens, so it never sits between two monitors. A pointer guard helps keep mouse moves and drags on the visible screens.
 - **Managed desktops.** Each input event targets one process and is checked against the original window. The task has its own pointer and the system cursor does not move.
+- **Focus guard.** While a task runs, the apps it started can't come to the front or take your keyboard, even if they try. A small helper process applies the rule and removes it when the last task ends, when Offstage quits or crashes, and while the screen is locked. If macOS doesn't allow it, Offstage pauses the task when it sees focus move.
 - **Permissions stay with the app.** The `offstage` command talks to the app over a Unix socket that only your user can open. Terminals and agents don't need Screen Recording permission.
 - **Quitting.** Offstage first stops every recording, finishes the files, and puts every window back.
 
 ## Limitations
 
-- A managed desktop shares your login session. Connecting a display or launching an app can move windows, flash the desktop or take focus. Use a separate VM for tests that need global input, real foreground focus or an isolated desktop.
+- A managed desktop shares your login session. Connecting a display or launching an app can move windows or flash the desktop. Use a separate VM for tests that need global input, real foreground focus or an isolated desktop.
+- Until a task ends, the Dock and ⌘Tab can't bring an app it started to the front. An app you already had open keeps working normally, even if a task uses one of its windows.
 - Background input depends on the receiving app. Apps that need the real system pointer or foreground focus may behave differently. Offstage pauses when the app shows a dialog or sheet.
 - Offstage relies on private macOS interfaces (`CGVirtualDisplay`, and a few accessibility and window-server calls). They may stop working after a macOS update.
 - The display size stays fixed during a recording. Fixed-size windows can only move.

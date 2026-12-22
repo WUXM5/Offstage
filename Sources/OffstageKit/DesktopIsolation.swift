@@ -1,8 +1,8 @@
 import AppKit
 
 extension DesktopSession {
-    func noteActivation(_ pid: pid_t) {
-        incident = ["type": "activation", "pid": .int(pid),
+    func noteActivation(_ pid: pid_t, type: String = "activation") {
+        incident = ["type": .string(type), "pid": .int(pid),
                     "helper": .bool(pid != (scopePID ?? pendingPID ?? pid))]
     }
 
@@ -67,6 +67,10 @@ extension DesktopSession {
         if let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
            front == pid || helpers.contains(front) || ownsHelper(front) {
             noteActivation(front)
+            throw DesktopError("ISOLATION_BREACH")
+        }
+        if let key = FrontProcess.keyboard, key == pid || helpers.contains(key) || ownsHelper(key) {
+            noteActivation(key, type: "keyboard")
             throw DesktopError("ISOLATION_BREACH")
         }
     }

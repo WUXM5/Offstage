@@ -40,10 +40,16 @@ export async function start(tool: string, which: "seat" | "peer" | "service", di
 		assert.equal(reply.error, expectError, which + " " + op + ": " + (reply.error || "unexpected success"));
 		return reply;
 	}
+	/** Kill without a chance to clean up. */
+	async function crash() {
+		pending.delete(close);
+		child.kill("SIGKILL");
+		await deadline(exited, 8000, "probe survived SIGKILL");
+	}
 	const ready = await read<{ ready: string; pid: number }>();
 	assert.equal(ready.ready, which, ready.error);
 	assert.equal(child.pid, ready.pid);
-	return { pid: ready.pid, ask, close };
+	return { pid: ready.pid, ask, close, crash };
 }
 
 export type Probe = Awaited<ReturnType<typeof start>>;

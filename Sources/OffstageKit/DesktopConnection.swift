@@ -91,6 +91,10 @@ extension DesktopService {
             guard s.adapter.available(url) else { throw DesktopError("OCCUPIED") }
         }
         try validateConnection(cmd, s)
+        s.launching = true
+        defer { s.launching = false }
+        await syncFocus()
+        try validateConnection(cmd, s)
         let start = Date().timeIntervalSince1970
         let app: NSRunningApplication
         if s.adapter == .chrome {
@@ -109,6 +113,7 @@ extension DesktopService {
             s.journal.launched = browser.pid
             s.journal.birth = browser.birth
             try store.save(s.journal)
+            await syncFocus()
             try await browser.ready { try self.validateConnection(cmd, s) }
             guard let running = NSRunningApplication(processIdentifier: browser.pid), ProcessBirth(browser.pid) == browser.birth
             else { throw DesktopError("BACKGROUND_LAUNCH_FAILED") }
@@ -127,6 +132,9 @@ extension DesktopService {
               birth.started >= start, app.bundleURL?.resolvingSymlinksInPath().path == url.path,
               s.executable == nil || app.executableURL?.resolvingSymlinksInPath().path == s.executable?.url.path
         else { throw DesktopError("INSTANCE_MISMATCH") }
+        // Leave no gap between the program rule and the process rule.
+        s.pendingPID = pid
+        s.process = birth
         return (app, birth)
     }
 

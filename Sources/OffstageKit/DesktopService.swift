@@ -10,6 +10,7 @@ private let isolationLog = Logger(subsystem: "Offstage", category: "DesktopIsola
 package final class DesktopService {
     let recorder: Recorder
     let store: DesktopStore
+    let focus = FocusGuard()
     var sessions: [UUID: DesktopSession] = [:]
     var reservations: [UUID: DesktopReservation] = [:]
     var lastTransition: DesktopValue?
@@ -78,6 +79,7 @@ package final class DesktopService {
     }
 
     private func tick() {
+        Task { @MainActor in await self.syncFocus() }
         for item in reservations.values where item.expired(now) && !item.closing {
             Task { @MainActor in
                 if !self.allocating && item.readyToRemove(at: self.now, active: DesktopIdle.recentInput || !item.base.displayVacant) {
@@ -226,6 +228,8 @@ package final class DesktopService {
             response.code = failure.code
             response.error = failure.localizedDescription
         }
+        await syncFocus()
+        response.desktop?["focusGuard"] = .string(focus.state)
         response.desktop?["request"] = .string(command.request)
         return response
     }
@@ -565,6 +569,7 @@ package final class DesktopService {
             watch()
             return false
         }
+        focus.stop()
         return true
     }
 }

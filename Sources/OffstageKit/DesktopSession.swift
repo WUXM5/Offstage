@@ -220,6 +220,8 @@ final class DesktopSession {
     var watch: WindowWatch?
     var dirty = false
     var scanning = false
+    /// From just before the app starts until its process is known.
+    var launching = false
     var device: VirtualInput?
     var pointerTarget: String?
     var stream: DesktopFeed?

@@ -214,9 +214,10 @@ async function testPreview() {
 	assert(existsSync(helper), "Compile MenuVisibility next to DesktopProbe first");
 	const idle = rpc("list");
 	assert.equal(idle.sessions.length + idle.reservations.length + idle.parked.length + idle.pixels, 0);
+	// The editor uses the peer's binary. Start it first, or it counts as the peer.
+	const seat = await start(tool, "seat");
 	const task = rpc("open", undefined, { task: "Menu preview", executable: tool, strict: true, ...area });
 	owned.add(task.session);
-	const seat = await start(tool, "seat");
 	const peer = await start(tool, "peer", task.display);
 	try {
 		const initial = await document(peer);

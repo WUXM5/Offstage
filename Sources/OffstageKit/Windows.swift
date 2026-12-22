@@ -2,7 +2,7 @@ import AppKit
 import ApplicationServices
 
 /// 用到的系统私有接口都在运行时按名字找：哪天系统拿掉了，对应的功能退化（见各处的注释），App 不至于启动不了、连更新都收不到。
-private func symbol<T>(_ name: String, as _: T.Type) -> T? {
+func symbol<T>(_ name: String, as _: T.Type) -> T? {
     // -2 是 RTLD_DEFAULT：在已经加载的系统库里找
     dlsym(UnsafeMutableRawPointer(bitPattern: -2), name).map { unsafeBitCast($0, to: T.self) }
 }

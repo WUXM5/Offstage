@@ -27,7 +27,7 @@ final class DesktopCLI {
     offstage desktop <操作> 会话ID [--target 窗口引用] [--request 去重ID] [--generation 代次]
       按授权方式使用 launch、bind 或 attach --pid 进程号 --window 窗口号 [--wait 毫秒]。windows 返回引用和坐标。
       Chrome 的 launch 和 new-window 可带 [--url 网址] [--x X --y Y --width W --height H]。新窗口需 --follow。
-      网页自行弹窗仍可能激活进程。越界会暂停。对焦点有硬性要求的操作请用隔离系统。
+      任务启动的应用不会到前台，也拿不到键盘，status 的 focusGuard 为 active 时生效。网页自行弹窗仍可能越界，越界会暂停。
       suspend-window --target 引用，rebind --window 窗口号 [--previous 旧窗口号]，恢复后读取新引用。
       协作进程可用 begin-action --target 引用 [--may-hide] 和 end-action --id 请求ID。
       move --x X --y Y 按屏内点数定位，click 可省略坐标。截图像素需加 --capture 截图ID。
@@ -52,7 +52,7 @@ final class DesktopCLI {
     offstage desktop OP SESSION [--target REF] [--request ID] [--generation EPOCH]
       Use launch, bind or attach --pid PID --window ID [--wait MS] to match the grant. windows returns references and frames.
       Chrome launch and new-window take [--url URL] [--x X --y Y --width W --height H]. new-window requires --follow.
-      Page popups can activate the app. Escapes pause control. Use a separate OS session if focus must never change.
+      Apps a task starts can't take the front or the keyboard while status reports focusGuard active. Page popups can still escape, which pauses control.
       suspend-window --target REF, rebind --window ID [--previous OLD_ID]. Read a fresh reference after a return.
       For external peer actions use begin-action --target REF [--may-hide] and end-action --id REQUEST_ID.
       move --x X --y Y uses display points. click can reuse the position. Add --capture ID for image pixels.

@@ -23,6 +23,10 @@ private final class Pad: NSView {
     override func draw(_ dirtyRect: NSRect) { NSColor.systemTeal.setFill(); bounds.fill() }
 }
 
+private final class KeyPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
 @MainActor
 private final class Document {
     let window: NSWindow
@@ -217,6 +221,33 @@ final class Fixture {
             }
             documents.append(second)
             return second.summary()
+        case "stealActivation", "stealPanel", "stealMenu":
+            // Misbehave the way real applications do. None of these may
+            // reach the foreground editor while a task is protected.
+            guard inGuest(), let testScreen else { throw OffstageError("Expected a guest peer") }
+            switch c.op {
+            case "stealActivation":
+                NSApp.activate(ignoringOtherApps: true)
+                documents[0].window.makeKeyAndOrderFront(nil)
+            case "stealPanel":
+                let panel = KeyPanel(contentRect: CGRect(x: testScreen.minX + 60, y: testScreen.minY + 60, width: 260, height: 140),
+                                     styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+                panel.isReleasedWhenClosed = false
+                panel.makeKeyAndOrderFront(nil)
+                try await Task.sleep(for: .milliseconds(700))
+                panel.close()
+            default:
+                // Open it from the run loop, like a click would. A menu tracked
+                // inside a main queue job blocks accessibility requests too.
+                RunLoop.main.perform { MainActor.assumeIsolated {
+                    let menu = NSMenu()
+                    menu.addItem(withTitle: "Item", action: nil, keyEquivalent: "")
+                    menu.perform(#selector(NSMenu.cancelTracking), with: nil, afterDelay: 0.7, inModes: [.common])
+                    menu.popUp(positioning: nil, at: NSPoint(x: 80, y: 80), in: self.documents[0].pad)
+                } }
+                try await Task.sleep(for: .milliseconds(900))
+            }
+            return ["active": NSApp.isActive]
         case "outsideHelper":
             guard inGuest(), testScreen != nil, helper == nil else { throw OffstageError("Expected an isolated peer") }
             let app = Process(), input = Pipe()

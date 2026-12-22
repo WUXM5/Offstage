@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -28,7 +28,8 @@ type Reply = {
 	windows: Surface[]; waitingWindows: { window: number; requiresRebind: boolean }[]; windowState: string;
 	workspace: { bounds: Rect; area: Rect; workArea: Rect; scale: number; insets: { top: number; bottom: number } };
 	area: Rect; idle: string; idleRemaining: number | null; ttl: number; removalDeferred: boolean;
-	attachment: { stage: string; waitedMs: number; attempts: number }; incident: { helper: boolean; physical: boolean; pid: number };
+	attachment: { stage: string; waitedMs: number; attempts: number }; incident: { helper: boolean; physical: boolean; pid: number; type: string };
+	focusGuard: string;
 	receipt: { id: string }; transition: { movedWindows: number; physicalLayoutChanged: boolean; topologyChanged: boolean };
 	capture: string; pixelWidth: number; closed: boolean; reusable: boolean; adapter: string; supported: boolean;
 	pixels: number; sessions: unknown[]; reservations: unknown[]; pending: unknown[]; interruptions: number; targetCount: number;
@@ -220,6 +221,82 @@ async function escape() {
 		assert(rpc("close", id).closed);
 	}
 	await front.close();
+}
+
+const wardens = () => spawnSync("/usr/bin/pgrep", ["-f", "offstage focus-guard"], { encoding: "utf8" })
+	.stdout.split("\n").filter(Boolean).map(Number);
+
+async function openGuarded(name: string) {
+	const task = rpc("open", undefined, { task: name, executable: tool, strict: true, ...area });
+	assert.equal(task.focusGuard, "active");
+	assert.equal(wardens().length, 1);
+	const { peer, pid, window } = await makePeer(task);
+	rpc("attach", task.session, { pid, window });
+	return { id: task.session, peer };
+}
+
+async function focus() {
+	// The editor uses the peer's binary. Start it first, or it counts as the peer.
+	const front = await start(tool, "seat");
+	const task = await openGuarded("focus");
+	await delay(500);
+	await front.ask("begin", { moving: true });
+	for (let round = 1; round <= 3; round++) {
+		for (const op of ["stealActivation", "stealPanel", "stealMenu"]) {
+			await task.peer.ask(op);
+			await delay(400);
+			const s = rpc("status", task.id);
+			assert.equal(s.state, "running", op + " " + s.reason);
+			assert.equal(s.interruptions, 0);
+			log("refused", { round, op });
+		}
+	}
+	await finish(front);
+	await task.peer.close();
+	assert(rpc("close", task.id).closed);
+	await delay(600);
+	assert.equal(wardens().length, 0);
+
+	// Without the warden the task falls back to detection, and typing survives.
+	for (const op of ["stealPanel", "stealMenu"]) {
+		const editor = await start(tool, "seat");
+		const next = await openGuarded(op);
+		for (const pid of wardens()) process.kill(pid, "SIGKILL");
+		await delay(500);
+		assert.equal(rpc("status", next.id).focusGuard, "unavailable");
+		await delay(300);
+		await editor.ask("begin", { moving: true });
+		await delay(2600);
+		await finish(editor);
+		await next.peer.ask(op);
+		const stopped = await until(next.id, s => s.state === "paused");
+		assert.equal(stopped.reason, "ISOLATION_BREACH");
+		assert.equal(stopped.incident.type, "keyboard");
+		log("detected", { op, incident: stopped.incident.type });
+		await next.peer.close();
+		assert(rpc("close", next.id).closed);
+		await delay(400);
+	}
+}
+
+/** Neither process may leave the session without a keyboard. */
+async function crash(service: Probe) {
+	const front = await start(tool, "seat");
+	const task = await openGuarded("crash");
+	await service.crash();
+	// Let the lost display settle before auditing the foreground.
+	await delay(3500);
+	assert.equal(wardens().length, 0);
+	// Its window moved to the main display together with the lost screen.
+	await task.peer.close();
+	await front.ask("begin", { moving: true });
+	await delay(2600);
+	await finish(front);
+	const later = await seat();
+	await delay(2600);
+	await finish(later);
+	rmSync(socket);
+	log("recovered", { wardens: 0 });
 }
 
 async function idle() {
@@ -483,16 +560,20 @@ try {
 		case "lifecycle": await lifecycle(); break;
 		case "escape": await escape(); break;
 		case "shutdown": await shutdownGuard(service); break;
+		case "focus": await focus(); break;
+		case "crash": await crash(service); break;
 		case "idle": await idle(); break;
 		case "mixed": await mixed(); break;
 		case "corner": await corner(); break;
 		case "launch": assert(process.argv[4]); await launch(process.argv[4]); break;
 		case "reuse": assert(process.argv[4]); await reuse(process.argv[4]); break;
-		default: throw Error("Choose lifecycle, escape, idle, shutdown, mixed, corner, launch APP, or reuse APP");
+		default: throw Error("Choose lifecycle, escape, focus, crash, idle, shutdown, mixed, corner, launch APP, or reuse APP");
 	}
-	const report = rpc("list");
-	assert.equal(report.sessions.length + report.reservations.length + report.pixels + rpc("recovery").pending.length, 0);
-	log("clean", { released: true });
+	if (process.argv[3] !== "crash") {
+		const report = rpc("list");
+		assert.equal(report.sessions.length + report.reservations.length + report.pixels + rpc("recovery").pending.length, 0);
+		log("clean", { released: true });
+	}
 } finally {
 	for (const close of [...pending].reverse()) await close();
 }
