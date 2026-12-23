@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.8.1", month: 12, day: 23, items: [
+            .init(title: L("启动 Chrome 不再崩溃", "No more crash when Chrome starts"),
+                  detail: L("Agent 打开 Chrome 时，Offstage 不会再意外退出。虚拟屏接入或撤走后，你的窗口也会回到原位。",
+                            "Offstage no longer quits when an agent opens Chrome. Your windows also return to their places after a virtual display comes or goes.")),
+            .init(title: L("新窗口跟着任务走", "New windows stay with the task"),
+                  detail: L("应用自己打开的弹窗、新文稿和另一个 Profile 会进到虚拟屏，任务不用因此暂停。",
+                            "Popups, new documents and extra browser profiles go to the task's display, so the task doesn't have to pause.")),
+            .init(title: L("屏幕少闪几次", "Your screens flicker less"),
+                  detail: L("任务结束后，虚拟屏留 10 分钟给下一个任务用，设置里可以改。同时能开的虚拟屏从 3 块增加到 16 块。",
+                            "A virtual display stays for 10 minutes so the next task can reuse it. You can change that in Settings. Up to 16 displays can run at once, instead of 3.")),
+        ]),
         ReleaseNote(version: "0.8.0", month: 12, day: 22, items: [
             .init(title: L("Agent 抢不走你的键盘", "Your keyboard stays yours"),
                   detail: L("任务运行时，它打开的应用跳不到前台，也收不到你打的字。任务结束后恢复正常。",
