@@ -57,7 +57,7 @@ int main(int argc, char **argv) {
     CGDirectDisplayID main = CGMainDisplayID(), id = (CGDirectDisplayID)strtoul(argv[1], NULL, 10);
     if (!CGDisplayIsActive(id) || CGDisplayIsMain(id) || CGDisplayVendorNumber(id) != 0x7664
         || CGDisplayModelNumber(id) != 0x7265 || CGDisplaySerialNumber(id) < 0x56445030
-        || CGDisplaySerialNumber(id) > 0x56445033) return 4;
+        || CGDisplaySerialNumber(id) > 0x56445040) return 4;
     CGRect screen = CGDisplayBounds(main);
     int w = CGRectGetMaxX(screen), h = CGRectGetMaxY(screen);
     hidden = CGDisplayBounds(id);

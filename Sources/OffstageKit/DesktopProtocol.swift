@@ -126,7 +126,7 @@ package struct DesktopError: LocalizedError, Equatable {
         case "FOCUS_MISMATCH": return L("键盘焦点与目标窗口不一致。", "The target window does not have keyboard focus.")
         case "NOT_POSITIONED": return L("请先移动虚拟指针。", "Position the virtual pointer first.")
         case "DISPLAY_BUDGET": return L("虚拟桌面数量或像素总量已达上限。", "The display or pixel budget has been reached.")
-        case "ISOLATION_BREACH": return L("检测到前台或窗口越界，已暂停。", "Activation or a window outside the display paused control.")
+        case "ISOLATION_BREACH": return L("任务应用抢到了前台或键盘，或鼠标进了虚拟屏，已暂停。", "Paused. The task's app took the front or the keyboard, or the pointer entered its display.")
         case "CLEANUP_PENDING": return L("仍有待处理的资源，请检查恢复记录。", "Some resources still need attention. Check recovery records.")
         case "DISPLAY_CHANGED": return L("屏幕配置已变，输入已暂停。", "Display configuration changed. Input is paused.")
         case "RESERVATION_REVOKED": return L("常驻屏授权已失效，请关闭后重新申请。", "The display reservation expired or was revoked. Close it before requesting a new one.")
@@ -175,8 +175,9 @@ extension CGRect {
 }
 
 struct DesktopBudget {
-    static let slots = 3
-    static let maximumPixels = 24_000_000
+    static let slots = 16
+    /// Every slot at 1920 × 1080 points, menu bar and Retina scale included.
+    static let maximumPixels = slots * 1920 * (1080 + 80) * 4
     private(set) var reservations: [UUID: Int] = [:]
     mutating func reserve(_ id: UUID, width: Int, height: Int, replacing old: UUID? = nil) throws {
         guard (320...4096).contains(width), (240...2560).contains(height) else { throw DesktopError("INVALID_SIZE") }

@@ -17,10 +17,20 @@ package final class DesktopService {
     var reservations: [UUID: DesktopReservation] = [:]
     var lastTransition: DesktopValue?
     var budget: DesktopBudget { recorder.desktopBudget }
-    private(set) var allocating = false
+    private var allocating = false
+    /// While displays connect, disconnect or move, new commands wait. Those
+    /// under way finish first.
+    private var holds = 0
+    private var moves = 0
+    /// Commands waiting for the displays. They go before the next display.
+    private var queued = 0
+    var holding: Bool { allocating || holds > 0 }
+    var displaysMoving: Bool { moves > 0 }
     private var stopping = false
     private var maintenance: Task<Void, Never>?
     private var observer: NSObjectProtocol?
+    private var arrivals: NSKeyValueObservation?
+    private var running = Set<pid_t>()
     private var openIDs = Set<String>()
     package var onChange: (() -> Void)?
     var now: Double { ProcessInfo.processInfo.systemUptime }
@@ -35,6 +45,100 @@ package final class DesktopService {
     package init(recorder: Recorder, folder: URL? = nil) {
         self.recorder = recorder
         store = DesktopStore(folder: folder ?? DesktopStore.support)
+        recorder.beforeDisplayChange = { [weak self] in await self?.holdForDisplays() }
+        recorder.afterDisplayChange = { [weak self] in await self?.displaysChanged(quiet: 0.3) }
+    }
+
+    private func holdForDisplays() async {
+        holds += 1
+        _ = await waitUntil(15) {
+            !self.sessions.values.contains {
+                $0.endedAt == nil && ($0.gate.pending != nil || $0.scanning || $0.gate.phase == .closing ||
+                    $0.device?.pressed == true || ($0.device?.keysHeld ?? 0) > 0)
+            }
+        }
+        moves += 1
+    }
+
+    private func displaysChanged(quiet: Double) async {
+        await settle(quiet: quiet)
+        moves -= 1
+        holds -= 1
+    }
+
+    /// The user connected or removed a display, closed the lid or rearranged
+    /// the screens. macOS and VirtualScreen need a moment to finish.
+    private func followDisplays() {
+        guard !holding else { return }
+        holds += 1
+        moves += 1
+        Task { @MainActor in await self.displaysChanged(quiet: 0.9) }
+    }
+
+    /// Stay with each display and put the task's windows back where they were.
+    private func settle(quiet: Double) async {
+        func layout() -> [UInt32: CGRect] {
+            Dictionary(uniqueKeysWithValues: VirtualScreen.origins().keys.map { ($0, CGDisplayBounds($0)) })
+        }
+        var active: [DesktopSession] { sessions.values.filter { $0.endedAt == nil } }
+        guard !active.isEmpty || !reservations.isEmpty else { return }
+        var seen = layout(), since = now
+        let limit = now + 8
+        while now - since < quiet, now < limit {
+            try? await Task.sleep(for: .milliseconds(50))
+            let next = layout()
+            if next != seen { (seen, since) = (next, now) }
+        }
+        for item in reservations.values { try? item.base.follow(recorder) }
+        for s in active {
+            s.lost = (try? s.follow(recorder)) == nil
+            if s.lost, s.gate.phase == .running || s.gate.phase == .manual {
+                interrupt(s, reason: "DISPLAY_CHANGED", human: s.gate.human)
+            }
+        }
+        let end = now + 2
+        while now < end {
+            let rows = Windows.visibleWindows()
+            var waiting = false
+            for target in active.flatMap(\.targets.values) {
+                guard let row = rows[target.number], row.pid == target.pid, row.frame != target.frame else { continue }
+                AX.arrange(target.element, from: row.frame, to: target.frame, resizable: true)
+                waiting = true
+            }
+            guard waiting else { return }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+    }
+
+    /// Wait for the displays instead of refusing the command.
+    func steady(_ s: DesktopSession) async throws {
+        do { try s.displayCheck(recorder) }
+        catch let error as DesktopError where error.code == "DISPLAY_CHANGED" { followDisplays() }
+        catch {}
+        queued += 1
+        defer { queued -= 1 }
+        guard await waitUntil(20, { !self.holding }) else { throw DesktopError("OCCUPIED") }
+    }
+
+    /// Let the app finish adapting before a command relies on its windows.
+    private func settled(_ s: DesktopSession, _ ref: String?) async {
+        let target = ref.flatMap { try? s.target($0) }
+        let limit = now + DesktopSession.settling + 0.5
+        while now < limit, s.gate.phase == .running {
+            if let target, s.targets[target.number] === target, s.strays.isEmpty, (try? target.check(s.initialArea)) == nil,
+               NSRunningApplication(processIdentifier: target.pid)?.isActive == false, s.gate.pending == nil {
+                do { try await scan(s) } catch { stopped(s, error); return }
+                if s.unsettled == nil { return }
+            }
+            guard !s.strays.isEmpty || s.unsettled != nil else { return }
+            try? await Task.sleep(for: .milliseconds(80))
+        }
+    }
+
+    func stopped(_ s: DesktopSession, _ error: Error) {
+        let code = Self.failure(error).code
+        if code == "DISPLAY_CHANGED" { followDisplays() }
+        else { interrupt(s, reason: code, human: s.gate.human) }
     }
 
     private func watch() {
@@ -53,6 +157,21 @@ package final class DesktopService {
                         // A peer can activate and return to the background before attach.
                         s.activated.insert(identity)
                     }
+                }
+            }
+        }
+        // An app registers before it draws its first window.
+        arrivals = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let now = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
+                let new = now.subtracting(self.running)
+                self.running = now
+                guard !self.displaysMoving, !new.isEmpty else { return }
+                for s in self.sessions.values where s.endedAt == nil {
+                    // Learn about a helper before its first window.
+                    for pid in new { _ = s.ownsHelper(pid) }
+                    self.confine(s)
                 }
             }
         }
@@ -82,13 +201,17 @@ package final class DesktopService {
 
     private func tick() {
         Task { @MainActor in await self.syncFocus() }
+        if !holding && recorder.pending == 0 && recorder.parkedTooLong && !DesktopIdle.recentInput {
+            Task { @MainActor in try? await self.recorder.releaseParked() }
+        }
         for item in reservations.values where item.expired(now) && !item.closing {
             Task { @MainActor in
-                if !self.allocating && item.readyToRemove(at: self.now, active: DesktopIdle.recentInput || !item.base.displayVacant) {
+                if !self.holding && item.readyToRemove(at: self.now, active: DesktopIdle.recentInput || !item.base.displayVacant) {
                     _ = try? await self.closeReservation(item)
                 }
             }
         }
+        let rows = sessions.values.contains { $0.endedAt == nil } ? Windows.visibleWindowSnapshot(includingPanels: true) : nil
         for s in Array(sessions.values) {
             if let end = s.endedAt {
                 if now - end > 300 { sessions.removeValue(forKey: s.id) }
@@ -104,7 +227,7 @@ package final class DesktopService {
                 s.gate.endExternal(token, failed: true)
                 interrupt(s, reason: "EXTERNAL_EXITED")
             }
-            if now > s.deadline && !s.gate.human && !allocating {
+            if now > s.deadline && !s.gate.human && !holding {
                 if s.gate.phase == .running { interrupt(s, reason: "HEARTBEAT_EXPIRED") }
                 if now - s.deadline > 30 && s.gate.external == nil && s.gate.pending == nil {
                     Task { @MainActor in _ = try? await self.close(s) }
@@ -113,19 +236,25 @@ package final class DesktopService {
                 }
                 continue
             }
-            if allocating { continue }
+            if displaysMoving { continue }
+            confine(s)
+            if s.gate.phase == .paused, !s.lost, s.owned, let pid = s.scopePID ?? s.pendingPID, let rows {
+                do {
+                    try s.displayCheck(recorder)
+                    s.gather(rows) { $0 == pid || s.ownsHelper($0) }
+                } catch let error as DesktopError where error.code == "DISPLAY_CHANGED" { followDisplays(); continue } catch {}
+            }
             if s.gate.phase != .running, let target = s.streamTarget {
                 do {
                     try s.displayCheck(recorder)
                     try s.target(target).check(s.initialArea)
-                } catch {
-                    interrupt(s, reason: Self.failure(error).code, human: s.gate.human)
-                }
+                } catch { stopped(s, error) }
             }
             guard s.gate.phase == .running || s.gate.phase == .manual else { continue }
             do {
                 try s.displayCheck(recorder)
-                try inspectWindows(s)
+                if let rows { gatherEarly(s, rows) }
+                try inspectWindows(s, rows)
                 if s.app != nil && (!AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess()) {
                     throw DesktopError("PERMISSION_REQUIRED")
                 }
@@ -137,13 +266,13 @@ package final class DesktopService {
                     s.noteActivation(app.processIdentifier)
                     throw DesktopError("ISOLATION_BREACH")
                 }
-                if s.gate.phase == .running && s.app != nil && !s.scanning && s.gate.pending == nil && (s.dirty || now - s.lastScan > 0.65) {
+                if !holding && s.gate.phase == .running && s.app != nil && !s.scanning && s.gate.pending == nil && (s.dirty || now - s.lastScan > 0.65) {
                     Task { @MainActor in
                         do { try await self.scan(s) }
-                        catch { if s.gate.phase == .running { self.interrupt(s, reason: Self.failure(error).code) } }
+                        catch { if s.gate.phase == .running { self.stopped(s, error) } }
                     }
                 }
-            } catch { interrupt(s, reason: Self.failure(error).code, human: s.gate.human) }
+            } catch { stopped(s, error) }
         }
     }
 
@@ -201,6 +330,9 @@ package final class DesktopService {
                         try item.renew(policy, now: now)
                         response.desktop = item.summary(now: now, privateDetails: true)
                     case "acquire":
+                        try await steady(item.base)
+                        try command.validate(now: Date().timeIntervalSince1970)
+                        try item.authorize(command)
                         guard !openIDs.contains(command.request) else { throw DesktopError("ALREADY_OPENED") }
                         let child = try acquire(command, from: item)
                         openIDs.insert(command.request)
@@ -240,12 +372,16 @@ package final class DesktopService {
     /// caller decides when to retry, so there are no pending background jobs.
     private func requireIdleIfRequested(_ cmd: DesktopRequest) throws {
         guard try cmd.args.flag("ifIdle") else { return }
-        guard !allocating && recorder.pending == 0 else { throw DesktopError("OCCUPIED") }
+        guard !holding && recorder.pending == 0 else { throw DesktopError("OCCUPIED") }
         guard !DesktopIdle.recentInput else { throw DesktopError("USER_ACTIVE") }
     }
 
     private func open(_ cmd: DesktopRequest) async throws -> DesktopSession {
-        guard !allocating else { throw DesktopError("OCCUPIED") }
+        // Displays connect one at a time. Later requests wait their turn.
+        while holding || queued > 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            try cmd.validate(now: Date().timeIntervalSince1970)
+        }
         guard !openIDs.contains(cmd.request) else { throw DesktopError("ALREADY_OPENED") }
         let args = cmd.args, id = UUID()
         let name = try cmd.taskName()
@@ -316,12 +452,6 @@ package final class DesktopService {
         try cmd.validate(now: Date().timeIntervalSince1970)
         let existing = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
         let opened = Date()
-        // Display creation is a topology transaction. macOS briefly moves
-        // existing displays before the requested configuration takes effect.
-        let active = sessions.values.filter { $0.endedAt == nil }
-        guard !active.contains(where: { $0.gate.external != nil || $0.gate.pending != nil || $0.scanning ||
-            $0.device?.pressed == true || ($0.device?.keysHeld ?? 0) > 0 || $0.gate.phase == .closing })
-        else { throw DesktopError("OCCUPIED") }
         try requireIdleIfRequested(cmd)
         allocating = true
         defer { allocating = false }
@@ -336,15 +466,6 @@ package final class DesktopService {
         let screen = try await recorder.reserveDesktop(id, loan: loan, width: width, height: height)
         lastTransition = before.measure("reserve")
         do {
-            for task in active where task.gate.phase == .running {
-                do {
-                    try task.displayCheck(recorder)
-                    for target in task.targets.values { try target.check(task.initialArea) }
-                } catch {
-                    interrupt(task,reason:Self.failure(error).code)
-                    throw error
-                }
-            }
             let (display, area) = try recorder.managedDisplay(screen)
             let s = DesktopSession(id: id, name: name, screen: screen, display: display, area: area, borrowed: loan != nil,
                 scope: scope, follow: follow, title: args["title"]?.text, existing: existing, ttl: Double(ttl), opened: opened, now: now)
@@ -403,11 +524,14 @@ package final class DesktopService {
             interrupt(s, reason: "PAUSED")
             return [:]
         case "take-over":
+            guard await waitUntil(20, { !self.holding }) else { throw DesktopError("OCCUPIED") }
             guard cmd.generation == s.gate.generation, !s.gate.human else { throw DesktopError("CONTROL_REVOKED") }
             try takeOver(s)
             s.controllerHandoff = s.gate.generation
             return [:]
         case "resume", "give-back":
+            guard cmd.generation == s.gate.generation else { throw DesktopError("CONTROL_REVOKED") }
+            try await steady(s)
             guard cmd.generation == s.gate.generation else { throw DesktopError("CONTROL_REVOKED") }
             // A controller may withdraw its own handoff until a person acts.
             // A local pause, manual input or Esc leaves handback to the operator.
@@ -429,17 +553,18 @@ package final class DesktopService {
         default: break
         }
         try s.gate.check(cmd.generation)
+        guard now < s.deadline else { throw DesktopError("CONTROL_REVOKED") }
+        s.deadline = now + s.ttl
+        try await steady(s)
+        await settled(s, args["target"]?.text)
         // A background census may be waiting for AppKit to populate a new dialog.
         // Do not consume a command or post input until that check has completed.
         if s.scanning && s.gate.pending == nil && !s.targets.isEmpty {
             guard await waitUntil(0.6, { !s.scanning || s.gate.phase != .running }) else { throw DesktopError("OCCUPIED") }
-            try cmd.validate(now: Date().timeIntervalSince1970)
-            try s.gate.check(cmd.generation)
         }
-        guard !allocating else { throw DesktopError("OCCUPIED") }
-        guard now < s.deadline else { throw DesktopError("CONTROL_REVOKED") }
+        try cmd.validate(now: Date().timeIntervalSince1970)
+        try s.gate.check(cmd.generation)
         try s.displayCheck(recorder)
-        s.deadline = now + s.ttl
         if s.dedicated && s.app != nil && !["detach", "unsubscribe", "stop-recording"].contains(cmd.op) {
             do { try inspectWindows(s) }
             catch {
@@ -534,13 +659,13 @@ package final class DesktopService {
     }
 
     func takeOver(_ s: DesktopSession) throws {
-        guard !allocating else { throw DesktopError("OCCUPIED") }
+        guard !holding else { throw DesktopError("OCCUPIED") }
         guard s.gate.phase == .running || s.gate.phase == .paused else { throw DesktopError("CONTROL_REVOKED") }
         interrupt(s, reason: "MANUAL", human: true, manual: s.gate.external == nil && s.gate.pending == nil && !s.scanning)
         guard s.gate.phase == .manual else { throw DesktopError("WAIT_FOR_QUIESCENCE") }
     }
     func resume(_ s: DesktopSession, human: Bool) throws {
-        guard !allocating else { throw DesktopError("OCCUPIED") }
+        guard !holding else { throw DesktopError("OCCUPIED") }
         guard s.gate.phase == .paused || s.gate.phase == .manual, !s.gate.human || human,
               s.gate.pending == nil, s.gate.external == nil, !s.scanning else { throw DesktopError("CONTROL_REVOKED") }
         try s.displayCheck(recorder)
@@ -550,6 +675,7 @@ package final class DesktopService {
         for target in s.targets.values { try target.check(s.initialArea) }
         try s.gate.resume(generation: s.gate.generation, byHuman: human)
         s.controllerHandoff = nil
+        s.unsettled = nil
         s.deadline = now + s.ttl
         s.dirty = true
         onChange?()
@@ -563,6 +689,7 @@ package final class DesktopService {
         maintenance = nil
         if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         observer = nil
+        arrivals = nil
         for s in sessions.values where s.endedAt == nil {
             interrupt(s, reason: "SHUTDOWN", human: true)
             _ = await waitUntil(3) { s.gate.pending == nil && !s.scanning && s.gate.external == nil }

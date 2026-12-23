@@ -11,6 +11,12 @@ extension DesktopSession {
         return adapter != .ordinary
     }
 
+    /// Offstage or a cooperating launcher started the app for this task.
+    var owned: Bool {
+        if case .borrow = scope { return false }
+        return true
+    }
+
     /// A helper may revoke control, but ancestry alone can never grant it
     /// input or capture. Pin both ends to their birth times across PID reuse.
     func ownsHelper(_ candidate: pid_t) -> Bool {
@@ -42,27 +48,18 @@ extension DesktopSession {
     /// including panels that a window-only AX query may omit. Borrowed
     /// windows do not give us ownership of the user's other documents.
     func checkBoundary(_ snapshot: [Int: Windows.VisibleWindow]? = nil) throws {
-        guard dedicated, let pid = scopePID ?? pendingPID, let identity = process else { return }
+        guard owned, let pid = scopePID ?? pendingPID, let identity = process else { return }
         guard ProcessBirth(pid) == identity else { return } // detach handles a normal exit
         guard let rows = snapshot ?? Windows.visibleWindowSnapshot(includingPanels: true)
         else { throw DesktopError("WINDOW_CENSUS_FAILED") }
-        var helpers = Set<pid_t>()
-        var unrelated = Set<pid_t>()
-        for (id, row) in rows {
-            if row.pid != pid {
-                if unrelated.contains(row.pid) { continue }
-                guard helpers.contains(row.pid) || ownsHelper(row.pid) else {
-                    unrelated.insert(row.pid)
-                    continue
-                }
-                helpers.insert(row.pid)
-            }
-            guard initialArea.contains(row.frame) else {
-                incident = ["type": "windowOutsideArea", "window": .int(id), "pid": .int(row.pid),
-                            "helper": .bool(row.pid != pid), "frame": row.frame.desktopValue,
-                            "physical": .bool(topology.values.contains(where: { $0.intersects(row.frame) }))]
-                throw DesktopError("WINDOW_ESCAPED")
-            }
+        let helpers = Set(rows.values.map(\.pid)).filter { $0 != pid && ownsHelper($0) }
+        let escaped = gather(rows) { $0 == pid || helpers.contains($0) }
+        guard dedicated else { return }
+        if let (id, row) = escaped {
+            incident = ["type": "windowOutsideArea", "window": .int(id), "pid": .int(row.pid),
+                        "helper": .bool(row.pid != pid), "frame": row.frame.desktopValue,
+                        "physical": .bool(isPhysical(row.frame))]
+            throw DesktopError("WINDOW_ESCAPED")
         }
         if let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
            front == pid || helpers.contains(front) || ownsHelper(front) {
@@ -73,6 +70,84 @@ extension DesktopSession {
             noteActivation(key, type: "keyboard")
             throw DesktopError("ISOLATION_BREACH")
         }
+    }
+
+    /// Move the task's windows that opened elsewhere onto its display. Returns
+    /// one that stayed outside.
+    @discardableResult
+    func gather(_ rows: [Int: Windows.VisibleWindow], owns: (pid_t) -> Bool) -> (Int, Windows.VisibleWindow)? {
+        let now = ProcessInfo.processInfo.systemUptime
+        var outside = Set<Int>()
+        var escaped: (Int, Windows.VisibleWindow)?
+        for (id, row) in rows where !initialArea.contains(row.frame) && owns(row.pid) {
+            outside.insert(id)
+            // An ordinary launch places its own windows during a scan.
+            if !dedicated && scanning { continue }
+            guard strays.admit(id, at: row.frame, now: now) else { escaped = (id, row); continue }
+            guard strays.shouldMove(id, now: now) else { continue }
+            let app = AXUIElementCreateApplication(row.pid)
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            // A window can be on screen a moment before Accessibility lists it.
+            guard let window = AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self)?.first(where: { Windows.id(of: $0) == id })
+            else { continue }
+            // WindowServer reports a scaled frame while a window animates in.
+            guard let frame = AX.frame(window), !initialArea.contains(frame) else { continue }
+            strays.moved(id, now: now)
+            bring(window, from: frame, to: targets[id]?.frame)
+        }
+        for item in strays.settle(outside: outside, visible: Set(rows.keys), now: now) where isPhysical(item.from) {
+            returned.append(.object(["window": .int(item.window), "from": item.from.desktopValue,
+                                     "elapsedMs": .int(Int(item.elapsed * 1000))]))
+            if returned.count > 20 { returned.removeFirst() }
+        }
+        return escaped
+    }
+
+    /// Accessibility announces a new window before most apps draw it.
+    func receive(_ window: AXUIElement) {
+        guard owned, dedicated || !scanning, let frame = AX.frame(window), !frame.isEmpty,
+              !initialArea.contains(frame), !AX.isMinimized(window) else { return }
+        bring(window, from: frame)
+    }
+
+    /// The program that belongs to the task while its process is unknown.
+    var program: URL? {
+        guard scopePID == nil, pendingPID == nil else { return nil }
+        switch scope {
+        case .borrow: return nil
+        case .peer(let url): return url
+        case .launch(let url): return launching ? Bundle(url: url)?.executableURL?.resolvingSymlinksInPath() : nil
+        }
+    }
+
+    /// New windows of this process open on the task's display from the start.
+    /// WindowServer ignores a process that has not connected yet, so repeat it
+    /// for a while.
+    func confine(_ pid: pid_t) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let since = confined[pid] ?? now
+        confined[pid] = since
+        if now - since < 5 { Windows.assign(pid, to: display) }
+    }
+
+    private func bring(_ window: AXUIElement, from frame: CGRect, to place: CGRect? = nil) {
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        let screen = VirtualScreen.origins().keys.map { CGDisplayBounds($0) }.first { $0.contains(center) }
+        let target = place ?? StrayWindows.destination(for: frame, on: screen, in: initialArea)
+        AX.arrange(window, from: frame, to: target,
+                   resizable: target.size != frame.size && AX.settable(window, kAXSizeAttribute))
+    }
+
+    private func isPhysical(_ frame: CGRect) -> Bool { topology.values.contains { $0.intersects(frame) } }
+
+    /// Displays changed. Stay with this one unless it went away.
+    func follow(_ recorder: Recorder) throws {
+        guard let d = try? recorder.managedDisplay(screen), d.id == display, CGDisplayIsActive(display) != 0,
+              CGDisplayIsMain(display) == 0, CGDisplayIsInMirrorSet(display) == 0,
+              CGDisplayBounds(display).contains(d.area) else { throw DesktopError("DISPLAY_CHANGED") }
+        anchor(d.area)
+        strays.restart()
+        confined.removeAll()
     }
 
     /// Discard every capability that referred to the old visible surface.
@@ -122,11 +197,11 @@ extension DesktopSession {
 extension DesktopService {
     /// An external action holds the delivery gate, so its AX scan is delayed.
     /// Revoke disappearing surfaces immediately, including during that gap.
-    func inspectWindows(_ s: DesktopSession) throws {
-        guard s.dedicated, let pid = s.scopePID ?? s.pendingPID, s.process == ProcessBirth(pid) else { return }
-        guard let rows = Windows.visibleWindowSnapshot(includingPanels: true) else { throw DesktopError("WINDOW_CENSUS_FAILED") }
+    func inspectWindows(_ s: DesktopSession, _ snapshot: [Int: Windows.VisibleWindow]? = nil) throws {
+        guard s.owned, let pid = s.scopePID ?? s.pendingPID, s.process == ProcessBirth(pid) else { return }
+        guard let rows = snapshot ?? Windows.visibleWindowSnapshot(includingPanels: true) else { throw DesktopError("WINDOW_CENSUS_FAILED") }
         try s.checkBoundary(rows)
-        guard s.gate.phase == .running, s.gate.pending == nil, !s.scanning else { return }
+        guard s.dedicated, s.gate.phase == .running, s.gate.pending == nil, !s.scanning else { return }
         let missing = s.targets.values.filter { rows[$0.number] == nil }
         if !missing.isEmpty {
             for target in missing { try s.suspend(target, explicit: false) }
@@ -135,10 +210,40 @@ extension DesktopService {
         }
     }
 
+    /// Until attach, only the program and its start time are known. Another
+    /// waiting task with the same program could own the process just as well.
+    private func newcomers(_ s: DesktopSession) -> ((pid_t) -> Bool)? {
+        guard let program = s.program else { return nil }
+        let others = sessions.values.filter { $0.endedAt == nil && $0 !== s }
+        guard !others.contains(where: { $0.program == program }) else { return nil }
+        var rules = FocusRules()
+        rules.programs = [.init(path: program.path, since: s.opened.timeIntervalSince1970)]
+        return { pid in
+            !s.existing.contains(pid) && rules.holds(pid) &&
+                !others.contains { $0.scopePID == pid || $0.pendingPID == pid || $0.children[pid] != nil }
+        }
+    }
+
+    /// Keep every process of the task on its display, as early as possible.
+    func confine(_ s: DesktopSession) {
+        guard s.owned else { return }
+        if let pid = s.scopePID ?? s.pendingPID {
+            s.confine(pid)
+            for child in s.children.keys { s.confine(child) }
+        } else if let mine = newcomers(s) {
+            for app in NSWorkspace.shared.runningApplications where mine(app.processIdentifier) { s.confine(app.processIdentifier) }
+        }
+    }
+
+    func gatherEarly(_ s: DesktopSession, _ rows: [Int: Windows.VisibleWindow]) {
+        guard let mine = newcomers(s) else { return }
+        s.gather(rows.filter { row in s.topology.values.contains { $0.intersects(row.value.frame) } }, owns: mine)
+    }
+
     func validateConnection(_ cmd: DesktopRequest, _ s: DesktopSession) throws {
         try cmd.validate(now: Date().timeIntervalSince1970)
         try s.gate.check(cmd.generation)
-        guard now < s.deadline, !allocating else { throw DesktopError("CONTROL_REVOKED") }
+        guard now < s.deadline, !displaysMoving else { throw DesktopError("CONTROL_REVOKED") }
         guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { throw DesktopError("PERMISSION_REQUIRED") }
         try s.displayCheck(recorder)
         try s.checkBoundary()

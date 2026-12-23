@@ -64,15 +64,18 @@ struct DesktopStore {
 @MainActor
 final class WindowWatch {
     private var observer: AXObserver?
-    private let changed: () -> Void
+    /// The window, when the notice is about a new one.
+    private let changed: (AXUIElement?) -> Void
     private(set) var listening = false
-    init(pid: pid_t, changed: @escaping () -> Void) {
+    init(pid: pid_t, changed: @escaping (AXUIElement?) -> Void) {
         self.changed = changed
         var result: AXObserver?
-        guard AXObserverCreate(pid, { _, _, _, data in
+        guard AXObserverCreate(pid, { _, element, name, data in
             guard let data else { return }
             let watch = Unmanaged<WindowWatch>.fromOpaque(data).takeUnretainedValue()
-            MainActor.assumeIsolated { watch.changed() }
+            let created = name as String == kAXWindowCreatedNotification ? element : nil
+            nonisolated(unsafe) let window = created
+            MainActor.assumeIsolated { watch.changed(window) }
         }, &result) == .success, let o = result else { return }
         observer = o
         let app = AXUIElementCreateApplication(pid)
@@ -191,14 +194,14 @@ final class DesktopSession {
     let display: UInt32
     let borrowed: Bool
     let reservation: UUID?
-    let initialArea: CGRect
+    private(set) var initialArea: CGRect
     let scope: Scope
     let follow: Bool
     let titleFilter: String?
     let existing: Set<pid_t>
     let ttl: TimeInterval
     let opened: Date
-    let topology: [UInt32: CGRect]
+    private(set) var topology: [UInt32: CGRect]
     var deadline: TimeInterval
     var gate = DesktopGate()
     var journal: DesktopJournal
@@ -211,6 +214,24 @@ final class DesktopSession {
     var incident: DesktopFields?
     var activated = Set<ProcessBirth>()
     var children: [pid_t: ProcessBirth] = [:]
+    var strays = StrayWindows()
+    /// When each process of the task was first told to open windows here.
+    var confined: [pid_t: TimeInterval] = [:]
+    /// Its display is gone or unusable.
+    var lost = false
+    /// An app that adapts to a display change does not answer for a moment, or
+    /// reports a window where WindowServer does not have it yet.
+    var unsettled: TimeInterval?
+    static let settling: TimeInterval = 3
+    func stillSettling() -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        let since = unsettled ?? now
+        unsettled = since
+        dirty = true
+        return now - since < Self.settling
+    }
+    /// Windows that were on the user's screen before Offstage moved them here.
+    var returned: [DesktopValue] = []
     var pendingPID: pid_t?
     var suspended: [Int: DesktopTarget] = [:]
     var explicitRebind = Set<Int>()
@@ -276,6 +297,16 @@ final class DesktopSession {
               topology == Self.physical() else { throw DesktopError("DISPLAY_CHANGED") }
         guard PointerFence.protects(display) else { throw DesktopError("POINTER_GUARD_UNAVAILABLE") }
     }
+    /// The arrangement changed around the session. Follow the display to where
+    /// it is now. Frames and captures from before are stale.
+    func anchor(_ area: CGRect) {
+        topology = Self.physical()
+        guard area != initialArea else { return }
+        let dx = area.minX - initialArea.minX, dy = area.minY - initialArea.minY
+        initialArea = area
+        for target in Array(targets.values) + Array(suspended.values) { target.frame = target.frame.offsetBy(dx: dx, dy: dy) }
+        changeLayout(keepingMovie: true)
+    }
     func releaseInput() {
         if let d = device { journal.pendingRelease = !d.revoke() }
         device = nil
@@ -322,6 +353,7 @@ final class DesktopSession {
             out["attachment"] = attachment.map(DesktopValue.object)
             if let pendingPID { out["pendingPID"] = .int(pendingPID) }
             out["incident"] = incident.map(DesktopValue.object)
+            if !returned.isEmpty { out["returnedWindows"] = .array(returned) }
             out["windowState"] = .string(!targets.isEmpty ? "ready" : suspended.isEmpty ? "unbound" : "waitingForWindow")
             out["waitingWindows"] = .array(suspended.keys.sorted().map {
                 .object(["window": .int($0), "requiresRebind": .bool(explicitRebind.contains($0))])

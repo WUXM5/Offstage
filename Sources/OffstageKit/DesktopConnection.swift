@@ -112,6 +112,7 @@ extension DesktopService {
             s.process = browser.birth
             s.journal.launched = browser.pid
             s.journal.birth = browser.birth
+            confine(s)
             try store.save(s.journal)
             await syncFocus()
             try await browser.ready { try self.validateConnection(cmd, s) }

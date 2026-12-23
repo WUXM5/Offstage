@@ -68,20 +68,20 @@ struct DesktopTests {
     }
 
     @Test func budgetReservesBeforeAllocating() throws {
-        let ids = (0..<4).map { _ in UUID() }
+        let ids = (0..<17).map { _ in UUID() }
         var b = DesktopBudget()
-        for id in ids.prefix(3) { try b.reserve(id, width: 1512, height: 982) }
-        #expect(throws: DesktopError("DISPLAY_BUDGET")) { try b.reserve(ids[3], width: 640, height: 480) }
-        #expect(throws: DesktopError("DISPLAY_BUDGET")) { try b.reserve(ids[3], width:640,height:480,replacing:ids[0]) }
-        #expect(b.reservations[ids[0]] != nil && b.reservations[ids[3]] == nil)
+        for id in ids.prefix(16) { try b.reserve(id, width: 1920, height: 1080) }
+        #expect(throws: DesktopError("DISPLAY_BUDGET")) { try b.reserve(ids[16], width: 640, height: 480) }
+        #expect(throws: DesktopError("DISPLAY_BUDGET")) { try b.reserve(ids[16], width:640,height:480,replacing:ids[0]) }
+        #expect(b.reservations[ids[0]] != nil && b.reservations[ids[16]] == nil)
         let replacement = UUID()
-        try b.reserve(replacement,width:1512,height:982,replacing:ids[0])
-        #expect(b.reservations.count == 3 && b.reservations[ids[0]] == nil)
+        try b.reserve(replacement,width:1920,height:1080,replacing:ids[0])
+        #expect(b.reservations.count == 16 && b.reservations[ids[0]] == nil)
         b.release(replacement)
-        #expect(throws: DesktopError("DISPLAY_BUDGET")) { try b.reserve(ids[3], width: 1920, height: 1440) }
-        #expect(throws: DesktopError("INVALID_SIZE")) { try b.reserve(ids[3], width: Int.max, height: 1440) }
-        try b.reserve(ids[3], width: 800, height: 600)
-        #expect(b.reservations.count == 3)
+        #expect(throws: DesktopError("DISPLAY_BUDGET")) { try b.reserve(ids[16], width: 1920, height: 1440) }
+        #expect(throws: DesktopError("INVALID_SIZE")) { try b.reserve(ids[16], width: Int.max, height: 1440) }
+        try b.reserve(ids[16], width: 800, height: 600)
+        #expect(b.reservations.count == 16)
     }
 
     @Test func retryNeverDispatchesTwice() throws {

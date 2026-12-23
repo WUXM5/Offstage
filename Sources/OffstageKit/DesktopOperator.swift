@@ -29,6 +29,8 @@ package struct DesktopOverview: Identifiable, Equatable {
     package let inFlight: Bool
     package let recording: Bool
     package let subscribed: Bool
+    /// What an `ISOLATION_BREACH` was about.
+    package var cause: String? = nil
     package var manual: Bool { phase == "manual" }
     package var canStop: Bool { phase != "closing" && phase != "closed" }
 }
@@ -50,7 +52,7 @@ extension DesktopService {
                 layout:DesktopLayout(area:s.initialArea,windows:windows,temporary:true,arrangement:nil),
                 point:s.device?.position,lastAction:s.lastAction,reason:s.gate.reason,
                 inFlight:s.gate.pending != nil || s.gate.external != nil,
-                recording:s.movieFile != nil,subscribed:s.stream != nil)
+                recording:s.movieFile != nil,subscribed:s.stream != nil,cause:s.incident?["type"]?.text)
         }
     }
 
@@ -87,7 +89,10 @@ extension DesktopService {
 
     @discardableResult
     package func operate(_ action: OperatorAction, on item: DesktopOverview, window: Int? = nil) async throws -> String? {
-        let s = try current(item)
+        var s = try current(item)
+        if action == .handBack { try await steady(s) }
+        else if action == .takeOver { _ = await waitUntil(20) { !self.holding } }
+        s = try current(item)
         switch action {
         case .pause:
             guard s.gate.phase == .running else { throw DesktopError("CONTROL_REVOKED") }
@@ -124,6 +129,7 @@ extension DesktopService {
     private func bringHere(_ s: DesktopSession) throws {
         guard s.gate.phase == .attention, let app = s.app, let pid = s.scopePID, ProcessBirth(pid) == s.process,
               let real = NSScreen.screens.first(where: { !VirtualScreen.owns($0) }) else { throw DesktopError("CONTROL_REVOKED") }
+        Windows.assign(pid, to: nil)
         let top = NSScreen.screens[0].frame.maxY, room = real.visibleFrame
         for target in s.targets.values where ProcessBirth(target.pid) == target.birth && Windows.id(of: target.element) == target.number {
             guard let frame = AX.frame(target.element) else { continue }
@@ -138,7 +144,7 @@ extension DesktopService {
     /// input. A delayed NSView callback cannot inject after a handback.
     package func manualInput(_ action: VirtualInput.Action, window: Int, on item: DesktopOverview) throws {
         let s = try current(item)
-        guard !allocating else { throw DesktopError("OCCUPIED") }
+        guard !holding else { throw DesktopError("OCCUPIED") }
         guard s.gate.phase == .manual, s.gate.pending == nil, s.gate.external == nil,
               let target = s.targets[window] else { throw DesktopError("CONTROL_REVOKED") }
         s.controllerHandoff = nil

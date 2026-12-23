@@ -88,12 +88,14 @@ extension DesktopService {
                 try await Task.sleep(for: .milliseconds(45))
             }
         }
-        s.watch = WindowWatch(pid: pid) { [weak self, weak s] in
-            guard let s else { return }
+        s.watch = WindowWatch(pid: pid) { [weak self, weak s] created in
+            guard let self, let s else { return }
             s.dirty = true
-            guard s.dedicated, s.gate.phase == .running || s.gate.phase == .manual else { return }
-            do { try self?.inspectWindows(s) }
-            catch { self?.interrupt(s, reason: Self.failure(error).code, human: s.gate.human) }
+            guard !displaysMoving, s.gate.phase == .running || s.gate.phase == .manual || s.gate.phase == .paused else { return }
+            if let created { s.receive(created) }
+            guard s.dedicated, s.gate.phase != .paused else { return }
+            do { try inspectWindows(s) }
+            catch { stopped(s, error) }
         }
         if s.adapter == .hidden { try await revealHidden(cmd, s) }
         if s.adapter == .chrome { try await browserWindow(cmd, s); return }
@@ -131,7 +133,7 @@ extension DesktopService {
     }
 
     func scan(_ s: DesktopSession, selected: Int? = nil) async throws {
-        guard !allocating, !s.scanning, s.gate.phase == .running, s.gate.external == nil, let app = s.app,
+        guard !displaysMoving, !s.scanning, s.gate.phase == .running, s.gate.external == nil, let app = s.app,
               let birth = s.process else { return }
         s.scanning = true
         s.dirty = false
@@ -153,9 +155,10 @@ extension DesktopService {
                 if s.dedicated, let rows = Windows.visibleWindowSnapshot(includingPanels: true),
                    !s.targets.keys.contains(where: { rows[$0] != nil }) {
                     for target in Array(s.targets.values) { try s.suspend(target, explicit: false) }
+                    s.unsettled = nil
                     return
                 }
-                if !s.targets.isEmpty { throw DesktopError("STALE_TARGET") }
+                if !s.targets.isEmpty && !s.stillSettling() { throw DesktopError("STALE_TARGET") }
                 return
             }
             windows = list.compactMap { el in
@@ -184,13 +187,18 @@ extension DesktopService {
         var candidates: [(Int, AXUIElement)] = []
         for window in windows where window.normal {
             let id = window.id, el = window.element
+            if s.strays.contains(id) { continue }
             if let target = s.targets[id] {
                 if gated, let rect = AX.frame(el), rect != target.frame, s.initialArea.contains(rect),
                    visible[id]?.frame == rect {
                     s.changeLayout()
                     target.frame = rect
                 }
-                try target.check(s.initialArea)
+                do { try target.check(s.initialArea) }
+                catch let error as DesktopError where error.code == "STALE_TARGET" && ProcessBirth(pid) == birth {
+                    guard s.stillSettling() else { throw error }
+                    return
+                }
                 continue
             }
             if let previous = s.suspended[id] {
@@ -210,11 +218,15 @@ extension DesktopService {
             candidates.append((id, el))
         }
         for (id, target) in s.targets where !windows.contains(where: { $0.id == id }) {
-            guard visible[id] == nil, Windows.id(of: target.element) != id else { throw DesktopError("STALE_TARGET") }
+            guard visible[id] == nil, Windows.id(of: target.element) != id else {
+                guard s.stillSettling() else { throw DesktopError("STALE_TARGET") }
+                return
+            }
             s.changeLayout()
             s.targets[id] = nil
             onChange?()
         }
+        s.unsettled = nil
         if !s.follow && candidates.count > 1 { throw DesktopError("TARGET_AMBIGUOUS") }
         for (id, el) in candidates {
             try s.gate.check(epoch)
@@ -357,9 +369,7 @@ extension DesktopService {
 
     func close(_ s: DesktopSession) async throws -> DesktopFields {
         if s.endedAt != nil { return ["closed": true] }
-        if allocating {
-            guard await waitUntil(6, { !self.allocating }) else { throw DesktopError("OCCUPIED") }
-        }
+        guard await waitUntil(20, { !self.holding }) else { throw DesktopError("OCCUPIED") }
         guard s.gate.phase != .closing && s.endedAt == nil else { throw DesktopError("OCCUPIED") }
         if s.gate.pending != nil || s.gate.external != nil || s.scanning {
             interrupt(s, reason: "STOPPING", human: true)

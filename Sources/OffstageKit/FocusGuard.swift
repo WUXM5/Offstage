@@ -373,14 +373,9 @@ extension DesktopService {
         var rules = FocusRules()
         if let expected { rules.programs.insert(expected) }
         for s in sessions.values where s.endedAt == nil && !s.vacated && s.gate.phase != .attention {
-            let program: URL?
-            switch s.scope {
-            case .borrow: continue
-            case .peer(let url): program = url
-            case .launch(let url): program = s.launching ? Bundle(url: url)?.executableURL?.resolvingSymlinksInPath() : nil
-            }
+            guard s.owned else { continue }
             if let pid = s.scopePID ?? s.pendingPID, let birth = s.process { rules.processes[pid] = birth }
-            else if let program { rules.programs.insert(.init(path: program.path, since: s.opened.timeIntervalSince1970)) }
+            else if let program = s.program { rules.programs.insert(.init(path: program.path, since: s.opened.timeIntervalSince1970)) }
         }
         return rules
     }

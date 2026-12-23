@@ -30,7 +30,7 @@ public final class VirtualScreen {
         let serial: UInt32
         if agent {
             let used = Set(before.keys.map { CGDisplaySerialNumber($0) }).union(Self.serials)
-            guard let free = (UInt32(0x56445031)...0x56445033).first(where: { !used.contains($0) })
+            guard let free = (1...UInt32(DesktopBudget.slots)).lazy.map({ 0x56445030 + $0 }).first(where: { !used.contains($0) })
             else { throw DesktopError("DISPLAY_BUDGET") }
             serial = free
         } else {

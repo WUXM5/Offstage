@@ -199,7 +199,7 @@ final class Fixture {
             documents[0].window.orderFrontRegardless()
             documents[0].window.makeKey()
             return documents[0].summary()
-        case "sibling", "outside", "outsidePanel":
+        case "sibling", "outside", "outsideStubborn", "outsidePanel":
             guard inGuest(), testScreen != nil, documents.count == 1 else { throw OffstageError("Expected a guest peer") }
             let frame = CGRect(x: 80, y: 120, width: 490, height: 320)
             if c.op == "outsidePanel" {
@@ -218,6 +218,15 @@ final class Fixture {
             } else {
                 second.window.setFrame(frame, display: false)
                 second.window.orderFrontRegardless()
+            }
+            if c.op == "outsideStubborn" {
+                // An app that insists on its own position.
+                Task { @MainActor [weak window = second.window] in
+                    while let window {
+                        window.setFrame(frame, display: true)
+                        try? await Task.sleep(for: .milliseconds(20))
+                    }
+                }
             }
             documents.append(second)
             return second.summary()
@@ -281,10 +290,16 @@ final class Fixture {
                 panel.orderFrontRegardless()
             }
             return ["window": panel.windowNumber]
+        case "slowDisplays":
+            // Like an app that lays out its windows again before it answers.
+            observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil, queue: .main) { _ in Thread.sleep(forTimeInterval: 1.2) })
+            return [:]
         case "firstDocument":
             guard !seat, documents.count == 1 else { throw OffstageError("Expected one document") }
             return ["a": documents[0].summary(), "active": NSApp.isActive, "keysAt": keysAt, "keys": inputKeys,
                     "unchanged": firstFrame == documents[0].window.frame,
+                    "displays": NSScreen.screens.count,
                     "keyUps": releasedKeys, "modifiedKeys": modifiedKeys, "activations": activated]
         case "narrow", "restoreWidth":
             guard let testScreen, var rect = firstFrame else { throw OffstageError("Expected the background fixture") }

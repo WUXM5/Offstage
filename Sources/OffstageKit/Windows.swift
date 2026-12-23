@@ -14,6 +14,9 @@ private let elementForToken = symbol("_AXUIElementCreateWithRemoteToken", as: (@
 /// 窗口在哪些桌面（空间）上。
 private let mainConnection = symbol("CGSMainConnectionID", as: (@convention(c) () -> Int32).self)
 private let spacesForWindows = symbol("CGSCopySpacesForWindows", as: (@convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?).self)
+/// 某块屏正显示着的桌面，和把一个进程指定到某个桌面。
+private let currentSpace = symbol("SLSManagedDisplayGetCurrentSpace", as: (@convention(c) (Int32, CFString) -> UInt64).self)
+private let assignProcess = symbol("SLSProcessAssignToSpace", as: (@convention(c) (Int32, pid_t, UInt64) -> Int32).self)
 
 /// 一个可以录的窗口（offstage list 返回的一项）。
 public struct WindowInfo: Codable, Hashable, Sendable, Identifiable {
@@ -69,6 +72,20 @@ public enum Windows {
         // 5：只算各块屏幕上正显示着的桌面
         let spaces = spacesForWindows(mainConnection(), 5, [id] as CFArray)?.takeRetainedValue() as? [Int]
         return spaces?.isEmpty == false
+    }
+
+    /// 和程序坞图标菜单里的「分配给」一样：这个进程之后新开的窗口直接出现在这块屏上，nil 取消。
+    /// 只管这一个进程，不写用户的设置。进程还没连上窗口服务时不起作用，返回值也不说（2026-12-23 虚拟机 27.2 实测）。
+    static func assign(_ pid: pid_t, to display: CGDirectDisplayID?) {
+        guard let mainConnection, let assignProcess else { return }
+        var space: UInt64 = 0
+        if let display {
+            guard let currentSpace, let uuid = CGDisplayCreateUUIDFromDisplayID(display)?.takeRetainedValue(),
+                  let name = CFUUIDCreateString(nil, uuid) else { return }
+            space = currentSpace(mainConnection(), name)
+            guard space != 0 else { return }
+        }
+        _ = assignProcess(mainConnection(), pid, space)
     }
 
     public static func pid(of window: AXUIElement) -> pid_t {

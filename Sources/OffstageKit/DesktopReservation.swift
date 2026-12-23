@@ -189,7 +189,7 @@ extension DesktopService {
         let base = reservation.base
         let name = try cmd.taskName()
         let selected = try reservation.select(cmd.args)
-        guard recorder.pending == 0, !allocating else { throw DesktopError("OCCUPIED") }
+        guard recorder.pending == 0, !holding else { throw DesktopError("OCCUPIED") }
         guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { throw DesktopError("PERMISSION_REQUIRED") }
         try base.displayCheck(recorder)
         let bounds = CGDisplayBounds(base.display)

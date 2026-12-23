@@ -26,6 +26,12 @@ extension DesktopOverview {
         case "FOCUS_MISMATCH": return L("窗口焦点已变，请核对目标","Focus changed. Review the target.")
         case "OCCLUDED": return L("目标位置被遮挡","The target is covered.")
         case "RELEASE_UNKNOWN": return L("无法确认按键释放，请检查目标","Check the target for held input.")
+        case "ISOLATION_BREACH":
+            switch cause {
+            case "pointerEnteredDisplay": return L("鼠标进了虚拟屏，已暂停","Paused. The pointer entered the display.")
+            case "keyboard": return L("应用抢到了键盘，已暂停","Paused. The app took the keyboard.")
+            default: return L("应用跳到了前台，已暂停","Paused. The app came to the front.")
+            }
         case let reason?: return DesktopError(reason).localizedDescription
         case nil: break
         }

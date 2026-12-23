@@ -104,6 +104,9 @@ public final class Recorder {
     private var agentProcesses: [pid_t: UUID] = [:]
     private(set) var desktopBudget = DesktopBudget()
     var parkedDisplays: [String] { stages.filter(\.parked).map(\.id) }
+    /// 接上或撤掉屏幕前后各调一次：正在跑的会话先停手，等屏幕稳了再接着做
+    var beforeDisplayChange: (() async -> Void)?
+    var afterDisplayChange: (() async -> Void)?
     private var lastRecording = 0
     private var lastScreen = 0
     private var tail: Task<Void, Never>?
@@ -121,7 +124,9 @@ public final class Recorder {
         /// 跟着一段录制建的，录完就移除；不出现在 screens 里
         let temporary: Bool
         var agent: UUID?
-        var parked = false
+        /// 空着等下一个任务复用，从这个时刻算起
+        var parkedSince: ContinuousClock.Instant?
+        var parked: Bool { parkedSince != nil }
         var placed: [Placed] = []
         var arranger = DesktopArranger()
 
@@ -189,16 +194,19 @@ public final class Recorder {
 
     /// 开始录。一个对象：录这个窗口（或这块常驻虚拟屏）；几个窗口：并排摆在一块临时虚拟屏上一起录。
     public func start(_ targets: [RecordTarget], _ o: RecordOptions) async throws -> RecordingInfo {
-        try await exclusive { try await self.begin(targets, o) }
+        var changes = true
+        if targets.count == 1, case .screen = targets[0] { changes = false }
+        return try await exclusive(displays: changes) { try await self.begin(targets, o) }
     }
 
     public func stop(_ id: String) async throws -> RecordingResult {
-        try await exclusive { try await self.end(id) }
+        let changes = sessions.first { $0.info.id == id }?.stage.temporary == true
+        return try await exclusive(displays: changes) { try await self.end(id) }
     }
 
     /// 建一块常驻的虚拟屏。
     public func createScreen(width: Int, height: Int) async throws -> ScreenInfo {
-        try await exclusive {
+        try await exclusive(displays: true) {
             let stage = try await self.makeStage(width: width, height: height, temporary: false)
             return self.info(stage)
         }
@@ -312,7 +320,7 @@ public final class Recorder {
 
     /// 移除常驻虚拟屏，上面的窗口放回原处。
     public func removeScreen(_ id: String) async throws {
-        try await exclusive {
+        try await exclusive(displays: true) {
             let stage = try self.screen(id)
             if let s = self.sessions.first(where: { $0.stage === stage }) {
                 throw OffstageError(L("虚拟屏 \(id) 正在录（\(s.info.id)），先停止录制", "Screen \(id) is being recorded (\(s.info.id)); stop that recording first"))
@@ -339,7 +347,16 @@ public final class Recorder {
 
     // MARK: 排队
 
-    private func exclusive<T: Sendable>(_ body: @escaping @MainActor () async throws -> T) async throws -> T {
+    private func exclusive<T: Sendable>(displays: Bool = false, _ body: @escaping @MainActor () async throws -> T) async throws -> T {
+        guard displays else { return try await enqueue(body) }
+        await beforeDisplayChange?()
+        let result: Result<T, Error>
+        do { result = .success(try await enqueue(body)) } catch { result = .failure(error) }
+        await afterDisplayChange?()
+        return try result.get()
+    }
+
+    private func enqueue<T: Sendable>(_ body: @escaping @MainActor () async throws -> T) async throws -> T {
         let previous = tail
         pending += 1
         let task = Task { @MainActor () async throws -> T in
@@ -536,14 +553,23 @@ public final class Recorder {
     func checkCapacity(_ owner: UUID, loan: String?, width: Int, height: Int) throws {
         var proposed = desktopBudget
         let previous = loan == nil ? vacantDesktop(width:width,height:height)?.agent : nil
+        // Other parked displays can be disconnected to make room.
+        for stage in stages where stage.parked && stage.agent != previous { stage.agent.map { proposed.release($0) } }
         try proposed.reserve(owner,width:width,height:height,replacing:previous)
     }
 
     func reserveDesktop(_ owner: UUID, loan: String?, width: Int, height: Int) async throws -> String {
-        try await exclusive {
+        try await exclusive(displays: true) {
             let candidate = loan == nil ? self.vacantDesktop(width:width,height:height) : nil
             var proposed = self.desktopBudget
-            try proposed.reserve(owner,width:width,height:height,replacing:candidate?.agent)
+            do { try proposed.reserve(owner,width:width,height:height,replacing:candidate?.agent) }
+            catch {
+                let idle = self.stages.filter { $0.parked && $0 !== candidate }
+                guard !idle.isEmpty else { throw error }
+                try await self.disconnect(idle)
+                proposed = self.desktopBudget
+                try proposed.reserve(owner,width:width,height:height,replacing:candidate?.agent)
+            }
             let stage: Stage
             if let loan {
                 stage = try self.screen(loan)
@@ -561,7 +587,7 @@ public final class Recorder {
                 guard PointerFence.protects(stage.display.displayID) else { throw DesktopError("POINTER_GUARD_UNAVAILABLE") }
             }
             stage.agent = owner
-            stage.parked = false
+            stage.parkedSince = nil
             self.desktopBudget = proposed
             self.onChange?()
             return stage.id
@@ -577,28 +603,42 @@ public final class Recorder {
             if borrowed {
                 stage.agent = nil
                 self.desktopBudget.release(owner)
-            } else { stage.parked = true }
+            } else { stage.parkedSince = .now }
             self.onChange?()
             guard !self.stages.contains(where:{ $0.agent != nil && !$0.parked }) else { return }
-            let physical = VirtualScreen.origins().filter { CGDisplayVendorNumber($0.key) != 0x7664 }
-            let idle = self.stages.reversed().filter(\.parked)
-            guard !idle.isEmpty else { return }
-            let others = self.trackWindows(except: idle.map(\.display.bounds), ending: owner)
-            // Disconnect them together, so that every app adapts once.
-            for item in idle where item.placed.isEmpty { item.display.remove() }
-            for item in idle {
-                await self.remove(item)
-                if let id = item.agent { self.desktopBudget.release(id) }
-            }
-            let live = Set(NSScreen.screens.compactMap {
-                $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32
-            })
-            let origins = VirtualScreen.origins()
-            guard idle.allSatisfy({ origins[$0.display.displayID] == nil && !live.contains($0.display.displayID) }),
-                  physical.allSatisfy({ origins[$0.key] == $0.value })
-            else { throw DesktopError("CLEANUP_PENDING") }
-            await self.restoreDisplacedWindows(others)
+            try await self.disconnect(self.stages.reversed().filter(\.parked), ending: owner)
         }
+    }
+
+    // A reservation kept for days would otherwise keep every later task's
+    // display connected with it.
+    private static let parkedLife = Duration.seconds(600)
+    private var expired: [Stage] {
+        stages.reversed().filter { $0.parkedSince.map { ContinuousClock.now - $0 >= Self.parkedLife } ?? false }
+    }
+    var parkedTooLong: Bool { !expired.isEmpty }
+    func releaseParked() async throws {
+        try await exclusive(displays: true) { try await self.disconnect(self.expired) }
+    }
+
+    private func disconnect(_ idle: [Stage], ending owner: UUID? = nil) async throws {
+        guard !idle.isEmpty else { return }
+        let physical = VirtualScreen.origins().filter { CGDisplayVendorNumber($0.key) != 0x7664 }
+        let others = trackWindows(except: idle.map(\.display.bounds), ending: owner)
+        // Disconnect them together, so that every app adapts once.
+        for item in idle where item.placed.isEmpty { item.display.remove() }
+        for item in idle {
+            await remove(item)
+            if let id = item.agent { desktopBudget.release(id) }
+        }
+        let live = Set(NSScreen.screens.compactMap {
+            $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32
+        })
+        let origins = VirtualScreen.origins()
+        guard idle.allSatisfy({ origins[$0.display.displayID] == nil && !live.contains($0.display.displayID) }),
+              physical.allSatisfy({ origins[$0.key] == $0.value })
+        else { throw DesktopError("CLEANUP_PENDING") }
+        await restoreDisplacedWindows(others)
     }
 
     /// 应用可在常驻屏上直接新建窗口。打开主窗口时将这些标准窗口纳入同一套归属和恢复逻辑。

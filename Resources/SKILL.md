@@ -66,7 +66,9 @@ osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); function run(a) { retur
 
 **Some tests quit the app themselves.** For a single case, skip `attach` and `prepare-exit`, let the test finish, then run `status SESSION` and `close SESSION`. The display cannot be reused after that, so close the reservation too.
 
-**If you cannot set the position at all,** `offstage desktop open --task NAME --app /path/App.app` and then `launch SESSION` starts a fresh instance and moves its window. The window can show on the user's screen first, so tell the user before you do this, or use a VM.
+**If you cannot set the position at all,** `offstage desktop open --task NAME --app /path/App.app` and then `launch SESSION` starts a fresh instance with its windows on the display. macOS does not guarantee it, and the app may take focus while it starts, so tell the user before you do this, or use a VM.
+
+**Windows the app opens later** go to the task's display too, including a second document, a page popup or another browser profile. Open or acquire with `--follow` to control them, and read `windows` for their targets. If one appeared on the user's screen first, `status` lists it in `returnedWindows` with the time it took. A session covers one process and its child processes. When a test starts the program again as a separate process, give that process its own session.
 
 ### Several cases
 
@@ -87,7 +89,7 @@ offstage desktop launch "$SESSION" --url http://localhost:3000
 ```
 
 - If `supported` or `available` is false, stop. Do not drop `--strict` or start the executable by hand to get around it.
-- Chrome gets a fresh temporary profile that is deleted on close. `launch` and `new-window` also take `--x --y --width --height` together. `new-window` needs `--follow` at open time. Tests that need existing browser data or page popups belong in a VM, because a popup can open outside the display.
+- Chrome gets a fresh temporary profile that is deleted on close. `launch` and `new-window` also take `--x --y --width --height` together. `new-window` needs `--follow` at open time. Page popups and windows of a second profile open on the same display. Tests that need existing browser data belong in a VM.
 - Calculator and TextEdit must not be running, and only blank windows work. Avoid save sheets and open panels. Never discard the user's unsaved work.
 - In a batch, pass `--app` to `reserve` and `acquire`, then use `launch` and `close` for each case.
 
@@ -113,6 +115,8 @@ Every call after `open` or `acquire` takes the session id. Read `windows SESSION
 - **Observe again** after each action, after a layout change, and when a capture is older than 10 seconds.
 - **Live frames.** `subscribe`, `frame --after INDEX` and `unsubscribe` give JPEG previews. `record [--cursor]` and `stop-recording` save a video of the task. Neither suits pixel assertions.
 
+Up to 16 displays can be connected at once. Requests that arrive together wait their turn, and running tasks continue while a display connects.
+
 The default lease is 90 seconds. Send `heartbeat` during waits. When it runs out, input pauses and cleanup starts 30 seconds later.
 
 If a window hides and returns, its old `target` is dead. Read `windows` again. Around a planned hide use `suspend-window` and then `rebind --window ID`, with `--previous OLD_ID` if the app made a new window. Wrap actions sent through another channel that may hide the window in `begin-action --target REF --may-hide` and `end-action --id REQUEST_ID`.
@@ -122,7 +126,10 @@ If a window hides and returns, its old `target` is dead. Read `windows` again. A
 | Signal | What to do |
 |---|---|
 | `USER_ACTIVE` | Nothing changed. Wait for a pause and retry |
-| `ISOLATION_BREACH`, `WINDOW_ESCAPED` | Stop the app, read `status`, tell the user what may have shown on their screen |
+| `ISOLATION_BREACH` | The app took the front or the keyboard, or the user's pointer entered the display. `status` says which in `incident`. Stop the app and tell the user |
+| `WINDOW_ESCAPED` | The app kept moving a window off the display. Stop the app, read `status`, tell the user what may have shown on their screen |
+| `DISPLAY_CHANGED` | The task's display is gone. Close the session and open a new one |
+| `DISPLAY_BUDGET` | 16 displays are in use. Close yours first, or wait |
 | `UNSAFE_DIALOG` | Check the app's dialog. Do not send input past it or open a second session |
 | `STALE_TARGET`, `STALE_CAPTURE`, `WINDOW_UNAVAILABLE` | Read `windows` and capture again |
 | `CONTROL_REVOKED`, or the user paused or took over | Wait until they choose **Hand back** in the Offstage window, then read `status` |

@@ -3,7 +3,7 @@
  * document and a floating panel on the guest's main display.
  */
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
@@ -29,10 +29,11 @@ type Reply = {
 	workspace: { bounds: Rect; area: Rect; workArea: Rect; scale: number; insets: { top: number; bottom: number } };
 	area: Rect; idle: string; idleRemaining: number | null; ttl: number; removalDeferred: boolean;
 	attachment: { stage: string; waitedMs: number; attempts: number }; incident: { helper: boolean; physical: boolean; pid: number; type: string };
-	focusGuard: string;
+	focusGuard: string; returnedWindows?: { window: number; elapsedMs: number; from: Rect }[];
+	parked: string[]; maxSessions: number;
 	receipt: { id: string }; transition: { movedWindows: number; physicalLayoutChanged: boolean; topologyChanged: boolean };
 	capture: string; pixelWidth: number; closed: boolean; reusable: boolean; adapter: string; supported: boolean;
-	pixels: number; sessions: unknown[]; reservations: unknown[]; pending: unknown[]; interruptions: number; targetCount: number;
+	task: string; pixels: number; sessions: unknown[]; reservations: unknown[]; pending: unknown[]; interruptions: number; targetCount: number;
 };
 
 function rpc(op: string, session?: string, args: object = {}, error?: string) {
@@ -195,9 +196,169 @@ async function lifecycle() {
 	log("release", { transition: closed.transition });
 }
 
+const within = (a: Rect, b: Rect) => a.x >= b.x && a.y >= b.y && a.x + a.width <= b.x + b.width && a.y + a.height <= b.y + b.height;
+
+/** New windows of the task's app open on the main display and are moved to the task's. */
+async function gather() {
+	for (const follow of [true, false]) {
+		const task = rpc("open", undefined, { task: "gather", executable: tool, follow, ...area });
+		const { peer, pid, window } = await makePeer(task);
+		const id = task.session;
+		try {
+			rpc("attach", id, { pid, window });
+			const front = await seat();
+			const before = Date.now();
+			const extra = await peer.ask<{ id: number }>("outside");
+			const listed = rpc("windows", id);
+			assert.equal(listed.state, "running", listed.reason);
+			let s = await until(id, s => s.windows.length === (follow ? 2 : 1), "windows");
+			assert.equal(s.interruptions, 0);
+			const docs = await peer.ask<{ b: Rect }>("documents");
+			assert(within(docs.b, task.workspace.area), JSON.stringify(docs.b));
+			if (follow) {
+				const b = s.windows.find(w => w.window === extra.id)!;
+				rpc("click", id, { target: b.target, x: b.frame.x + 75, y: b.frame.y + 125 });
+				await delay(250);
+				assert.equal((await peer.ask<{ b: { downs: number } }>("documents")).b.downs, 1);
+			}
+			const helper = await peer.ask<{ pid: number }>("outsideHelper");
+			await delay(2600);
+			s = rpc("status", id);
+			assert.equal(s.state, "running", s.reason);
+			assert.equal(s.interruptions, 0);
+			await delay(1500);
+			await finish(front);
+			log("gathered", { follow, helper: helper.pid, ms: Date.now() - before, returned: s.returnedWindows });
+		} finally { await peer.close(); }
+		assert(rpc("close", id).closed);
+	}
+
+	// Before attach only the program is known.
+	const task = rpc("open", undefined, { task: "early", executable: tool, follow: true, ...area });
+	const { peer, pid, window } = await makePeer(task);
+	try {
+		const extra = await peer.ask<{ id: number }>("outside");
+		await delay(900);
+		const docs = await peer.ask<{ b: Rect }>("documents");
+		assert(within(docs.b, task.workspace.area), JSON.stringify(docs.b));
+		rpc("attach", task.session, { pid, window });
+		const s = await until(task.session, s => s.windows.length === 2, "windows");
+		assert(s.windows.some(w => w.window === extra.id));
+		assert.equal(s.interruptions, 0);
+		log("early", { returned: s.returnedWindows });
+	} finally { await peer.close(); }
+	assert(rpc("close", task.session).closed);
+}
+
+/** Displays connect and disconnect while a task keeps working. */
+async function displays(service: Probe) {
+	const front = await start(tool, "seat");
+	const task = rpc("open", undefined, { task: "steady", executable: tool, ...area });
+	const { peer, pid, window } = await makePeer(task);
+	const id = task.session;
+	let clicks = 0, slowest = 0;
+	const probe = async (label: string, change: () => unknown) => {
+		let busy = true;
+		const work = (async () => { try { return await change(); } finally { busy = false; } })();
+		for (let i = 0; busy || i < 4; i++) {
+			const timed = (...args: Parameters<typeof rpc>) => {
+				const at = Date.now(), reply = rpc(...args);
+				slowest = Math.max(slowest, Date.now() - at);
+				return reply;
+			};
+			const now = timed("windows", id);
+			timed("click", id, { target: now.windows[0].target, x: now.windows[0].frame.x + 105, y: now.windows[0].frame.y + 128 });
+			clicks++;
+			await delay(90);
+		}
+		const result = await work;
+		// A slow app can be moved more than a second after the display change.
+		await delay(1800);
+		const s = rpc("status", id);
+		assert.equal(s.state, "running", label + ": " + s.reason);
+		assert.equal(s.interruptions, 0, label);
+		const doc = await peer.ask<{ a: Rect & { downs: number } }>("firstDocument");
+		assert(within(doc.a, s.workspace.area), label + JSON.stringify(doc.a));
+		assert.equal(doc.a.downs, clicks, label);
+		log("steady", { label, clicks, slowest, generation: s.generation, returned: s.returnedWindows });
+		return result;
+	};
+	const later = (op: string, args: object) => new Promise<Reply>((done, fail) => {
+		const child = spawn(cli, ["desktop", "rpc"], { stdio: ["pipe", "pipe", "inherit"] });
+		let out = "";
+		child.stdout.on("data", d => out += d);
+		child.on("close", () => { const r: Reply = JSON.parse(out); r.ok ? done(r) : fail(Error(op + " " + r.code)); });
+		child.stdin.end(JSON.stringify({ op, ...args }));
+	});
+	try {
+		const first = rpc("attach", id, { pid, window });
+		assert.equal(first.generation, 1);
+		const second = await probe("open", () => later("open", { args: { task: "second", executable: tool, ...area } })) as Reply;
+		await probe("standing", () => service.ask("loan"));
+		await probe("removeStanding", () => service.ask("removeLoan"));
+		slowest = 0;
+		const queued = await probe("four at once", () => Promise.all([1, 2, 3, 4].map(n =>
+			later("open", { args: { task: "queued " + n, executable: tool, width: 1024, height: 768 } })))) as Reply[];
+		// The task gets a turn between two displays.
+		assert(slowest < 5000, "waited " + slowest);
+		for (const s of [second, ...queued]) assert(rpc("close", s.session).closed);
+		assert.equal(rpc("list").parked.length, 5);
+		// A long page action of the peer does not hold up others.
+		const target = rpc("windows", id).windows[0].target;
+		const action = rpc("begin-action", id, { target });
+		const third = rpc("open", undefined, { task: "third", executable: tool, width: 900, height: 700 });
+		rpc("end-action", id, { id: action.receipt.id });
+		assert(rpc("close", third.session).closed);
+		assert.equal(rpc("status", id).interruptions, 0);
+		// An app that does not answer for a while after a display change.
+		await peer.ask("slowDisplays");
+		await probe("slow app", () => later("open", { args: { task: "fourth", executable: tool, width: 1100, height: 700 } }));
+		const fourth = rpc("list").sessions.find(s => (s as Reply).task === "fourth") as Reply;
+		await probe("slow app, removal", () => service.ask("loan").then(() => service.ask("removeLoan")));
+		assert(rpc("close", fourth.session).closed);
+	} finally { await peer.close(); }
+	assert(rpc("close", id).closed);
+	await front.close();
+}
+
+/** Every slot at once. */
+async function many() {
+	const limit = rpc("list").maxSessions;
+	const open: Reply[] = [];
+	try {
+		for (let i = 0; i < limit; i++) {
+			const at = Date.now();
+			open.push(rpc("open", undefined, { task: "slot " + (i + 1), executable: tool, ...area }));
+			log("connected", { slot: i + 1, ms: Date.now() - at, bounds: open[i].workspace.bounds });
+		}
+		rpc("open", undefined, { task: "one too many", executable: tool, width: 320, height: 240 }, "DISPLAY_BUDGET");
+		const all = open.map(s => rpc("status", s.session));
+		for (const s of all) assert.equal(s.state, "running", s.task + " " + s.reason);
+		for (const [i, s] of all.entries()) for (const other of all.slice(i + 1)) {
+			const a = s.workspace.bounds, b = other.workspace.bounds;
+			const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+			const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+			assert(!((w >= 0 && h > 0) || (w > 0 && h >= 0)), "displays share an edge");
+		}
+		const last = all.at(-1)!;
+		const { peer, pid, window } = await makePeer(last);
+		try {
+			const t = rpc("attach", last.session, { pid, window }).windows[0];
+			assert.equal(rpc("capture", last.session, { target: t.target }).pixelWidth, t.frame.width * 2);
+			rpc("click", last.session, { target: t.target, x: t.frame.x + 105, y: t.frame.y + 128 });
+			await delay(250);
+			assert.equal((await peer.ask<{ a: { downs: number } }>("firstDocument")).a.downs, 1);
+		} finally { await peer.close(); }
+	} finally {
+		for (const s of open) rpc("heartbeat", s.session);
+		for (const s of open.reverse()) assert(rpc("close", s.session).closed);
+	}
+	log("many", { displays: limit });
+}
+
 async function escape() {
 	const front = await start(tool, "seat");
-	for (const mode of ["outside", "outsidePanel", "outsideHelper"]) {
+	for (const mode of ["outsideStubborn"]) {
 		const task = rpc("open", undefined, { task: mode, executable: tool, strict: true, ...area });
 		const { peer, pid, window } = await makePeer(task);
 		const id = task.session;
@@ -205,13 +366,12 @@ async function escape() {
 			const target = rpc("attach", id, { pid, window }).windows[0].target;
 			const active = rpc("begin-action", id, { target });
 			const start = Date.now();
-			const extra = await peer.ask<{ pid?: number }>(mode);
+			await peer.ask(mode);
 			const stopped = await until(id, s => s.state === "paused");
 			const detectionMs = Date.now() - start;
 			assert.equal(stopped.reason, "WINDOW_ESCAPED");
 			assert(stopped.incident.physical);
-			assert.equal(stopped.incident.pid, extra.pid ?? pid);
-			assert.equal(stopped.incident.helper, mode === "outsideHelper");
+			assert.equal(stopped.incident.pid, pid);
 			rpc("end-action", id, { id: active.receipt.id });
 			rpc("key", id, { target, code: 0 }, "CONTROL_REVOKED");
 			rpc("resume", id, {}, "WINDOW_ESCAPED");
@@ -570,6 +730,9 @@ try {
 	switch (process.argv[3]) {
 		case "lifecycle": await lifecycle(); break;
 		case "escape": await escape(); break;
+		case "gather": await gather(); break;
+		case "displays": await displays(service); break;
+		case "many": await many(); break;
 		case "shutdown": await shutdownGuard(service); break;
 		case "focus": await focus(); break;
 		case "crash": await crash(service); break;
@@ -578,7 +741,7 @@ try {
 		case "corner": await corner(); break;
 		case "launch": assert(process.argv[4]); await launch(process.argv[4]); break;
 		case "reuse": assert(process.argv[4]); await reuse(process.argv[4]); break;
-		default: throw Error("Choose lifecycle, escape, focus, crash, idle, shutdown, mixed, corner, launch APP, or reuse APP");
+		default: throw Error("Choose lifecycle, escape, gather, displays, many, focus, crash, idle, shutdown, mixed, corner, launch APP, or reuse APP");
 	}
 	if (process.argv[3] !== "crash") {
 		const report = rpc("list");
