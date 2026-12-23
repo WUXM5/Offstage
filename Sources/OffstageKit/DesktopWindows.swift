@@ -350,6 +350,9 @@ extension DesktopService {
         if item.minimized { AX.set(el, kAXMinimizedAttribute, kCFBooleanTrue) }
         guard await waitUntil(1.5, { AX.frame(el) == item.original && AX.isMinimized(el) == item.minimized })
         else { throw DesktopError("RESTORE_UNCONFIRMED") }
+        // Accessibility reports the new frame before WindowServer moves the window. A display
+        // removed in between throws the window onto the main display.
+        if !item.minimized { _ = await waitUntil(1) { Windows.visibleWindows()[item.window]?.frame == item.original } }
     }
 
     func close(_ s: DesktopSession) async throws -> DesktopFields {

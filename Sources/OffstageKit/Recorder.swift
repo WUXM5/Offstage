@@ -108,6 +108,8 @@ public final class Recorder {
     private var lastScreen = 0
     private var tail: Task<Void, Never>?
     private var windowWatch: Task<Void, Never>?
+    /// 接撤屏返回以后，接着把晚动的窗口搬回去
+    private var lateWatch: Task<Void, Never>?
 
     /// 一块虚拟屏和摆在上面的窗口
     private final class Stage {
@@ -580,6 +582,8 @@ public final class Recorder {
             guard !self.stages.contains(where:{ $0.agent != nil && !$0.parked }) else { return }
             let physical = VirtualScreen.origins().filter { CGDisplayVendorNumber($0.key) != 0x7664 }
             let idle = self.stages.reversed().filter(\.parked)
+            guard !idle.isEmpty else { return }
+            let others = self.trackWindows(except: idle.map(\.display.bounds), ending: owner)
             // Disconnect them together, so that every app adapts once.
             for item in idle where item.placed.isEmpty { item.display.remove() }
             for item in idle {
@@ -593,6 +597,7 @@ public final class Recorder {
             guard idle.allSatisfy({ origins[$0.display.displayID] == nil && !live.contains($0.display.displayID) }),
                   physical.allSatisfy({ origins[$0.key] == $0.value })
             else { throw DesktopError("CLEANUP_PENDING") }
+            await self.restoreDisplacedWindows(others)
         }
     }
 
@@ -700,11 +705,11 @@ public final class Recorder {
     }
 
     private func makeStage(width: Int, height: Int, temporary: Bool, isolatedTrial: Bool = false, agent: UUID? = nil) async throws -> Stage {
-        let before = isolatedTrial || agent != nil ? [:] : Windows.visibleWindows()
+        let others = isolatedTrial ? DisplacedWindows([:]) : trackWindows()
         // 虚拟屏比画面高 80 点，留给它自己的菜单栏
         let display = try await VirtualScreen(width: width, height: height + 80, isolatedTrial: isolatedTrial, agent: agent != nil)
         let top = await display.menuBarHeight()
-        if !isolatedTrial && agent == nil { await restoreDisplacedWindows(before) }
+        await restoreDisplacedWindows(others)
         if !temporary { lastScreen += 1 }
         let stage = Stage(id: temporary ? "" : "s\(lastScreen)", display: display, top: top,
                           size: CGSize(width: width, height: height), temporary: temporary)
@@ -713,17 +718,58 @@ public final class Recorder {
         return stage
     }
 
+    /// 接撤屏之前记下别的应用的窗口在哪，之后交给 restoreDisplacedWindows。
+    private func trackWindows(except areas: [CGRect] = [], ids: Set<Int> = [], ending owner: UUID? = nil) -> DisplacedWindows {
+        lateWatch?.cancel()
+        return DisplacedWindows(Windows.visibleWindows().filter { id, window in
+            isUsers(window.pid, ending: owner) && !ids.contains(id) && !areas.contains { $0.intersects(window.frame) } &&
+            NSRunningApplication(processIdentifier: window.pid)?.activationPolicy == .regular
+        }, owner: owner)
+    }
+
+    private func isUsers(_ pid: pid_t, ending owner: UUID?) -> Bool {
+        agentProcesses[pid].map { $0 == owner } ?? true
+    }
+
     /// 系统会恢复上一次同一组显示器的布局，既可能把其他窗口带到新屏，也可能
-    /// 把已归位的窗口在本机再次挪走。只复原切换前后确实发生变化的同一扇普通窗口。
-    private func restoreDisplacedWindows(_ before: [Int: Windows.VisibleWindow]) async {
-        for (id, now) in Windows.visibleWindows() {
-            guard agentProcesses[now.pid] == nil, let old = before[id], old.pid == now.pid, old.frame != now.frame,
-                  !CGEventSource.buttonState(.combinedSessionState, button: .left),
-                  NSRunningApplication(processIdentifier: now.pid)?.activationPolicy == .regular,
-                  let window = try? Windows.find(WindowQuery(id: id)), Windows.pid(of: window) == now.pid,
+    /// 把已归位的窗口在本机再次挪走。新屏先插在两块实体屏中间、再被挪开时，旁边那块屏上的窗口
+    /// 还会被扔到主屏中央（2026-12-23 虚拟机实测，约四分之一）。只复原切换前后确实发生变化的同一扇普通窗口。
+    /// 只查一次不够：应用平时过约 0.1 秒才动，用户按着鼠标时要等松手，比主屏高的窗口搬回去后要再设一次高度。
+    private func restoreDisplacedWindows(_ windows: DisplacedWindows) async {
+        var windows = windows
+        let end = ContinuousClock.now + .seconds(2)
+        while !windows.settled, ContinuousClock.now < end {
+            moveBack(&windows, late: false)
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard !windows.isEmpty else { return }
+        // 机器忙时有的应用过一秒多才动（同日实测最长 1.35 秒）。放到后台接着看，不让调用方等。
+        lateWatch = Task { [weak self, windows] in
+            var windows = windows
+            for _ in 0..<30 {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard !Task.isCancelled, let self else { return }
+                moveBack(&windows, late: true)
+            }
+        }
+    }
+
+    private func moveBack(_ windows: inout DisplacedWindows, late: Bool) {
+        guard var now = Windows.visibleWindowSnapshot() else { return }
+        // 调用方已经拿到虚拟屏，这时到了屏上的窗口可能是它自己摆的
+        if late { now = now.filter { window in !stages.contains { $0.display.bounds.intersects(window.value.frame) } } }
+        func pressed() -> Bool { CGEventSource.buttonState(.combinedSessionState, button: .left) }
+        let used = Duration.seconds(CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: late ? .leftMouseDown : .leftMouseDragged))
+            < ContinuousClock.now - windows.start
+        for (id, frame) in windows.check(now, pointer: used ? CGEvent(source: nil)?.location : nil) {
+            // 逐扇再核对：查找要花时间，其间用户可能开始拖，窗口也可能又动了
+            guard !pressed(), let seen = now[id], isUsers(seen.pid, ending: windows.owner), let window = try? Windows.find(WindowQuery(id: id)),
                   AX.value(window, "AXFullScreen", as: Bool.self) != true,
-                  let actual = AX.frame(window), actual == now.frame else { continue }
-            await restore(Placed(window: window, id: id, original: old.frame, minimizeAfter: false))
+                  let actual = AX.frame(window), actual == seen.frame, !pressed() else { continue }
+            var size = frame.size
+            AX.set(window, kAXSizeAttribute, AXValueCreate(.cgSize, &size)!)
+            AX.setFrame(window, frame)
+            windows.attempted(id)
         }
     }
 
@@ -828,7 +874,7 @@ public final class Recorder {
     private func remove(_ stage: Stage) async {
         let placed = stage.placed
         for p in placed { await restore(p) }
-        let before = stage.display.isolatedTrial ? [:] : Windows.visibleWindows()
+        let others = stage.display.isolatedTrial ? DisplacedWindows([:]) : trackWindows(ids: Set(placed.map(\.id)))
         stage.placed = []
         let displayID = stage.display.displayID
         stage.display.remove()
@@ -840,10 +886,7 @@ public final class Recorder {
                 $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID == displayID
             }
         }
-        let returning = Set(placed.map(\.id))
-        if !stage.display.isolatedTrial {
-            await restoreDisplacedWindows(before.filter { !returning.contains($0.key) })
-        }
+        await restoreDisplacedWindows(others)
         for p in placed where !p.minimizeAfter {
             if let frame = AX.frame(p.window), frame != p.original { await restore(p) }
         }
