@@ -18,6 +18,8 @@ node Tests/Regression/isolation.ts .build/release idle
 node Tests/Regression/isolation.ts .build/release mixed
 clang -O2 -framework ApplicationServices -framework IOKit Tests/Regression/Corner.c -o .build/release/Corner
 node Tests/Regression/isolation.ts .build/release corner
+clang -O2 -framework ApplicationServices -framework IOKit Tests/Regression/Screens.c -o .build/release/Screens
+node Tests/Regression/isolation.ts .build/release arrange
 node Tests/Regression/isolation.ts .build/release shutdown
 node Tests/Regression/isolation.ts .build/release reuse /System/Applications/Calculator.app
 node Tests/Regression/isolation.ts .build/release reuse /System/Applications/TextEdit.app
@@ -47,7 +49,7 @@ The `focus` case lets a background peer activate itself, take the keyboard with 
 
 Every isolation case except `crash` also reads the system log and fails if WindowServer had to wait for the desktop service while a display changed. That wait stops the keyboard for the whole session. A moment when many processes miss the deadline together means the guest itself stalled, and is not counted, nor are the two seconds after it. Removing all 16 displays at once does this. Run the suite while the host is quiet, because a stalled guest also fails the sampling checks.
 
-The `corner` test requires a single primary display in the VM. It sends relative HID movement and checks the raw pointer, the delivered events and session state. The `mixed` test requires Calculator and TextEdit to be closed. It alternates four children across three authorized binaries and checks scope rejection. The foreground audit fails on every screen-parameter notification. Compare `displaySamples` to distinguish display movement from work-area changes.
+The `corner` test requires a single primary display in the VM. It sends relative HID movement and checks the raw pointer, the delivered events and session state. The `arrange` test also requires a single primary display. It records every position of a display in use while others connect and disconnect around it, and that displays are removed newest first. It then pushes the pointer into corners that have an action and checks that the Dock ran it. It changes the guest's hot corners and turns them all off at the end. The `mixed` test requires Calculator and TextEdit to be closed. It alternates four children across three authorized binaries and checks scope rejection. The foreground audit fails on every screen-parameter notification. Compare `displaySamples` to distinguish display movement from work-area changes.
 
 Each round starts two independent AppKit processes on the same reserved display. The editor case checks pointer placement, clicks, scrolling, native typing, Unicode and a clean capture. The layout case drags while the foreground editor also drags, then resizes and restores its window. The suite checks the receiving controls and the foreground text, sampled pixels, focus, pointer, display notifications and clipboard. It rejects incomplete observations, stale grants and leaked reservations. No other application or test repository is required.
 

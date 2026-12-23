@@ -7,11 +7,12 @@ import CVirtualDisplay
 public final class VirtualScreen {
     public let displayID: CGDirectDisplayID
     private var display: CGVirtualDisplay?
-    private let serial: UInt32
+    /// 名字里的编号，同一种里取最小的空号
+    private let number: Int
+    private let agent: Bool
     let isolatedTrial: Bool
-    /// 在用的序列号。同时有几块虚拟屏时各用一个；用完还回来，只录一段时一直是 1，
-    /// 系统按序列号记显示器排列，不会越记越多。
-    private static var serials: Set<UInt32> = []
+    /// 这次启动后摆好过的组合。再接同一组，系统让每块屏一上线就在原位，不用再绕开别的屏
+    private static var arranged: Set<[[UInt32]]> = []
     /// 上一次接上或撤掉虚拟屏的时刻
     private static var changed: ContinuousClock.Instant?
 
@@ -25,58 +26,77 @@ public final class VirtualScreen {
         // 相隔 0.6 秒最长卡 0.6–1.2 秒，相隔 1 秒卡 0.5–0.65 秒）。用户自己点的录制不等。
         if agent, let last = Self.changed { try await Task.sleep(until: last + .seconds(1)) }
         let before = Self.origins()
-        // The OS can restore a user's hidden windows on a familiar display.
-        // Never borrow the identity of a normal recording screen for an isolated test.
-        let serial: UInt32
-        if agent {
-            let used = Set(before.keys.map { CGDisplaySerialNumber($0) }).union(Self.serials)
-            guard let free = (1...UInt32(DesktopBudget.slots)).lazy.map({ 0x56445030 + $0 }).first(where: { !used.contains($0) })
-            else { throw DesktopError("DISPLAY_BUDGET") }
-            serial = free
-        } else {
-            serial = isolatedTrial ? 0x56445030 : (UInt32(1)...).first { !Self.serials.contains($0) }!
-        }
+        let number = (1...).first { n in !Self.live.allObjects.contains { $0.agent == agent && $0.number == n } }!
+        if agent && number > DesktopBudget.slots { throw DesktopError("DISPLAY_BUDGET") }
+        self.number = number
+        self.agent = agent
         self.isolatedTrial = isolatedTrial || agent
         if isolatedTrial && before.keys.contains(where: {
             CGDisplayVendorNumber($0) == 0x7664 && CGDisplayModelNumber($0) == 0x7265
         }) { throw OffstageError("Another Offstage display is in use") }
+        let size = CGSize(width: w, height: h), layout = Self.layout(before)
+        let spot = layout.spot(for: size, hot: DisplayLayout.hotCorners) ?? .zero
+        let used = Set(before.keys.map { CGDisplaySerialNumber($0) })
+        // The OS can restore a user's hidden windows on a familiar display.
+        // Never borrow the identity of a normal recording screen for an isolated test.
+        let identity = (agent ? 0x56450000 : 0x56460000) + layout.identity(at: spot)
+        let serial = isolatedTrial ? 0x56445030 : (identity...).first { !used.contains($0) }!
+        let group = Self.group(before.keys, adding: [0x7664, serial, UInt32(w), UInt32(h)])
+        let start = Self.arranged.contains(group) ? nil : layout.arrival(for: size, main: CGDisplayBounds(CGMainDisplayID()))
         let d = CGVirtualDisplayDescriptor()
         d.setDispatchQueue(DispatchQueue.main)
-        d.name = agent ? "Offstage Agent \(serial - 0x56445030)" : (isolatedTrial ? "Offstage Test" : (serial == 1 ? "Offstage" : "Offstage \(serial)"))
-        d.maxPixelsWide = UInt32(w * 2)
-        d.maxPixelsHigh = UInt32(h * 2)
+        d.name = agent ? "Offstage Agent \(number)" : (isolatedTrial ? "Offstage Test" : (number == 1 ? "Offstage" : "Offstage \(number)"))
+        d.maxPixelsWide = UInt32(max(w * 2, Int(start?.width ?? 0)))
+        d.maxPixelsHigh = UInt32(max(h * 2, Int(start?.height ?? 0)))
         // 按约 220 ppi 报物理尺寸，系统才会把它当 Retina 屏
         d.sizeInMillimeters = CGSize(width: Double(w * 2) / 220 * 25.4, height: Double(h * 2) / 220 * 25.4)
         d.vendorID = 0x7664
         d.productID = 0x7265
         d.serialNum = serial
         try PointerFence.start(required: self.isolatedTrial)
-        var ready = false
-        defer { if !ready { Self.refreshFence() } }
+        Self.placing = true
+        defer {
+            Self.placing = false
+            Self.displaysChanged()
+        }
         guard let vd = CGVirtualDisplay(descriptor: d) else { throw OffstageError(L("建虚拟显示器失败", "Could not create the virtual display")) }
-        let s = CGVirtualDisplaySettings()
-        s.hiDPI = 1
-        s.modes = [CGVirtualDisplayMode(width: UInt(w), height: UInt(h), refreshRate: 60)]
+        func settings(_ sizes: [CGSize], retina: Bool) -> CGVirtualDisplaySettings {
+            let s = CGVirtualDisplaySettings()
+            s.hiDPI = retina ? 1 : 0
+            s.modes = sizes.map { CGVirtualDisplayMode(width: UInt($0.width), height: UInt($0.height), refreshRate: 60) }
+            return s
+        }
         let id = vd.displayID
         display = vd
         displayID = id
-        self.serial = serial
-        Self.serials.insert(serial)
         Self.live.add(self)
         Self.watchDisplays()
         Self.changed = .now
-        guard await Self.apply(s, to: vd) else {
+        let failed = OffstageError(L("虚拟显示器设置分辨率失败", "Could not set the virtual display's resolution"))
+        guard await Self.apply(start.map { settings([$0], retina: false) } ?? settings([size], retina: true), to: vd) else {
             remove()
-            throw OffstageError(L("虚拟显示器设置分辨率失败", "Could not set the virtual display's resolution"))
+            throw failed
         }
         Self.refreshFence()
         guard await waitUntil(5, { CGDisplayBounds(id).width > 0 }) else {
             remove()
             throw OffstageError(L("虚拟显示器没有上线", "The virtual display did not come online"))
         }
-        await Self.ensureHiDPI(id, width: w, height: h)
-        _ = await waitUntil(3) { CGDisplayCopyDisplayMode(id)?.pixelWidth == w * 2 }
-        await moveAside(restoring: before)
+        if let start {
+            // 等应用自己先收到新屏再改，不然改的时候堵着主线程，窗口服务等不到回话，整台机器跟着卡。
+            _ = await waitUntil(1) { NSScreen.screens.contains { Self.id(of: $0) == id } }
+            // 换成最终大小和挪到位是同一次改动，中间不经过别的位置。先别去掉上线时的大小，去掉了系统会马上自己换一个。
+            guard await Self.apply(settings([size, start], retina: true), to: vd), let mode = await Self.retinaMode(id, width: w, height: h, within: 3) else {
+                remove()
+                throw failed
+            }
+            await moveAside(restoring: before, size: size, mode: mode)
+            _ = await waitUntil(3) { CGDisplayCopyDisplayMode(id)?.pixelWidth == w * 2 }
+        } else {
+            await Self.ensureHiDPI(id, width: w, height: h)
+            _ = await waitUntil(3) { CGDisplayCopyDisplayMode(id)?.pixelWidth == w * 2 }
+            await moveAside(restoring: before, size: size)
+        }
         if agent {
             let after = Self.origins()
             let screen = CGDisplayBounds(id)
@@ -90,7 +110,7 @@ public final class VirtualScreen {
             remove()
             throw DesktopError("POINTER_GUARD_UNAVAILABLE")
         }
-        ready = true
+        Self.arranged.insert(Self.group(Self.origins().keys))
     }
 
     // 屏幕上线、改排列时，窗口服务要等每个登记了显示器回调的应用回话，最多等 0.25 秒，其间整台机器收不到按键。
@@ -117,26 +137,21 @@ public final class VirtualScreen {
 
     deinit {
         // Library clients may release a display without explicitly calling remove().
-        if display != nil {
-            let abandoned = serial
-            Task { @MainActor in
-                if !Self.live.allObjects.contains(where: { $0.serial == abandoned }) {
-                    Self.serials.remove(abandoned)
-                }
-                Self.refreshFence()
-            }
-        }
+        if display != nil { Task { @MainActor in Self.refreshFence() } }
     }
 
     public var scale: Double {
-        Double(CGDisplayCopyDisplayMode(displayID)?.pixelWidth ?? Int(bounds.width)) / bounds.width
+        // 前面的屏撤掉、又接了新屏以后，CGDisplayCopyDisplayMode 可能一直返回空
+        Double(NSScreen.screens.first { Self.id(of: $0) == displayID }?.backingScaleFactor ?? 1)
     }
 
     public func remove() {
         guard display != nil else { return }
+        // 在主线程上连撤几块，后一块会堵住主线程对前一块的回话（同 apply）
+        nonisolated(unsafe) let gone = Unmanaged.passRetained(display!)
         display = nil
+        DispatchQueue.global(qos: .userInitiated).async { gone.release() }
         Self.changed = .now
-        Self.serials.remove(serial)
         Self.live.remove(self)
         Self.refreshFence()
     }
@@ -147,17 +162,19 @@ public final class VirtualScreen {
 
     // MARK: 摆在哪
     //
-    // 新显示器默认接在主屏右边，原来在那儿的屏会被挤开。2026-12-12 本机的排列记录里，两台外接屏中间插进了虚拟屏，
+    // 新显示器默认贴着主屏，原来在那儿的屏会被挤开。2026-12-12 本机的排列记录里，两台外接屏中间插进了虚拟屏，
     // 另一台被推远，只能穿过看不见的虚拟屏才过得去，指针会消失在里面。所以建好后把别的屏放回原位，
-    // 虚拟屏挪到整个排列最右下那块屏的右下角外面：只碰一个角、不共用边。
+    // 虚拟屏挪到最靠外那块屏的一个角外面：只碰一个角、不共用边。挑哪个角、怎么不挤到别的屏见 DisplayLayout。
 
     private static let live = NSHashTable<VirtualScreen>.weakObjects()
-    public static func owns(_ screen: NSScreen) -> Bool {
-        let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
-        return live.allObjects.contains { $0.displayID == id }
+    public static func owns(_ screen: NSScreen) -> Bool { live.allObjects.contains { $0.displayID == id(of: screen) } }
+    private static func id(of screen: NSScreen) -> CGDirectDisplayID? {
+        screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
     }
 
     private static var watching = false
+    /// 正在接一块新屏。它就位前可能贴着在用的屏，这时别去挪在用的
+    private static var placing = false
     private static var settle: Task<Void, Never>?
 
     /// 在线显示器左上角的全局坐标
@@ -169,6 +186,22 @@ public final class VirtualScreen {
         return Dictionary(uniqueKeysWithValues: ids.prefix(Int(n)).map { ($0, CGDisplayBounds($0).origin) })
     }
 
+    private static func layout(_ origins: [CGDirectDisplayID: CGPoint]) -> DisplayLayout {
+        var layout = DisplayLayout(physical: [], virtual: [:])
+        for (id, origin) in origins {
+            let rect = CGRect(origin: origin, size: CGDisplayBounds(id).size)
+            if CGDisplayVendorNumber(id) == 0x7664 { layout.virtual[id] = rect } else { layout.physical.append(rect) }
+        }
+        return layout
+    }
+
+    private static func group(_ ids: some Sequence<CGDirectDisplayID>, adding new: [UInt32]? = nil) -> [[UInt32]] {
+        (ids.map { id in
+            let size = CGDisplayBounds(id).size
+            return [CGDisplayVendorNumber(id), CGDisplaySerialNumber(id), UInt32(size.width), UInt32(size.height)]
+        } + (new.map { [$0] } ?? [])).sorted { $0.lexicographicallyPrecedes($1) }
+    }
+
     /// 重叠或共用一段边（只在角上碰不算）
     nonisolated static func adjoins(_ a: CGRect, _ b: CGRect) -> Bool {
         let w = min(a.maxX, b.maxX) - max(a.minX, b.minX)
@@ -176,18 +209,16 @@ public final class VirtualScreen {
         return (w >= 0 && h > 0) || (w > 0 && h >= 0)
     }
 
-    /// 别的屏放到 others 记的位置，这块屏挪到它们右下角外面
-    private func moveAside(restoring others: [CGDirectDisplayID: CGPoint]) async {
+    /// 别的屏放到 others 记的位置，这块屏挪到它们外面。mode 不为 nil 时连分辨率一起换。
+    private func moveAside(restoring others: [CGDirectDisplayID: CGPoint], size: CGSize, mode: CGDisplayMode? = nil) async {
         let online = Self.origins()
         let keep = others.filter { $0.key != displayID && online[$0.key] != nil }
-        // x + y 最大的那块屏：它右下角外面碰不到别的屏（能碰到的屏 maxX + maxY 一定更大）
-        guard let last = keep.map({ CGRect(origin: $0.value, size: CGDisplayBounds($0.key).size) })
-            .max(by: { $0.maxX + $0.maxY < $1.maxX + $1.maxY }) else { return }
-        let target = CGPoint(x: last.maxX, y: last.maxY)
-        if online[displayID] == target && keep.allSatisfy({ online[$0.key] == $0.value }) { return }
+        guard let target = Self.layout(keep).spot(for: size, hot: DisplayLayout.hotCorners) else { return }
+        if mode == nil, online[displayID] == target, keep.allSatisfy({ online[$0.key] == $0.value }) { return }
         let id = displayID
         // 系统按显示器组合记排列；记下这个摆法，下次建屏、插拔显示器时一开始就不挤
         guard await Self.configure(isolatedTrial ? .forSession : .permanently, { cfg in
+            if let mode { CGConfigureDisplayWithDisplayMode(cfg, id, mode, nil) }
             for (id, o) in keep { CGConfigureDisplayOrigin(cfg, id, Int32(o.x), Int32(o.y)) }
             CGConfigureDisplayOrigin(cfg, id, Int32(target.x), Int32(target.y))
         }) else { return }
@@ -210,12 +241,12 @@ public final class VirtualScreen {
         settle?.cancel()
         settle = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 500_000_000)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !placing else { return }
             for s in live.allObjects where s.display != nil {
                 let others = origins().filter { $0.key != s.displayID }
                 let mine = s.bounds
                 if others.contains(where: { adjoins(mine, CGRect(origin: $0.value, size: CGDisplayBounds($0.key).size)) }) {
-                    await s.moveAside(restoring: others)
+                    await s.moveAside(restoring: others, size: mine.size)
                 }
             }
         }
@@ -254,9 +285,24 @@ public final class VirtualScreen {
     /// 系统没自动选 2 倍模式时，手动切到「w×h 点、2w×2h 像素」那一档。
     static func ensureHiDPI(_ id: CGDirectDisplayID, width w: Int, height h: Int) async {
         if let m = CGDisplayCopyDisplayMode(id), m.width == w, m.pixelWidth == w * 2 { return }
-        let opts = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
-        let modes = (CGDisplayCopyAllDisplayModes(id, opts) as? [CGDisplayMode]) ?? []
-        guard let m = modes.first(where: { $0.width == w && $0.height == h && $0.pixelWidth == w * 2 }) else { return }
+        guard let m = await retinaMode(id, width: w, height: h) else { return }
         _ = await configure(.forSession) { CGConfigureDisplayWithDisplayMode($0, id, m, nil) }
+    }
+
+    // 读可选的分辨率要等窗口服务，和 apply、configure 一样不能在主线程上等
+    private nonisolated static func retinaMode(_ id: CGDirectDisplayID, width w: Int, height h: Int, within seconds: Double = 0) async -> CGDisplayMode? {
+        await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let end = Date().addingTimeInterval(seconds)
+                var found: CGDisplayMode?
+                repeat {
+                    let opts = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
+                    let modes = (CGDisplayCopyAllDisplayModes(id, opts) as? [CGDisplayMode]) ?? []
+                    found = modes.first { $0.width == w && $0.height == h && $0.pixelWidth == w * 2 }
+                    if found == nil, Date() < end { usleep(50_000) }
+                } while found == nil && Date() < end
+                done.resume(returning: found)
+            }
+        }
     }
 }

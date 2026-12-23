@@ -34,7 +34,7 @@ package final class DesktopService {
     private var openIDs = Set<String>()
     package var onChange: (() -> Void)?
     var now: Double { ProcessInfo.processInfo.systemUptime }
-    package var busy: Bool { allocating || budget.reservations.count > recorder.parkedDisplays.count }
+    package var busy: Bool { allocating || budget.reservations.count > recorder.parkedTasks }
     /// An agent may think for minutes or lose its connection. Its app stays
     /// open that long after the lease ends, so that the agent can resume.
     package var patience: TimeInterval = 600

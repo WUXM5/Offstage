@@ -39,10 +39,13 @@ public struct OffstageWorkspace: Decodable, Equatable, Sendable {
     package static func current(display id: CGDirectDisplayID, area: CGRect) -> Self? {
         guard let screen = NSScreen.screens.first(where: {
             ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
-        }), let mode = CGDisplayCopyDisplayMode(id), CGDisplayIsActive(id) != 0, CGDisplayIsMain(id) == 0,
+        }), CGDisplayIsActive(id) != 0, CGDisplayIsMain(id) == 0,
               CGDisplayIsInMirrorSet(id) == 0, CGDisplayBounds(id).contains(area), !area.isEmpty else { return nil }
-        return Self(display: id, bounds: CGDisplayBounds(id), screen: screen.frame, visible: screen.visibleFrame,
-                    area: area, scale: screen.backingScaleFactor, pixels: CGSize(width: mode.pixelWidth, height: mode.pixelHeight))
+        // CGDisplayCopyDisplayMode can return nil for good after an earlier
+        // display disconnects and another one connects.
+        let bounds = CGDisplayBounds(id), scale = screen.backingScaleFactor
+        return Self(display: id, bounds: bounds, screen: screen.frame, visible: screen.visibleFrame,
+                    area: area, scale: scale, pixels: CGSize(width: bounds.width * scale, height: bounds.height * scale))
     }
 
     /// Usable window space in input coordinates, clipped to the grant.

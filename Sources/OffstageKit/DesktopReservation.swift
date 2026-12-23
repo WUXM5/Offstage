@@ -193,8 +193,7 @@ extension DesktopService {
         guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { throw DesktopError("PERMISSION_REQUIRED") }
         try base.displayCheck(recorder)
         let bounds = CGDisplayBounds(base.display)
-        guard let mode = CGDisplayCopyDisplayMode(base.display), mode.pixelWidth == Int(bounds.width) * 2,
-              mode.pixelHeight == Int(bounds.height) * 2,
+        guard base.workspace?.scale == 2,
               VirtualScreen.origins().keys.allSatisfy({ $0 == base.display || !VirtualScreen.adjoins(bounds, CGDisplayBounds($0)) })
         else { throw DesktopError("DISPLAY_CHANGED") }
         guard let point = CGEvent(source: nil)?.location, !bounds.contains(point),

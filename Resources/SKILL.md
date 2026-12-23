@@ -55,7 +55,7 @@ offstage desktop close "$SESSION"
 offstage desktop close "$RESERVATION" --if-idle     # after the last case
 ```
 
-**Position the window before it shows.** `workspace.area` uses global points from the top left. Use it for `--window-position=x,y` in Chromium and `x`, `y` in Electron. `workspace.appKitArea` is the same area for `NSWindow`, measured from the bottom left. If the app has no way to set a position, add an environment variable or flag that only tests use. Swift apps can use the `OffstagePlacement` product of the Offstage package. Keep a new window hidden or transparent until its frame is confirmed, and exit if the frame is wrong.
+**Position the window before it shows.** `workspace.area` uses global points from the top left. `x` and `y` can be negative. They do not change while other displays connect or disconnect. Use it for `--window-position=x,y` in Chromium and `x`, `y` in Electron. `workspace.appKitArea` is the same area for `NSWindow`, measured from the bottom left. If the app has no way to set a position, add an environment variable or flag that only tests use. Swift apps can use the `OffstagePlacement` product of the Offstage package. Keep a new window hidden or transparent until its frame is confirmed, and exit if the frame is wrong.
 
 **Check the frames.** This prints the id and frame of each on-screen window of a process, in the same coordinates as `workspace.bounds`. An empty list means the window is not up yet, not that it passed. Poll until it appears.
 
@@ -114,7 +114,7 @@ The window leaves the user's screen and returns on close, so tell them first. It
 ```
 
 - `state` is `free`, `busy` or `reserved`. Only a `free` display has `open`, the arguments for `desktop open` that take it.
-- A `spare` is left from a finished task. `reserve` can take it too, with the same width and height. Nobody else is waiting for it.
+- A `spare` is left from a finished task. `reserve` can take it too, with the same width and height. Nobody else is waiting for it. Without `removedIn` it has no set end, either because the user keeps spares or because a display attached after it is still needed.
 - A `standing` display stays until someone removes it. Take one with `createdBy: agent` when it fits and has been free for a minute or more. Another agent may be about to use a newer one. Leave those with `createdBy: user` unless the user tells you to use them. `reserve` and `--strict` cannot use standing displays.
 - If nothing free fits, open a new one. Up to `maxSessions` task displays can be connected.
 

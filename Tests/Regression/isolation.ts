@@ -94,7 +94,8 @@ async function lifecycle() {
 	assert.deepEqual(w.area, batch.area);
 	assert.equal(w.bounds.height, area.height + 80);
 	assert.equal(w.workArea.height, w.bounds.height - w.insets.top - w.insets.bottom);
-	assert.equal(w.area.y, w.bounds.y + w.insets.top);
+	// Above the primary display the area sits at the bottom edge instead.
+	assert.equal(w.area.y, w.bounds.y < 0 ? w.bounds.y + 80 : w.bounds.y + w.insets.top);
 	log("workspace", { workspace: w, transition: batch.transition });
 	for (const [idle, seconds] of [["30m", 1800], ["2h", 7200]] as const) {
 		const current = rpc("keep-alive", id, { idle });
@@ -335,11 +336,13 @@ async function spares(service: Probe) {
 	assert.equal(rpc("list").displays[0].state, "busy");
 	assert(rpc("close", first.session).transition.topologyChanged === false);
 	assert.equal(count(), 1);
+	assert(rpc("list").displays[0].removedIn! <= 8);
 	// The list says which displays are free and how to take one.
 	const standing = await service.ask<{ screen: string }>("loan");
 	const listed = rpc("list").displays;
 	assert.deepEqual(listed.map(d => [d.kind, d.state, d.createdBy]), [["spare", "free", undefined], ["standing", "free", "user"]]);
-	assert(listed[0].removedIn! <= 8);
+	// It has to outlast the display behind it.
+	assert.equal(listed[0].removedIn, undefined);
 	const again = rpc("open", undefined, { task: "from the list", executable: tool, ...listed[0].open });
 	assert.equal(again.display, first.display);
 	const loan = rpc("open", undefined, { task: "standing", executable: tool, ...listed[1].open });
@@ -642,6 +645,134 @@ async function corner() {
 	} finally { assert(rpc("close", batch.session).closed); }
 }
 
+// A display in use keeps its coordinates while others come and go, and the
+// user's hot corners still work.
+async function arrange(service: Probe) {
+	const helper = join(bin, "Screens");
+	assert(existsSync(helper), "Build the guest-only Screens helper first");
+	const large = { width: 1920, height: 1080 };
+	// Leave time between changes. Close together, macOS itself keeps the service from answering in time.
+	const open = async (task: string, size = area) => {
+		const reply = rpc("open", undefined, { task, executable: tool, ...size });
+		await delay(2500);
+		return reply;
+	};
+	const watch = async (task: Reply) => {
+		const child = spawn(helper, ["watch", String(task.display)], { stdio: ["pipe", "pipe", "inherit"] });
+		let out = "";
+		await new Promise(ready => child.stdout.on("data", d => { out += d; if (out.length > 1) ready(null); }));
+		return () => new Promise<number[][]>(done => { child.on("close", () => done(JSON.parse(out))); child.stdin.end(); });
+	};
+	const still = async (label: string, task: Reply, places: number[][]) => {
+		assert.equal(places.length, 1, label + JSON.stringify(places));
+		const s = rpc("status", task.session);
+		assert.equal(s.state, "running");
+		assert.deepEqual(s.workspace.area, task.area, label);
+		log("still", { when: label, at: places[0] });
+	};
+	const cleared = async () => {
+		await delay(2500);
+		for (let i = 0; i < 60 && rpc("list").displays.length; i++) await delay(150);
+		assert.equal(rpc("list").displays.length, 0);
+	};
+
+	await service.ask("spareLife", { seconds: 1 });
+	const first = await open("first");
+	const firstPlaces = await watch(first);
+	// Wider and taller than the primary display, where macOS inserts it on the right.
+	const second = await open("second", large);
+	await still("another connects", first, await firstPlaces());
+	const secondPlaces = await watch(second);
+	rpc("close", first.session);
+	// Well past the time a free display is kept.
+	await delay(5000);
+	assert.equal(rpc("list").parked.length, 1);
+	await still("the one before it ends", second, await secondPlaces());
+	rpc("close", second.session);
+	await cleared();
+	await service.ask("spareLife", { seconds: 0 });
+
+	// With a window on it too. macOS draws the window's buttons as a window of their own.
+	for (const occupied of [false, true]) {
+		const own = occupied ? await start(tool, "documents") : undefined;
+		const place = async () => {
+			const { id, x, y, width, height } = (await own!.ask<{ a: Rect & { id: number } }>("firstDocument")).a;
+			return { id, x, y, width, height };
+		};
+		// While a window animates in, WindowServer reports it smaller than it is.
+		if (own) await delay(1500);
+		const before = own && await place();
+		await service.ask("loan");
+		await delay(2500);
+		if (before) assert(!(await service.ask<{ refused: boolean }>("tryPlace", { window: before.id })).refused);
+		const third = await open("third", large);
+		const thirdPlaces = await watch(third);
+		await service.ask("removeLoan");
+		await delay(2500);
+		await still("a standing display before it is removed", third, await thirdPlaces());
+		if (before) {
+			assert.deepEqual(await place(), before);
+			await own!.close();
+		}
+		rpc("close", third.session);
+		await cleared();
+	}
+
+	// After an earlier display goes, macOS treats the later ones as unplugged in this process and
+	// captures turn black. Free displays leave with it, and one with a task keeps it connected.
+	await service.ask("spareLife", { seconds: 60 });
+	await service.ask("loan");
+	await delay(2500);
+	const free = await open("free");
+	rpc("close", free.session);
+	assert.equal(rpc("list").displays.length, 2);
+	await service.ask("removeLoan");
+	await cleared();
+	const early = await open("early"), late = await open("late", large);
+	rpc("close", early.session);
+	await service.ask("spareLife", { seconds: 1 });
+	await delay(3000);
+	const held = rpc("list").displays;
+	assert.deepEqual(held.map((d: { state: string }) => d.state), ["free", "busy"]);
+	assert.equal(held[0].removedIn, undefined);
+	rpc("close", late.session);
+	await cleared();
+	await service.ask("spareLife", { seconds: 0 });
+
+	// 6 is Disable Screen Saver, which changes nothing here. The Dock logs every trigger.
+	const corners = ["br", "bl", "tr", "tl"];
+	const triggered = (since: number) => execFileSync("/usr/bin/log", ["show", "--start", "@" + since, "--info", "--style", "compact",
+		"--predicate", `process == "Dock" AND eventMessage CONTAINS "handling mouse enter action 6"`], { encoding: "utf8" }).includes(" Dock[");
+	const set = (active: string[]) => {
+		for (const c of corners) {
+			execFileSync("defaults", ["write", "com.apple.dock", `wvous-${c}-corner`, "-int", active.includes(c) ? "6" : "1"]);
+			execFileSync("defaults", ["write", "com.apple.dock", `wvous-${c}-modifier`, "-int", "0"]);
+		}
+		execFileSync("killall", ["Dock"]);
+		return delay(4000);
+	};
+	try {
+		for (const active of [["br"], ["br", "bl"]]) {
+			await set(active);
+			const task = await open("corner"), places = await watch(task);
+			// macOS remembers where these two were with the corners set before.
+			const behind = await open("behind it");
+			await still("connected somewhere else before", task, await places());
+			for (const c of active) {
+				const since = Math.floor(Date.now() / 1000);
+				await delay(1000);
+				execFileSync(helper, ["corner", c]);
+				const works = triggered(since);
+				log("hotCorner", { active, corner: c, works, displays: [task.area, behind.area] });
+				assert(works, c);
+			}
+			rpc("close", behind.session);
+			rpc("close", task.session);
+			await cleared();
+		}
+	} finally { await set([]); }
+}
+
 // Alternate a cooperating process and a signed system app without detaching
 // the display. Every transition still retires the previous grant.
 async function mixed() {
@@ -826,9 +957,10 @@ try {
 		case "idle": await idle(); break;
 		case "mixed": await mixed(); break;
 		case "corner": await corner(); break;
+		case "arrange": await arrange(service); break;
 		case "launch": assert(process.argv[4]); await launch(process.argv[4]); break;
 		case "reuse": assert(process.argv[4]); await reuse(process.argv[4]); break;
-		default: throw Error("Choose lifecycle, escape, gather, displays, many, spares, focus, crash, idle, shutdown, mixed, corner, launch APP, or reuse APP");
+		default: throw Error("Choose lifecycle, escape, gather, displays, many, spares, focus, crash, idle, shutdown, mixed, corner, arrange, launch APP, or reuse APP");
 	}
 	if (process.argv[3] !== "crash") {
 		const report = rpc("list");
