@@ -46,7 +46,7 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
 
     /// 重启会停掉正在进行的录制、撤掉摆着窗口的虚拟屏
     private var canRelaunch: Bool {
-        AppModel.shared.recorder.idle && !AppModel.shared.busy
+        AppModel.shared.recorder.restful && !AppModel.shared.busy
     }
 
     func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {

@@ -10,6 +10,7 @@ node Tests/Regression/isolation.ts .build/release lifecycle
 node Tests/Regression/isolation.ts .build/release gather
 node Tests/Regression/isolation.ts .build/release displays
 node Tests/Regression/isolation.ts .build/release many
+node Tests/Regression/isolation.ts .build/release spares
 node Tests/Regression/isolation.ts .build/release escape
 node Tests/Regression/isolation.ts .build/release focus
 node Tests/Regression/isolation.ts .build/release crash
@@ -25,7 +26,7 @@ env -u LANG node Tests/Regression/isolation.ts .build/release launch "/Applicati
 env -u LANG node Tests/Regression/isolation.ts .build/release reuse "/Applications/Google Chrome.app"
 ```
 
-For banner and focus tests, run the installed build in a disposable VM with permissions and setup complete and no active tasks. In Settings → Agent, turn **Tell me when a task starts** on for the first command and off for the second. Both generate foreground keystrokes, pointer movements and drags. The tests check the active app, input delivery, actual banner windows and sampled pixels in the foreground fixture.
+For banner and focus tests, run the installed build in a disposable VM with permissions and setup complete and no active tasks. In Settings → Agent, set **Keep displays after a task** to **Off**, then turn **Tell me when a task starts** on for the first command and off for the second. Both generate foreground keystrokes, pointer movements and drags. The tests check the active app, input delivery, actual banner windows and sampled pixels in the foreground fixture.
 
 ```bash
 node Tests/Regression/run.ts .build/release banners /Applications/Offstage.app/Contents/Helpers/offstage
@@ -40,11 +41,11 @@ To test the menu bar, install the build under test as `/Applications/Offstage.ap
 
 The dialog test verifies that ordinary dialogs, empty panels and sheets still pause input, even when a panel matches the system sharing indicator in size and position.
 
-The isolation suite needs a disposable, logged-in guest. The `gather` case opens new windows, a panel and a helper's window on the guest's primary display and checks that they end up on the task's display without a pause. The `escape` case does the same with an app that keeps moving its window back, which has to pause the task. The `displays` case keeps clicking in one task while other displays connect and disconnect, including with an app that stops answering during the change. The `many` case connects every display Offstage allows, and was tested in a guest with 16 GB of memory. The `reuse` cases open a supported app three times on one display. For Chrome, two local test pages independently confirm native clicks and exact text delivery. The `idle` case checks that an expired grant is unusable while disconnection waits for the foreground user to stop typing. The `shutdown` case keeps a late window on its original display.
+The isolation suite needs a disposable, logged-in guest. The `gather` case opens new windows, a panel and a helper's window on the guest's primary display and checks that they end up on the task's display without a pause. The `escape` case does the same with an app that keeps moving its window back, which has to pause the task. The `displays` case keeps clicking in one task while other displays connect and disconnect, including with an app that stops answering during the change. The `many` case connects every display Offstage allows, and was tested in a guest with 16 GB of memory. The test service removes a display as soon as its last task ends. The `spares` case turns that off and checks that the list shows free displays and how to take them, that the next task reuses one, that removal waits for the user to stop typing, and that a task whose agent went quiet can be resumed. The `reuse` cases open a supported app three times on one display. For Chrome, two local test pages independently confirm native clicks and exact text delivery. The `idle` case checks that an expired grant is unusable while disconnection waits for the foreground user to stop typing. The `shutdown` case keeps a late window on its original display.
 
 The `focus` case lets a background peer activate itself, take the keyboard with a panel and open a menu while the foreground editor keeps typing. It then kills the guard process and checks that the same actions pause the task. The `crash` case kills the desktop service and checks that existing and new windows still receive the keyboard. Start the foreground editor before opening a session for the same binary.
 
-Every isolation case except `crash` also reads the system log and fails if WindowServer had to wait for the desktop service while a display changed. That wait stops the keyboard for the whole session. A moment when many processes miss the deadline together means the guest itself stalled, and is not counted. Run the suite while the host is quiet, because a stalled guest also fails the sampling checks.
+Every isolation case except `crash` also reads the system log and fails if WindowServer had to wait for the desktop service while a display changed. That wait stops the keyboard for the whole session. A moment when many processes miss the deadline together means the guest itself stalled, and is not counted, nor are the two seconds after it. Removing all 16 displays at once does this. Run the suite while the host is quiet, because a stalled guest also fails the sampling checks.
 
 The `corner` test requires a single primary display in the VM. It sends relative HID movement and checks the raw pointer, the delivered events and session state. The `mixed` test requires Calculator and TextEdit to be closed. It alternates four children across three authorized binaries and checks scope rejection. The foreground audit fails on every screen-parameter notification. Compare `displaySamples` to distinguish display movement from work-area changes.
 

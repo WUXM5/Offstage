@@ -31,6 +31,7 @@ type Reply = {
 	attachment: { stage: string; waitedMs: number; attempts: number }; incident: { helper: boolean; physical: boolean; pid: number; type: string };
 	focusGuard: string; returnedWindows?: { window: number; elapsedMs: number; from: Rect }[];
 	parked: string[]; maxSessions: number;
+	displays: { screen: string; kind: string; state: string; width: number; height: number; createdBy?: string; task?: string; removedIn?: number; open?: object }[];
 	receipt: { id: string }; transition: { movedWindows: number; physicalLayoutChanged: boolean; topologyChanged: boolean };
 	capture: string; pixelWidth: number; closed: boolean; reusable: boolean; adapter: string; supported: boolean;
 	task: string; pixels: number; sessions: unknown[]; reservations: unknown[]; pending: unknown[]; interruptions: number; targetCount: number;
@@ -321,6 +322,89 @@ async function displays(service: Probe) {
 	await front.close();
 }
 
+/** An empty display waits for the next task, and an app waits for its agent. */
+async function spares(service: Probe) {
+	const count = () => rpc("list").parked.length;
+	const gone = async () => {
+		for (let i = 0; i < 100 && rpc("list").pixels; i++) await delay(150);
+		assert.equal(rpc("list").pixels, 0);
+		assert.equal(count(), 0);
+	};
+	await service.ask("spareLife", { seconds: 8 });
+	const first = rpc("open", undefined, { task: "first", executable: tool, ...area });
+	assert.equal(rpc("list").displays[0].state, "busy");
+	assert(rpc("close", first.session).transition.topologyChanged === false);
+	assert.equal(count(), 1);
+	// The list says which displays are free and how to take one.
+	const standing = await service.ask<{ screen: string }>("loan");
+	const listed = rpc("list").displays;
+	assert.deepEqual(listed.map(d => [d.kind, d.state, d.createdBy]), [["spare", "free", undefined], ["standing", "free", "user"]]);
+	assert(listed[0].removedIn! <= 8);
+	const again = rpc("open", undefined, { task: "from the list", executable: tool, ...listed[0].open });
+	assert.equal(again.display, first.display);
+	const loan = rpc("open", undefined, { task: "standing", executable: tool, ...listed[1].open });
+	const taken = rpc("list").displays;
+	assert.deepEqual(taken.map(d => [d.state, d.task, d.open]), [["busy", "from the list", undefined], ["busy", "standing", undefined]]);
+	assert.equal(taken[1].screen, standing.screen);
+	assert(rpc("close", loan.session).closed);
+	assert.equal(rpc("list").displays[1].state, "free");
+	assert(rpc("close", again.session).closed);
+	await service.ask("removeLoan");
+	log("list", { displays: listed });
+	const front = await seat();
+	await delay(500);
+	// Nothing connects or disconnects, so typing is no reason to wait.
+	const batch = rpc("reserve", undefined, { task: "second", executable: tool, ...area, ifIdle: true });
+	assert.equal(batch.display, first.display);
+	assert.equal(batch.transition.topologyChanged, false);
+	assert(rpc("close", batch.session, { ifIdle: true }).closed);
+	rpc("reserve", undefined, { task: "other size", executable: tool, width: 1000, height: 700, ifIdle: true }, "USER_ACTIVE");
+	await delay(9000);
+	assert.equal(count(), 1, "removed while the user types");
+	await finish(front);
+	await gone();
+	log("spare", { reused: true });
+
+	await service.ask("spareLife", { seconds: 600 });
+	const other = rpc("open", undefined, { task: "third", executable: tool, ...area });
+	assert(rpc("close", other.session).closed);
+	assert.equal(count(), 1);
+	await service.ask("spareLife", { seconds: 0 });
+	await gone();
+	log("setting", { released: true });
+
+	await service.ask("patience", { seconds: 40 });
+	const task = rpc("open", undefined, { task: "lost", executable: tool, ttl: 10, ...area });
+	const { peer, pid, window } = await makePeer(task);
+	const id = task.session;
+	rpc("attach", id, { pid, window });
+	const lost = async () => {
+		for (let i = 0; i < 70 && rpc("status", id).state === "running"; i++) await delay(200);
+		const s = rpc("status", id);
+		assert.equal(s.reason, "HEARTBEAT_EXPIRED");
+		return s;
+	};
+	await lost();
+	// Its windows still belong on the display.
+	const extra = await peer.ask<{ id: number }>("outside");
+	await delay(1000);
+	assert(within((await peer.ask<{ b: Rect }>("documents")).b, task.workspace.area));
+	await delay(25_000);
+	assert.equal(rpc("status", id).state, "paused");
+	const back = rpc("resume", id);
+	assert.equal(back.state, "running");
+	const at = rpc("windows", id).windows[0];
+	assert.notEqual(at.window, extra.id);
+	assert.equal(rpc("capture", id, { target: at.target }).pixelWidth, at.frame.width * 2);
+	await lost();
+	for (let i = 0; i < 220 && rpc("status", id).state === "paused"; i++) await delay(200);
+	const end = rpc("status", id);
+	assert.equal(end.reason, "STILL_RUNNING");
+	await peer.close();
+	assert(rpc("close", id).closed);
+	log("lost", { resumed: true });
+}
+
 /** Every slot at once. */
 async function many() {
 	const limit = rpc("list").maxSessions;
@@ -466,8 +550,10 @@ function unanswered(pid: number) {
 	assert.equal(found.status, 0);
 	const waits = new Map<string, number[]>();
 	for (const [, at, owner] of found.stdout.matchAll(/^(\S+ \S+) .*Timed out.*PID (\d+)\)/gm)) waits.set(at, [...waits.get(at) ?? [], Number(owner)]);
-	// When everyone misses the deadline, the whole guest stalled.
-	return [...waits.values()].filter(owners => owners.includes(pid) && owners.length < 4).length;
+	// When everyone misses the deadline, the whole guest stalled. The last few recover within two seconds.
+	const stalls = [...waits].filter(([, owners]) => owners.length >= 4).map(([at]) => Date.parse(at));
+	return [...waits].filter(([at, owners]) => owners.includes(pid) && owners.length < 4 &&
+		!stalls.some(stall => Date.parse(at) >= stall && Date.parse(at) - stall < 2000)).length;
 }
 
 async function idle() {
@@ -733,6 +819,7 @@ try {
 		case "gather": await gather(); break;
 		case "displays": await displays(service); break;
 		case "many": await many(); break;
+		case "spares": await spares(service); break;
 		case "shutdown": await shutdownGuard(service); break;
 		case "focus": await focus(); break;
 		case "crash": await crash(service); break;
@@ -741,7 +828,7 @@ try {
 		case "corner": await corner(); break;
 		case "launch": assert(process.argv[4]); await launch(process.argv[4]); break;
 		case "reuse": assert(process.argv[4]); await reuse(process.argv[4]); break;
-		default: throw Error("Choose lifecycle, escape, gather, displays, many, focus, crash, idle, shutdown, mixed, corner, launch APP, or reuse APP");
+		default: throw Error("Choose lifecycle, escape, gather, displays, many, spares, focus, crash, idle, shutdown, mixed, corner, launch APP, or reuse APP");
 	}
 	if (process.argv[3] !== "crash") {
 		const report = rpc("list");

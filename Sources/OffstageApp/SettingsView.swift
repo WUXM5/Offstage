@@ -114,9 +114,12 @@ struct SettingsView: View {
             }
             if let agentNote { Text(agentNote).font(.system(size: 12)).foregroundStyle(Theme.text2).padding(.horizontal, 14).fixedSize(horizontal: false, vertical: true) }
             SettingGroup {
-                SettingRow(L("任务开始时提醒", "Tell me when a task starts"), last: true) {
+                SettingRow(L("任务开始时提醒", "Tell me when a task starts")) {
                     Key(symbol: nil, kind: .text, label: L("试一下", "Try it"), text: L("试一下", "Try it"), id: "settings.demo") { m.activity.tryExample() }.disabled(!m.tasks.isEmpty)
                     Switch(L("任务开始时提醒", "Tell me when a task starts"), $m.bannerEnabled)
+                }
+                SettingRow(L("任务结束后，屏留着", "Keep displays after a task"), L("下个任务直接用，屏幕少闪一次", "The next task reuses them, so your screens flicker less"), last: true) {
+                    Segments(value: $m.keepDisplays, options: [("0", L("不留", "Off")), ("10", L("10 分钟", "10 min")), ("always", L("一直", "Always"))])
                 }
             }
         }

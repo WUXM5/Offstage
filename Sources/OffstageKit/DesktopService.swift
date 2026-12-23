@@ -34,7 +34,10 @@ package final class DesktopService {
     private var openIDs = Set<String>()
     package var onChange: (() -> Void)?
     var now: Double { ProcessInfo.processInfo.systemUptime }
-    package var busy: Bool { allocating || !budget.reservations.isEmpty }
+    package var busy: Bool { allocating || budget.reservations.count > recorder.parkedDisplays.count }
+    /// An agent may think for minutes or lose its connection. Its app stays
+    /// open that long after the lease ends, so that the agent can resume.
+    package var patience: TimeInterval = 600
 
     func retireGrant(_ s: DesktopSession) {
         guard store.folder == DesktopStore.support else { return }
@@ -199,8 +202,29 @@ package final class DesktopService {
         onChange?()
     }
 
+    /// All displays in one place. A free one comes with the arguments that take it.
+    private var displays: [DesktopValue] {
+        recorder.displayStates.map { d in
+            let session = sessions.values.first { $0.endedAt == nil && $0.screen == d.id }
+            let reservation = reservations.values.first { $0.base.screen == d.id }
+            let kind = d.temporary ? "recording" : d.creator != nil ? "standing" : d.parked ? "spare" : reservation != nil ? "reserved" : "task"
+            let width = DesktopValue.int(Int(d.size.width)), height = DesktopValue.int(Int(d.size.height))
+            var out: DesktopFields = ["screen": .string(d.id), "kind": .string(kind), "width": width, "height": height,
+                                      "state": .string(d.vacant ? "free" : reservation != nil && session == nil ? "reserved" : "busy")]
+            out["createdBy"] = d.creator.map { .string($0.rawValue) }
+            out["task"] = (session?.task ?? reservation?.base.task).map(DesktopValue.string)
+            if d.vacant {
+                out["freeFor"] = d.freeFor.map { .int(Int($0.components.seconds)) }
+                out["removedIn"] = d.removedIn.map { .int(max(0, Int($0.components.seconds))) }
+                out["open"] = .object(d.parked ? ["width": width, "height": height] : ["screen": .string(d.id)])
+            }
+            return .object(out)
+        }
+    }
+
     private func tick() {
         Task { @MainActor in await self.syncFocus() }
+        recorder.updateSpare()
         if !holding && recorder.pending == 0 && recorder.parkedTooLong && !DesktopIdle.recentInput {
             Task { @MainActor in try? await self.recorder.releaseParked() }
         }
@@ -229,13 +253,15 @@ package final class DesktopService {
             }
             if now > s.deadline && !s.gate.human && !holding {
                 if s.gate.phase == .running { interrupt(s, reason: "HEARTBEAT_EXPIRED") }
-                if now - s.deadline > 30 && s.gate.external == nil && s.gate.pending == nil {
-                    Task { @MainActor in _ = try? await self.close(s) }
-                } else if now - s.deadline > 30 && s.gate.external != nil {
-                    interrupt(s, reason: "EXTERNAL_UNKNOWN", human: true)
+                // Without an app there is nothing to come back to.
+                if now - s.deadline > (s.scopePID ?? s.pendingPID == nil ? 30 : patience) {
+                    if s.gate.external != nil { interrupt(s, reason: "EXTERNAL_UNKNOWN", human: true) }
+                    else if s.gate.pending == nil { Task { @MainActor in _ = try? await self.close(s) } }
+                    continue
                 }
-                continue
-            }
+                let left = Recorder.minutes(.seconds(s.deadline + patience - now))
+                if s.minutesLeft != left { s.minutesLeft = left; onChange?() }
+            } else if s.minutesLeft != nil { s.minutesLeft = nil; onChange?() }
             if displaysMoving { continue }
             confine(s)
             if s.gate.phase == .paused, !s.lost, s.owned, let pid = s.scopePID ?? s.pendingPID, let rows {
@@ -308,7 +334,7 @@ package final class DesktopService {
             case "list":
                 response.desktop = ["sessions": .array(sessions.values.filter { $0.endedAt == nil }.map { .object($0.summary(privateDetails: false)) }),
                                     "maxSessions": .int(DesktopBudget.slots), "maxPixels": .int(DesktopBudget.maximumPixels),
-                                    "parked": .array(recorder.parkedDisplays.map(DesktopValue.string)),
+                                    "displays": .array(displays), "parked": .array(recorder.parkedDisplays.map(DesktopValue.string)),
                                     "reservations": .array(reservations.values.map { .object($0.summary(now: now, privateDetails: false)) }),
                                     "pixels": .int(budget.reservations.values.reduce(0, +))]
                 response.desktop?["lastTransition"] = lastTransition
@@ -339,7 +365,7 @@ package final class DesktopService {
                         response.credential = child.owner
                         response.desktop = child.summary(privateDetails: true)
                     case "close":
-                        try requireIdleIfRequested(command)
+                        try requireIdleIfRequested(command, displayStays: recorder.spareLife != .zero)
                         response.desktop = try await closeReservation(item)
                     default: throw DesktopError("INVALID_SCOPE")
                     }
@@ -370,8 +396,8 @@ package final class DesktopService {
 
     /// Refuse before allocating a screen or retiring the reservation. The
     /// caller decides when to retry, so there are no pending background jobs.
-    private func requireIdleIfRequested(_ cmd: DesktopRequest) throws {
-        guard try cmd.args.flag("ifIdle") else { return }
+    private func requireIdleIfRequested(_ cmd: DesktopRequest, displayStays: Bool) throws {
+        guard try cmd.args.flag("ifIdle"), !displayStays else { return }
         guard !holding && recorder.pending == 0 else { throw DesktopError("OCCUPIED") }
         guard !DesktopIdle.recentInput else { throw DesktopError("USER_ACTIVE") }
     }
@@ -452,7 +478,7 @@ package final class DesktopService {
         try cmd.validate(now: Date().timeIntervalSince1970)
         let existing = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
         let opened = Date()
-        try requireIdleIfRequested(cmd)
+        try requireIdleIfRequested(cmd, displayStays: loan != nil || recorder.hasSpare(width: width, height: height))
         allocating = true
         defer { allocating = false }
         // Fill the list first. The calls compete with every app that is

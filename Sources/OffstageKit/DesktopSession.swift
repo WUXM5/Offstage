@@ -230,6 +230,8 @@ final class DesktopSession {
         dirty = true
         return now - since < Self.settling
     }
+    /// How long the app still waits for an agent that went quiet.
+    var minutesLeft: Int?
     /// Windows that were on the user's screen before Offstage moved them here.
     var returned: [DesktopValue] = []
     var pendingPID: pid_t?

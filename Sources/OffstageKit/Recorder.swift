@@ -81,6 +81,16 @@ public struct ScreenInfo: Codable, Sendable, Identifiable, Equatable {
     public let recording: String?
 }
 
+/// 常驻屏是人在界面里建的，还是命令行建的
+public enum ScreenCreator: String, Sendable { case user, agent }
+
+/// 任务结束后留着的空屏
+public struct SpareDisplays: Equatable, Sendable {
+    public let count: Int
+    /// 还有几分钟撤掉，nil 是一直留着
+    public let minutes: Int?
+}
+
 /// 录制都在虚拟屏上进行：
 /// - 录一个窗口：建一块临时虚拟屏 → 把窗口挪过去调成指定大小 → 只录这个应用在窗口区域里的画面 → 停止后放回、移除虚拟屏。
 /// - 几个窗口一起录：临时虚拟屏上并排摆好，录整块画面。
@@ -127,7 +137,11 @@ public final class Recorder {
         /// 空着等下一个任务复用，从这个时刻算起
         var parkedSince: ContinuousClock.Instant?
         var parked: Bool { parkedSince != nil }
-        var placed: [Placed] = []
+        /// 常驻屏是谁建的；任务屏和录制屏为 nil
+        var creator: ScreenCreator?
+        /// 上面什么都没有，从这个时刻算起
+        var emptySince: ContinuousClock.Instant? = .now
+        var placed: [Placed] = [] { didSet { if placed.isEmpty != oldValue.isEmpty { emptySince = placed.isEmpty ? .now : nil } } }
         var arranger = DesktopArranger()
 
         /// 画面区域（全局坐标）：菜单栏以下、宽高是要的大小。插拔显示器时虚拟屏会被挪开，所以每次现算
@@ -181,6 +195,8 @@ public final class Recorder {
 
     /// 没有在录的、也没有虚拟屏
     public var idle: Bool { sessions.isEmpty && stages.isEmpty }
+    /// 没有在录的，虚拟屏也都空着等复用：重启不会打断谁
+    public var restful: Bool { sessions.isEmpty && stages.allSatisfy(\.parked) }
 
     /// 已经在某块虚拟屏上（在录或摆着）的窗口编号
     public var busyWindows: Set<Int> { Set(stages.flatMap { $0.placed.map(\.id) }) }
@@ -205,9 +221,10 @@ public final class Recorder {
     }
 
     /// 建一块常驻的虚拟屏。
-    public func createScreen(width: Int, height: Int) async throws -> ScreenInfo {
+    public func createScreen(width: Int, height: Int, by creator: ScreenCreator = .user) async throws -> ScreenInfo {
         try await exclusive(displays: true) {
             let stage = try await self.makeStage(width: width, height: height, temporary: false)
+            stage.creator = creator
             return self.info(stage)
         }
     }
@@ -602,24 +619,68 @@ public final class Recorder {
             guard let stage = self.stages.first(where: { $0.id == id && $0.agent == owner }) else { throw DesktopError("STALE_TARGET") }
             if borrowed {
                 stage.agent = nil
+                stage.emptySince = .now
                 self.desktopBudget.release(owner)
             } else { stage.parkedSince = .now }
             self.onChange?()
-            guard !self.stages.contains(where:{ $0.agent != nil && !$0.parked }) else { return }
+            guard self.spareLife == .zero, !self.desktopsInUse else { return }
             try await self.disconnect(self.stages.reversed().filter(\.parked), ending: owner)
         }
     }
 
-    // A reservation kept for days would otherwise keep every later task's
-    // display connected with it.
-    private static let parkedLife = Duration.seconds(600)
+    /// 任务结束后，空出来的屏再留多久给下一个任务：.zero 不留，nil 一直留着。
+    /// 接一次、撤一次屏，整台机器都要重新排列显示器
+    public var spareLife: Duration? = .seconds(600)
+    /// 界面上写的「几块、还剩几分钟」，由任务服务定时更新
+    public private(set) var spare: SpareDisplays?
+    private var desktopsInUse: Bool { stages.contains { $0.agent != nil && !$0.parked } }
+    // Removing one display can still move the windows of other tasks.
+    private var currentLife: Duration? { spareLife == .zero && desktopsInUse ? .seconds(600) : spareLife }
     private var expired: [Stage] {
-        stages.reversed().filter { $0.parkedSince.map { ContinuousClock.now - $0 >= Self.parkedLife } ?? false }
+        guard let life = currentLife else { return [] }
+        let parked = stages.reversed().filter(\.parked), now = ContinuousClock.now
+        func age(_ stage: Stage) -> Duration { stage.parkedSince.map { now - $0 } ?? .zero }
+        guard parked.contains(where: { age($0) >= life }) else { return [] }
+        // Take those that are nearly due as well, so the screens change once.
+        return parked.filter { age($0) >= life - .seconds(60) }
+    }
+    func updateSpare() {
+        let since = stages.compactMap(\.parkedSince)
+        let next = since.min().map { first in
+            SpareDisplays(count: since.count, minutes: currentLife.map { Self.minutes($0 - (ContinuousClock.now - first)) })
+        }
+        if spare != next { spare = next; onChange?() }
+    }
+    static func minutes(_ left: Duration) -> Int { max(0, Int((Double(left.components.seconds) / 60).rounded(.up))) }
+    /// 不等到期，现在就撤
+    public func removeSpares() async throws {
+        try await exclusive(displays: true) { try await self.disconnect(self.stages.reversed().filter(\.parked)) }
+        updateSpare()
+    }
+
+    /// Every connected display, for an agent that looks for a free one.
+    struct DisplayState {
+        let id: String, size: CGSize, creator: ScreenCreator?
+        let temporary: Bool, parked: Bool, vacant: Bool
+        let freeFor: Duration?, removedIn: Duration?
+    }
+    var displayStates: [DisplayState] {
+        let windows = Windows.visibleWindows().values, now = ContinuousClock.now
+        return stages.map { stage in
+            let vacant = !stage.temporary && (stage.agent == nil || stage.parked) && stage.placed.isEmpty &&
+                !sessions.contains { $0.stage === stage } && !windows.contains { $0.frame.intersects(stage.area) }
+            let since = stage.parkedSince ?? stage.emptySince
+            return DisplayState(id: stage.id, size: stage.size, creator: stage.creator, temporary: stage.temporary, parked: stage.parked,
+                                vacant: vacant, freeFor: vacant ? since.map { now - $0 } : nil,
+                                removedIn: stage.parkedSince.flatMap { from in currentLife.map { $0 - (now - from) } })
+        }
     }
     var parkedTooLong: Bool { !expired.isEmpty }
     func releaseParked() async throws {
         try await exclusive(displays: true) { try await self.disconnect(self.expired) }
     }
+    /// Whether a task of this size can start, or this one end, without a display change.
+    func hasSpare(width: Int, height: Int) -> Bool { vacantDesktop(width: width, height: height) != nil }
 
     private func disconnect(_ idle: [Stage], ending owner: UUID? = nil) async throws {
         guard !idle.isEmpty else { return }

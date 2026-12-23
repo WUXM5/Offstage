@@ -154,6 +154,21 @@ final class AppModel: ObservableObject {
             if !bannerEnabled { activity.dismiss() }
         }
     }
+    /// 任务结束后屏留多久：0 不留，10 分钟，always 一直
+    @Published var keepDisplays = UserDefaults.standard.string(forKey: "agent.keepDisplays") ?? "10" {
+        didSet {
+            UserDefaults.standard.set(keepDisplays, forKey: "agent.keepDisplays")
+            applyKeepDisplays()
+            if keepDisplays == "0", spare != nil { removeSpares() }
+        }
+    }
+    private func applyKeepDisplays() { recorder.spareLife = keepDisplays == "always" ? nil : .seconds((Int(keepDisplays) ?? 10) * 60) }
+    @Published private(set) var spare: SpareDisplays?
+    func removeSpares() {
+        Task {
+            do { try await recorder.removeSpares() } catch { notice = error.localizedDescription }
+        }
+    }
     lazy var activity = AgentActivity(model: self)
     lazy var setup = SetupController(model: self)
     @Published var lastTask: String?
@@ -235,6 +250,7 @@ final class AppModel: ObservableObject {
         refreshAgentStatus()
         loadRecents()
         FocusGuard.recover()
+        applyKeepDisplays()
         startControl()
     }
 
@@ -309,6 +325,7 @@ final class AppModel: ObservableObject {
             writing = files
             loadRecents()
         }
+        if spare != recorder.spare { spare = recorder.spare }
         let b = recorder.pending > 0
         if busy != b { busy = b }
     }
@@ -603,7 +620,7 @@ final class AppModel: ObservableObject {
                 switch req.action {
                 case "create":
                     let (w, h) = try Self.parseSize(req.size ?? size)
-                    r.screen = try await recorder.createScreen(width: w, height: h)
+                    r.screen = try await recorder.createScreen(width: w, height: h, by: .agent)
                 case "place":
                     guard let id = req.screen else { throw OffstageError(L("要写虚拟屏的 id", "Give the screen id")) }
                     var cell: CGRect?

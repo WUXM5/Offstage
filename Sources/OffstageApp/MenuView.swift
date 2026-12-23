@@ -60,6 +60,7 @@ struct MenuView: View {
             }
         } else { UpdatedLine() }
         if ids.count == 1 { Solo(id: ids[0]) } else if !ids.isEmpty { Wall(ids: ids) }
+        if let spare = m.spare { SpareRow(spare: spare, titled: true, gap: Theme.pop).padding(.leading, 16).padding(.trailing, 10).padding(.top, ids.isEmpty ? 10 : 0).padding(.bottom, 8) }
         if let done = m.finished { Made(item: done) }
         if let name = m.lastTask, m.tasks.isEmpty {
             Line(title: name, detail: L("已结束，结果在 Agent 会话里", "Ended. See your agent session.")) {
@@ -96,6 +97,8 @@ struct PanelSizer: NSViewRepresentable {
     let height: CGFloat
 
     final class Probe: NSView {
+        var height: CGFloat = 0
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             let center = NotificationCenter.default
@@ -115,6 +118,18 @@ struct PanelSizer: NSViewRepresentable {
         @objc private func windowChanged(_ event: Notification) {
             if event.name == NSWindow.didBecomeKeyNotification { revealIfNeeded() }
             else { report() }
+            // The content may have grown and shrunk again while the panel was closed.
+            DispatchQueue.main.async { [weak self] in self?.fit() }
+        }
+
+        func fit() {
+            guard let window, height > 0 else { return }
+            var frame = window.frame
+            let wanted = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: frame.width, height: height)).height
+            guard abs(frame.height - wanted) > 0.5 else { return }
+            frame.origin.y = frame.maxY - wanted
+            frame.size.height = wanted
+            window.setFrame(frame, display: true)
         }
 
         // A hidden launch (open -j) can leave the menu key but off screen.
@@ -133,16 +148,8 @@ struct PanelSizer: NSViewRepresentable {
     func makeNSView(context: Context) -> Probe { Probe() }
 
     func updateNSView(_ view: Probe, context: Context) {
-        let height = height
-        DispatchQueue.main.async {
-            guard let window = view.window, height > 0 else { return }
-            var frame = window.frame
-            let wanted = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: frame.width, height: height)).height
-            guard abs(frame.height - wanted) > 0.5 else { return }
-            frame.origin.y = frame.maxY - wanted
-            frame.size.height = wanted
-            window.setFrame(frame, display: true)
-        }
+        view.height = height
+        DispatchQueue.main.async { view.fit() }
     }
 }
 

@@ -28,9 +28,10 @@ A suite can mix these. Run the cases that fit on Offstage, send the rest to a VM
 
 1. **Read a script before you run it.** Build, render and preview scripts often start the app as their last step. Build without running, then start the app on the display yourself.
 2. **Window coordinates are the only proof.** A reserved display does not mean the window landed on it. Compare every window frame with `workspace.bounds` when the window appears and again during the run. Stop the app if one is outside. Do not say a test ran on the virtual display without those samples.
-3. **Wait for the user to pause.** Connecting or removing a display can flash the screens and delay typing for a moment. Pass `--if-idle` to `reserve` and to closing a reservation. On `USER_ACTIVE` nothing changed. Wait at least three seconds and try again.
+3. **Wait for the user to pause.** Connecting or removing a display can flash the screens and delay typing for a moment. Pass `--if-idle` to `reserve` and to closing a reservation. It refuses only when a display would connect or disconnect. On `USER_ACTIVE` nothing changed. Wait at least three seconds and try again.
 4. **Do not wait for the app to become frontmost.** While `status` reports `focusGuard: active`, apps started by the task cannot take the front or the keyboard. Drive the app through its test channel (CDP, Playwright, an in-process driver, accessibility) or through the session. Never use tools that move the system pointer.
 5. **Close what you opened,** also when the test fails.
+6. **Use a free display before you connect another.** See [Find a free display](#find-a-free-display).
 
 ## Run the project's own app
 
@@ -76,7 +77,7 @@ Reserve once and acquire per case, so the display connects and disconnects only 
 
 `reserve` takes up to 16 `--executable` or `--app` targets, and each `acquire` starts one of them. A rebuilt binary needs a new reservation.
 
-To keep the display between batches, add `--idle 30m` or `--idle 2h`, and extend it with `keep-alive RESERVATION`. Use `--idle always` only when the user asks for a permanent display.
+To keep the display between batches, add `--idle 30m` or `--idle 2h`, and extend it with `keep-alive RESERVATION`. `--idle always` keeps it until someone closes the reservation, so use it when you expect to come back over a long period, and close it when the work is done.
 
 Show progress with `offstage desktop progress SESSION --completed 2 --total 5` when the total is known. Task names appear on the user's screen, so keep them short and free of private data.
 
@@ -103,6 +104,20 @@ offstage desktop bind "$SESSION"
 
 The window leaves the user's screen and returns on close, so tell them first. It belongs to an app the user is running, and the focus guard does not hold that app back. `--screen s1` uses an idle standing display in place of `--width` and `--height`.
 
+## Find a free display
+
+`offstage desktop list` returns every connected display in `displays`:
+
+```json
+{"screen": "s4", "kind": "spare", "state": "free", "width": 1400, "height": 1000, "freeFor": 35, "removedIn": 565, "open": {"width": 1400, "height": 1000}}
+{"screen": "s2", "kind": "standing", "state": "free", "width": 1512, "height": 982, "createdBy": "agent", "freeFor": 840, "open": {"screen": "s2"}}
+```
+
+- `state` is `free`, `busy` or `reserved`. Only a `free` display has `open`, the arguments for `desktop open` that take it.
+- A `spare` is left from a finished task. `reserve` can take it too, with the same width and height. Nobody else is waiting for it.
+- A `standing` display stays until someone removes it. Take one with `createdBy: agent` when it fits and has been free for a minute or more. Another agent may be about to use a newer one. Leave those with `createdBy: user` unless the user tells you to use them. `reserve` and `--strict` cannot use standing displays.
+- If nothing free fits, open a new one. Up to `maxSessions` task displays can be connected.
+
 ## Input and capture
 
 Every call after `open` or `acquire` takes the session id. Read `windows SESSION` for the current `target` and pass it with `--target`.
@@ -117,7 +132,9 @@ Every call after `open` or `acquire` takes the session id. Read `windows SESSION
 
 Up to 16 displays can be connected at once. Requests that arrive together wait their turn, and running tasks continue while a display connects.
 
-The default lease is 90 seconds. Send `heartbeat` during waits. When it runs out, input pauses and cleanup starts 30 seconds later.
+The default lease is 90 seconds. Send `heartbeat` during waits. When it runs out, input pauses and `status` reports `HEARTBEAT_EXPIRED`. The app stays open for another 10 minutes. Run `resume` and read `windows` to continue. After that Offstage closes the app.
+
+After `close` the display stays connected for 10 minutes, unless the user chose otherwise, and the next task of the same size takes it. So close each task when it ends, and use the same `--width` and `--height` for related tasks.
 
 If a window hides and returns, its old `target` is dead. Read `windows` again. Around a planned hide use `suspend-window` and then `rebind --window ID`, with `--previous OLD_ID` if the app made a new window. Wrap actions sent through another channel that may hide the window in `begin-action --target REF --may-hide` and `end-action --id REQUEST_ID`.
 
@@ -155,7 +172,7 @@ offstage stop                                 # {"output": "/…/….mp4", "seco
 - Tell the user before you record a window they are looking at. It leaves their screen and returns afterwards. Do not record windows that show secrets unless they ask.
 - Only ego lite draws an agent pointer. In other apps the video shows none unless your tool draws it.
 
-**Several windows in one video.** Arrange them on a standing display before you start:
+**Several windows in one video.** Arrange them on a standing display before you start. A standing display is never removed on its own, so remove the one you created, and check `offstage desktop list` for a free one first:
 
 ```bash
 offstage screen create -s laptop                                  # {"screen": {"id": "s1", "origin": [x, y], …}}

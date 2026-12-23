@@ -21,7 +21,9 @@ extension DesktopOverview {
         switch reason {
         case "PEER_EXIT": return L("等待应用退出","Waiting for the app to quit")
         case "PAUSED","MANUAL": return L("等待交还","Waiting for handback")
-        case "HEARTBEAT_EXPIRED": return L("Agent 已断开，等待清理","Agent disconnected. Awaiting cleanup.")
+        case "HEARTBEAT_EXPIRED":
+            guard let minutesLeft, minutesLeft > 0 else { return L("Agent 没有回应，马上结束","No response. Ending shortly.") }
+            return L("Agent 没有回应，\(minutesLeft) 分钟后结束","No response. Ends in \(minutesLeft) min.")
         case "STILL_RUNNING","APP_STILL_OPEN": return L("应用还开着，可能有文稿没存","The app is still open. It may have an unsaved document.")
         case "FOCUS_MISMATCH": return L("窗口焦点已变，请核对目标","Focus changed. Review the target.")
         case "OCCLUDED": return L("目标位置被遮挡","The target is covered.")

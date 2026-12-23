@@ -67,6 +67,14 @@ struct DesktopTests {
         #expect(again.code == "NO_RECOVERY")
     }
 
+    @Test @MainActor func minutesLeftRoundUpAndStopAtZero() {
+        #expect(Recorder.minutes(.seconds(540)) == 9)
+        #expect(Recorder.minutes(.seconds(541)) == 10)
+        #expect(Recorder.minutes(.seconds(1)) == 1)
+        #expect(Recorder.minutes(.zero) == 0)
+        #expect(Recorder.minutes(.seconds(-20)) == 0)
+    }
+
     @Test func budgetReservesBeforeAllocating() throws {
         let ids = (0..<17).map { _ in UUID() }
         var b = DesktopBudget()

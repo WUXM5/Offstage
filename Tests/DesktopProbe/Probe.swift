@@ -14,6 +14,7 @@ struct Command: Decodable {
     var key: UInt16?
     var moving: Bool?
     var banners: Bool?
+    var seconds: Double?
 }
 
 func report(_ data: Report) {
@@ -164,6 +165,8 @@ enum DesktopProbe {
             guard inGuest(), !FileManager.default.fileExists(atPath: Control.socketPath) else { exit(3) }
             app.setActivationPolicy(.prohibited)
             let service = DesktopService(recorder: display.recorder)
+            // Most cases check what is left after the last task.
+            display.recorder.spareLife = .zero
             desktops = service
             let listener = ControlServer { request in
                 guard request.cmd == "desktop", let command = request.desktop else { return ControlResponse(ok: false) }
@@ -196,6 +199,12 @@ enum DesktopProbe {
                             case "loan":
                                 let screen = try await display.recorder.createScreen(width: 1024, height: 768)
                                 report(["screen":screen.id])
+                            case "spareLife":
+                                display.recorder.spareLife = .seconds(command.seconds ?? 0)
+                                report(["done":true])
+                            case "patience":
+                                desktops?.patience = command.seconds ?? 600
+                                report(["done":true])
                             case "inventory":
                                 report(["screens":display.recorder.screens.map(\.id)])
                             case "removeLoan":

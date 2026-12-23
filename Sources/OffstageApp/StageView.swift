@@ -209,6 +209,7 @@ private struct Rail: View {
                 }
                 .onChange(of: state.current, initial: true) { if let id = state.current { reader.scrollTo(id) } }
             }
+            if let spare = m.spare { SpareRow(spare: spare, gap: Theme.rail).padding(.leading, 24).padding(.trailing, 20).padding(.top, 6) }
             Menu {
                 ForEach(AppModel.screenSizes, id: \.self) { size in
                     Button { state.create(size: size) } label: {
@@ -282,6 +283,41 @@ struct ScreenCard: View {
         case .dim: return dot("pause.fill", Theme.text, Theme.fill2, m.managed(id)?.stateLabel ?? "")
         default: return nil
         }
+    }
+}
+
+/// 任务结束后留着的空屏：一摞小黑屏，还剩多久撤掉。侧栏和菜单栏面板用同一行。
+struct SpareRow: View {
+    @EnvironmentObject private var m: AppModel
+    let spare: SpareDisplays
+    var titled = false
+    let gap: Color
+
+    private var when: String {
+        guard let minutes = spare.minutes else { return "" }
+        // The sidebar is too narrow for the longer English line.
+        if !titled { return minutes == 0 ? L("马上撤掉", "Removing…") : L("\(minutes) 分钟后撤掉", "\(minutes) min left") }
+        return minutes == 0 ? L("马上撤掉", "Removed shortly") : L("\(minutes) 分钟后撤掉", "Removed in \(minutes) min")
+    }
+
+    var body: some View {
+        let shown = min(spare.count, 3)
+        HStack(spacing: 9) {
+            ZStack(alignment: .bottomLeading) {
+                ForEach((0..<shown).reversed(), id: \.self) { i in
+                    RoundedRectangle(cornerRadius: 3).fill(LinearGradient(colors: [Theme.dyn(0x4A5F80, 0x7D96BC), Theme.dyn(0x1A2536, 0x42546F)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 22, height: 14).padding(1.5).background(gap, in: RoundedRectangle(cornerRadius: 4.5))
+                        .offset(x: CGFloat(i) * 4, y: CGFloat(i) * 3)
+                }
+            }
+            .frame(width: 25 + CGFloat(shown - 1) * 4, height: 17 + CGFloat(shown - 1) * 3, alignment: .topLeading).padding(-1.5)
+            if titled { Text(spare.count == 1 ? L("空屏", "Spare display") : L("空屏", "Spare displays")).fontWeight(.semibold) }
+            Text(when).font(.system(size: 12)).monospacedDigit().foregroundStyle(Theme.text2).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            Key(symbol: "xmark", kind: .small, label: L("现在撤掉", "Remove now"), id: "spare.remove") { m.removeSpares() }.disabled(m.busy)
+        }
+        .frame(minHeight: 24)
+        .help(L("\(spare.count) 块空屏，下个任务直接用", spare.count == 1 ? "1 spare display. The next task reuses it." : "\(spare.count) spare displays. The next task reuses them."))
+        .accessibilityElement(children: .contain).accessibilityIdentifier("spare")
     }
 }
 

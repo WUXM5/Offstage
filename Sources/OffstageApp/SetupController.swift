@@ -126,7 +126,7 @@ final class SetupController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func reopen(_ url: URL) {
-        guard model.recorder.idle, !model.desktops.busy, !model.busy, model.tasks.isEmpty else {
+        guard model.recorder.restful, !model.desktops.busy, !model.busy, model.tasks.isEmpty else {
             message = L("请先结束任务、录制并移除虚拟屏。","Finish tasks and recordings and remove displays before restarting.")
             return
         }
