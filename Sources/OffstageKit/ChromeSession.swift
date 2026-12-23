@@ -37,6 +37,14 @@ final class ChromeSession {
                       width: size.width, height: size.height)
     }
 
+    /// Variables handed to Chrome. The return type is declared on purpose: strdup takes an optional,
+    /// so in one chained expression Swift infers String? elements and a missing variable
+    /// (LANG is unset in every app started from Finder or at login) reaches strdup as nil.
+    static func environment(_ all: [String: String]) -> [String] {
+        ["HOME", "TMPDIR", "USER", "LOGNAME", "PATH", "LANG", "__CF_USER_TEXT_ENCODING"]
+            .compactMap { key in all[key].map { "\(key)=\($0)" } }
+    }
+
     init(executable: URL, profile: URL, frame: CGRect) throws {
         var pair = [Int32](repeating: -1, count: 2)
         let failure = DesktopError("BROWSER_PIPE_FAILED")
@@ -72,9 +80,7 @@ final class ChromeSession {
                     "--window-position=\(Int(frame.minX)),\(Int(frame.minY))",
                     "--window-size=\(Int(frame.width)),\(Int(frame.height))"]
         var argv = args.map { strdup($0) } + [nil]
-        let environment = ProcessInfo.processInfo.environment
-        let keys = ["HOME", "TMPDIR", "USER", "LOGNAME", "PATH", "LANG", "__CF_USER_TEXT_ENCODING"]
-        var envp = keys.compactMap { key in environment[key].map { "\(key)=\($0)" } }.map { strdup($0) } + [nil]
+        var envp = Self.environment(ProcessInfo.processInfo.environment).map { strdup($0) } + [nil]
         defer { for ptr in argv + envp { free(ptr) } }
         var childPID: pid_t = 0
         guard argv.dropLast().allSatisfy({ $0 != nil }),

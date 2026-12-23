@@ -75,6 +75,18 @@ struct BackgroundTests {
         #expect(w.globalFrame(w.usable) == w.workArea.cgRect)
     }
 
+    /// Apps started from Finder or at login have no LANG. A missing variable must not stop Chrome.
+    @Test func startsWithoutOptionalVariables() throws {
+        #expect(ChromeSession.environment(["HOME": "/h", "PATH": "/b"]) == ["HOME=/h", "PATH=/b"])
+        let lang = getenv("LANG").map { String(cString: $0) }
+        unsetenv("LANG")
+        defer { if let lang { setenv("LANG", lang, 1) } }
+        let session = try ChromeSession(executable: URL(fileURLWithPath: "/usr/bin/yes"),
+                                        profile: FileManager.default.temporaryDirectory,
+                                        frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        kill(session.pid, SIGKILL)
+    }
+
     @Test func browserConstraintsAndRouting() throws {
         #expect(try ChromeSession.url([:]) == "about:blank")
         #expect(try ChromeSession.url(["url":"https://example.org/a"]) == "https://example.org/a")

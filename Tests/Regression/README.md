@@ -17,8 +17,9 @@ node Tests/Regression/isolation.ts .build/release corner
 node Tests/Regression/isolation.ts .build/release shutdown
 node Tests/Regression/isolation.ts .build/release reuse /System/Applications/Calculator.app
 node Tests/Regression/isolation.ts .build/release reuse /System/Applications/TextEdit.app
-# Optional when the guest has a supported Chrome build
-node Tests/Regression/isolation.ts .build/release reuse "/Applications/Google Chrome.app"
+# Needs a supported Chrome build. Run it before every release, without LANG, as macOS starts apps.
+env -u LANG node Tests/Regression/isolation.ts .build/release launch "/Applications/Google Chrome.app"
+env -u LANG node Tests/Regression/isolation.ts .build/release reuse "/Applications/Google Chrome.app"
 ```
 
 For banner and focus tests, run the installed build in a disposable VM with permissions and setup complete and no active tasks. In Settings → Agent, turn **Tell me when a task starts** on for the first command and off for the second. Both generate foreground keystrokes, pointer movements and drags. The tests check the active app, input delivery, actual banner windows and sampled pixels in the foreground fixture.
