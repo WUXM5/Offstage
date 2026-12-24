@@ -16,7 +16,6 @@ package final class DesktopService {
     var sessions: [UUID: DesktopSession] = [:]
     var reservations: [UUID: DesktopReservation] = [:]
     var lastTransition: DesktopValue?
-    var budget: DesktopBudget { recorder.desktopBudget }
     private var allocating = false
     /// While displays connect, disconnect or move, new commands wait. Those
     /// under way finish first.
@@ -34,7 +33,7 @@ package final class DesktopService {
     private var openIDs = Set<String>()
     package var onChange: (() -> Void)?
     var now: Double { ProcessInfo.processInfo.systemUptime }
-    package var busy: Bool { allocating || budget.reservations.count > recorder.parkedTasks }
+    package var busy: Bool { allocating || recorder.desktopsInUse }
     /// An agent may think for minutes or lose its connection. Its app stays
     /// open that long after the lease ends, so that the agent can resume.
     package var patience: TimeInterval = 600
@@ -333,10 +332,9 @@ package final class DesktopService {
                 response.credential = s.owner
             case "list":
                 response.desktop = ["sessions": .array(sessions.values.filter { $0.endedAt == nil }.map { .object($0.summary(privateDetails: false)) }),
-                                    "maxSessions": .int(DesktopBudget.slots), "maxPixels": .int(DesktopBudget.maximumPixels),
                                     "displays": .array(displays), "parked": .array(recorder.parkedDisplays.map(DesktopValue.string)),
                                     "reservations": .array(reservations.values.map { .object($0.summary(now: now, privateDetails: false)) }),
-                                    "pixels": .int(budget.reservations.values.reduce(0, +))]
+                                    "pixels": .int(recorder.desktopPixels)]
                 response.desktop?["lastTransition"] = lastTransition
             case "recovery":
                 response.desktop = ["pending": .array(try store.load().filter { sessions[$0.session] == nil }.map {
@@ -474,7 +472,6 @@ package final class DesktopService {
         default: executable = nil
         }
         guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { throw DesktopError("PERMISSION_REQUIRED") }
-        try recorder.checkCapacity(id,loan:loan,width:width,height:height)
         try cmd.validate(now: Date().timeIntervalSince1970)
         let existing = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
         let opened = Date()

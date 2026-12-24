@@ -161,7 +161,8 @@ public final class ControlServer: @unchecked Sendable {
         guard lstat(path, &identity) == 0 else { throw DesktopError("INVALID_SOCKET") }
         endpoint = (path, identity.st_dev, identity.st_ino)
         chmod(path, 0o600)
-        listen(fd, 16)
+        // 排不进队的连接会被拒，命令行就以为 Offstage 没开。很多任务一起来时 16 个不够
+        listen(fd, SOMAXCONN)
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global())
         let listening = fd
         src.setCancelHandler { close(listening) }

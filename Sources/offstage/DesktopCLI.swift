@@ -29,7 +29,7 @@ final class DesktopCLI {
       Chrome 的 launch 和 new-window 可带 [--url 网址] [--x X --y Y --width W --height H]。新窗口需 --follow。
       任务启动的应用不会到前台，也拿不到键盘，status 的 focusGuard 为 active 时生效。
       应用自己新开的窗口（弹窗、另一个 Profile、第二个文稿）会放到任务的虚拟屏，加 --follow 才能操作。放不进来才暂停。
-      一个会话只管一个进程和它的子进程。最多同时 16 块虚拟屏，同时申请会排队。
+      一个会话只管一个进程和它的子进程。虚拟屏数量不设上限，同时申请会排队。开得越多，接入和撤走越慢。
       list 列出每块屏：state 为 free 的空着，open 是用上它的参数。有空闲的先用，再考虑新开。
       任务结束后屏默认留 10 分钟，同尺寸的下个任务直接用。超过 --ttl 没有消息会暂停，应用再留 10 分钟，可用 resume 继续。
       suspend-window --target 引用，rebind --window 窗口号 [--previous 旧窗口号]，恢复后读取新引用。
@@ -58,7 +58,7 @@ final class DesktopCLI {
       Chrome launch and new-window take [--url URL] [--x X --y Y --width W --height H]. new-window requires --follow.
       Apps a task starts can't take the front or the keyboard while status reports focusGuard active.
       Windows the app opens itself (a popup, another profile, a second document) go to the task's display. Use --follow to control them. Control pauses only if one won't stay there.
-      A session covers one process and its children. Up to 16 displays at once. Requests that arrive together wait their turn.
+      A session covers one process and its children. There is no limit on displays, but the more there are, the longer it takes to connect or remove one. Requests that arrive together wait their turn.
       list shows every display. A free one has state free, and open holds the arguments that take it. Use one before opening another.
       A display stays for 10 minutes after its task by default, for the next task of the same size. After --ttl without a command the task pauses. Its app stays open for 10 more minutes, and resume continues.
       suspend-window --target REF, rebind --window ID [--previous OLD_ID]. Read a fresh reference after a return.
@@ -145,8 +145,10 @@ final class DesktopCLI {
             grant = try read(id)
         }
         if creates && !memoryOnly { _ = try url(UUID().uuidString) }
+        // Displays connect one at a time, so a request can wait behind many others. The client gives up after 180 s.
+        let patience: Double = creates ? 170 : 60
         let command = DesktopRequest(op, session:id, credential:grant?.secret, generation:input["generation"]?.integer ?? grant?.generation,
-            request:input["request"]?.text ?? UUID().uuidString, deadline:input["deadline"]?.double ?? Date().timeIntervalSince1970 + 60,
+            request:input["request"]?.text ?? UUID().uuidString, deadline:input["deadline"]?.double ?? Date().timeIntervalSince1970 + patience,
             args:input["args"]?.fields ?? [:])
         try command.validate(now: Date().timeIntervalSince1970)
         var req = ControlRequest(cmd:"desktop")

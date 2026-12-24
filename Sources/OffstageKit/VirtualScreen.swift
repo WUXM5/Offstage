@@ -27,7 +27,6 @@ public final class VirtualScreen {
         if agent, let last = Self.changed { try await Task.sleep(until: last + .seconds(1)) }
         let before = Self.origins()
         let number = (1...).first { n in !Self.live.allObjects.contains { $0.agent == agent && $0.number == n } }!
-        if agent && number > DesktopBudget.slots { throw DesktopError("DISPLAY_BUDGET") }
         self.number = number
         self.agent = agent
         self.isolatedTrial = isolatedTrial || agent
@@ -39,7 +38,8 @@ public final class VirtualScreen {
         let used = Set(before.keys.map { CGDisplaySerialNumber($0) })
         // The OS can restore a user's hidden windows on a familiar display.
         // Never borrow the identity of a normal recording screen for an isolated test.
-        let identity = (agent ? 0x56450000 : 0x56460000) + layout.identity(at: spot)
+        // 0.8.2 以前用 0x5645、0x5646 开头，其中可能有被小屏弄坏的（见 Recorder.makeStage），所以换了开头。
+        let identity = (agent ? 0x56470000 : 0x56480000) + layout.identity(at: spot)
         let serial = isolatedTrial ? 0x56445030 : (identity...).first { !used.contains($0) }!
         let group = Self.group(before.keys, adding: [0x7664, serial, UInt32(w), UInt32(h)])
         let start = Self.arranged.contains(group) ? nil : layout.arrival(for: size, main: CGDisplayBounds(CGMainDisplayID()))
@@ -78,9 +78,10 @@ public final class VirtualScreen {
             throw failed
         }
         Self.refreshFence()
-        guard await waitUntil(5, { CGDisplayBounds(id).width > 0 }) else {
+        // 没上线的屏也报得出大小，不能拿大小判断
+        guard await waitUntil(5, { CGDisplayIsOnline(id) != 0 && CGDisplayBounds(id).width > 0 }) else {
             remove()
-            throw OffstageError(L("虚拟显示器没有上线", "The virtual display did not come online"))
+            throw DesktopError("DISPLAY_BUDGET")
         }
         if let start {
             // 等应用自己先收到新屏再改，不然改的时候堵着主线程，窗口服务等不到回话，整台机器跟着卡。

@@ -112,10 +112,9 @@ public final class Recorder {
     private var sessions: [Session] = [] { didSet { onChange?() } }
     private var stages: [Stage] = [] { didSet { onChange?() } }
     private var agentProcesses: [pid_t: UUID] = [:]
-    private(set) var desktopBudget = DesktopBudget()
     var parkedDisplays: [String] { stages.filter(\.parked).map(\.id) }
-    /// 其中占着任务名额的。录制屏和常驻屏留下的不占
-    var parkedTasks: Int { stages.count { $0.parked && $0.agent != nil } }
+    /// 任务用着的屏和任务留下的空屏一共多少像素，按 2 倍算，带菜单栏那一条
+    var desktopPixels: Int { stages.filter { $0.agent != nil }.reduce(0) { $0 + Int($1.size.width) * Int($1.size.height + 80) * 4 } }
     /// 接上或撤掉屏幕前后各调一次：正在跑的会话先停手，等屏幕稳了再接着做
     var beforeDisplayChange: (() async -> Void)?
     var afterDisplayChange: (() async -> Void)?
@@ -584,26 +583,9 @@ public final class Recorder {
         }
     }
 
-    func checkCapacity(_ owner: UUID, loan: String?, width: Int, height: Int) throws {
-        var proposed = desktopBudget
-        let previous = loan == nil ? vacantDesktop(width:width,height:height)?.agent : nil
-        // Other parked displays can be disconnected to make room.
-        for stage in removable(stages.filter(\.parked)) where stage.agent != previous { stage.agent.map { proposed.release($0) } }
-        try proposed.reserve(owner,width:width,height:height,replacing:previous)
-    }
-
     func reserveDesktop(_ owner: UUID, loan: String?, width: Int, height: Int) async throws -> String {
         try await exclusive(displays: true) {
             let candidate = loan == nil ? self.vacantDesktop(width:width,height:height) : nil
-            var proposed = self.desktopBudget
-            do { try proposed.reserve(owner,width:width,height:height,replacing:candidate?.agent) }
-            catch {
-                let idle = self.stages.filter { $0.parked && $0 !== candidate }
-                guard !idle.isEmpty else { throw error }
-                try await self.disconnect(idle)
-                proposed = self.desktopBudget
-                try proposed.reserve(owner,width:width,height:height,replacing:candidate?.agent)
-            }
             let stage: Stage
             if let loan {
                 stage = try self.screen(loan)
@@ -613,7 +595,14 @@ public final class Recorder {
             } else if let candidate {
                 stage = candidate
             } else {
-                stage = try await self.makeStage(width:width,height:height,temporary:false,agent:owner)
+                do { stage = try await self.makeStage(width:width,height:height,temporary:false,agent:owner) }
+                catch let error as DesktopError where error.code == "DISPLAY_BUDGET" {
+                    // 数量由 macOS 说了算。接不上时先撤掉空着的，再试一次
+                    let idle = self.removable(self.stages.filter(\.parked))
+                    guard !idle.isEmpty else { throw error }
+                    try await self.disconnect(idle)
+                    stage = try await self.makeStage(width:width,height:height,temporary:false,agent:owner)
+                }
             }
             if loan != nil || candidate != nil {
                 try PointerFence.start(required: true)
@@ -623,7 +612,6 @@ public final class Recorder {
             stage.agent = owner
             stage.parkedSince = nil
             stage.leaving = false
-            self.desktopBudget = proposed
             self.onChange?()
             return stage.id
         }
@@ -631,14 +619,13 @@ public final class Recorder {
 
     // Disconnecting even a nonadjacent display can relocate other windows on
     // macOS. Park empty task displays until no active task depends on the
-    // current topology. They still count against both budgets while parked.
+    // current topology.
     func returnDesktop(_ id: String, owner: UUID, borrowed: Bool) async throws {
         try await exclusive {
             guard let stage = self.stages.first(where: { $0.id == id && $0.agent == owner }) else { throw DesktopError("STALE_TARGET") }
             if borrowed {
                 stage.agent = nil
                 stage.emptySince = .now
-                self.desktopBudget.release(owner)
             } else { stage.parkedSince = .now }
             self.onChange?()
             guard self.spareLife == .zero, !self.desktopsInUse else { return }
@@ -651,7 +638,7 @@ public final class Recorder {
     public var spareLife: Duration? = .seconds(600)
     /// 界面上写的「几块、还剩几分钟」，由任务服务定时更新
     public private(set) var spare: SpareDisplays?
-    private var desktopsInUse: Bool { stages.contains { $0.agent != nil && !$0.parked } }
+    var desktopsInUse: Bool { stages.contains { $0.agent != nil && !$0.parked } }
     // Removing one display can still move the windows of other tasks.
     private var currentLife: Duration? { spareLife == .zero && desktopsInUse ? .seconds(600) : spareLife }
     /// 还留多久，nil 是一直留着。前面有等着撤的，这块空出来就跟它一起撤
@@ -727,10 +714,7 @@ public final class Recorder {
         let others = trackWindows(except: idle.map(\.display.bounds), ending: owner)
         // Disconnect them together, so that every app adapts once.
         for item in idle where item.placed.isEmpty { item.display.remove() }
-        for item in idle {
-            await remove(item)
-            if let id = item.agent { desktopBudget.release(id) }
-        }
+        for item in idle { await remove(item) }
         let live = Set(NSScreen.screens.compactMap {
             $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32
         })
@@ -851,8 +835,9 @@ public final class Recorder {
 
     private func makeStage(width: Int, height: Int, temporary: Bool, isolatedTrial: Bool = false, agent: UUID? = nil) async throws -> Stage {
         let others = isolatedTrial ? DisplacedWindows([:]) : trackWindows()
-        // 虚拟屏比画面高 80 点，留给它自己的菜单栏
-        let display = try await VirtualScreen(width: width, height: height + 80, isolatedTrial: isolatedTrial, agent: agent != nil)
+        // 虚拟屏比画面高 80 点，留给它自己的菜单栏。小于 800 × 600 的屏 macOS 不给 2 倍画面。再小（640 × 400 以下）就不当桌面用，
+        // 还会记住这块屏的身份，下次在同一个位置接正常大小的也上不了线（2026-12-24 虚拟机实测）
+        let display = try await VirtualScreen(width: max(width, 800), height: max(height + 80, 600), isolatedTrial: isolatedTrial, agent: agent != nil)
         let bar = await display.menuBarHeight()
         // 应用自己开的窗口，系统贴着虚拟屏朝主屏的那条边放。虚拟屏在主屏上方时画面要贴底，窗口才落在画面里
         let above = display.bounds.maxY <= CGDisplayBounds(CGMainDisplayID()).minY

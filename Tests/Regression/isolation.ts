@@ -30,7 +30,7 @@ type Reply = {
 	area: Rect; idle: string; idleRemaining: number | null; ttl: number; removalDeferred: boolean;
 	attachment: { stage: string; waitedMs: number; attempts: number }; incident: { helper: boolean; physical: boolean; pid: number; type: string };
 	focusGuard: string; returnedWindows?: { window: number; elapsedMs: number; from: Rect }[];
-	parked: string[]; maxSessions: number;
+	parked: string[];
 	displays: { screen: string; kind: string; state: string; width: number; height: number; createdBy?: string; task?: string; removedIn?: number; open?: object }[];
 	receipt: { id: string }; transition: { movedWindows: number; physicalLayoutChanged: boolean; topologyChanged: boolean };
 	capture: string; pixelWidth: number; closed: boolean; reusable: boolean; adapter: string; supported: boolean;
@@ -408,9 +408,12 @@ async function spares(service: Probe) {
 	log("lost", { resumed: true });
 }
 
-/** Every slot at once. */
+/** Twenty displays at once, after one that is smaller than macOS accepts for a desktop. */
 async function many() {
-	const limit = rpc("list").maxSessions;
+	const limit = 20;
+	const small = rpc("open", undefined, { task: "small", executable: tool, width: 320, height: 240 });
+	assert.deepEqual([small.area.width, small.area.height, small.workspace.scale], [320, 240, 2]);
+	assert(rpc("close", small.session).closed);
 	const open: Reply[] = [];
 	try {
 		for (let i = 0; i < limit; i++) {
@@ -418,7 +421,6 @@ async function many() {
 			open.push(rpc("open", undefined, { task: "slot " + (i + 1), executable: tool, ...area }));
 			log("connected", { slot: i + 1, ms: Date.now() - at, bounds: open[i].workspace.bounds });
 		}
-		rpc("open", undefined, { task: "one too many", executable: tool, width: 320, height: 240 }, "DISPLAY_BUDGET");
 		const all = open.map(s => rpc("status", s.session));
 		for (const s of all) assert.equal(s.state, "running", s.task + " " + s.reason);
 		for (const [i, s] of all.entries()) for (const other of all.slice(i + 1)) {

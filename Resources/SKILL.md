@@ -116,7 +116,7 @@ The window leaves the user's screen and returns on close, so tell them first. It
 - `state` is `free`, `busy` or `reserved`. Only a `free` display has `open`, the arguments for `desktop open` that take it.
 - A `spare` is left from a finished task. `reserve` can take it too, with the same width and height. Nobody else is waiting for it. Without `removedIn` it has no set end, either because the user keeps spares or because a display attached after it is still needed.
 - A `standing` display stays until someone removes it. Take one with `createdBy: agent` when it fits and has been free for a minute or more. Another agent may be about to use a newer one. Leave those with `createdBy: user` unless the user tells you to use them. `reserve` and `--strict` cannot use standing displays.
-- If nothing free fits, open a new one. Up to `maxSessions` task displays can be connected.
+- If nothing free fits, open a new one.
 
 ## Input and capture
 
@@ -130,7 +130,7 @@ Every call after `open` or `acquire` takes the session id. Read `windows SESSION
 - **Observe again** after each action, after a layout change, and when a capture is older than 10 seconds.
 - **Live frames.** `subscribe`, `frame --after INDEX` and `unsubscribe` give JPEG previews. `record [--cursor]` and `stop-recording` save a video of the task. Neither suits pixel assertions.
 
-Up to 16 displays can be connected at once. Requests that arrive together wait their turn, and running tasks continue while a display connects.
+Offstage does not limit the number of displays. The more there are, the longer it takes to connect or remove one, and the user's typing can stall meanwhile. So use a free display first, and close each task when it ends. Requests that arrive together wait their turn, and running tasks continue while a display connects.
 
 The default lease is 90 seconds. Send `heartbeat` during waits. When it runs out, input pauses and `status` reports `HEARTBEAT_EXPIRED`. The app stays open for another 10 minutes. Run `resume` and read `windows` to continue. After that Offstage closes the app.
 
@@ -146,7 +146,7 @@ If a window hides and returns, its old `target` is dead. Read `windows` again. A
 | `ISOLATION_BREACH` | The app took the front or the keyboard, or the user's pointer entered the display. `status` says which in `incident`. Stop the app and tell the user |
 | `WINDOW_ESCAPED` | The app kept moving a window off the display. Stop the app, read `status`, tell the user what may have shown on their screen |
 | `DISPLAY_CHANGED` | The task's display is gone. Close the session and open a new one |
-| `DISPLAY_BUDGET` | 16 displays are in use. Close yours first, or wait |
+| `DISPLAY_BUDGET` | macOS did not connect another display. Close the ones you no longer need, then retry |
 | `UNSAFE_DIALOG` | Check the app's dialog. Do not send input past it or open a second session |
 | `STALE_TARGET`, `STALE_CAPTURE`, `WINDOW_UNAVAILABLE` | Read `windows` and capture again |
 | `CONTROL_REVOKED`, or the user paused or took over | Wait until they choose **Hand back** in the Offstage window, then read `status` |

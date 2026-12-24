@@ -125,7 +125,7 @@ package struct DesktopError: LocalizedError, Equatable {
         case "STALE_CAPTURE", "STALE_TARGET": return L("目标或画面已失效，请重新观察。", "The target or image expired. Observe again.")
         case "FOCUS_MISMATCH": return L("键盘焦点与目标窗口不一致。", "The target window does not have keyboard focus.")
         case "NOT_POSITIONED": return L("请先移动虚拟指针。", "Position the virtual pointer first.")
-        case "DISPLAY_BUDGET": return L("虚拟桌面数量或像素总量已达上限。", "The display or pixel budget has been reached.")
+        case "DISPLAY_BUDGET": return L("macOS 没有接上新的虚拟屏，可能是接得太多了。先关掉用完的再试。", "macOS did not connect another virtual display. Too many may be connected. Close the ones you no longer need and retry.")
         case "ISOLATION_BREACH": return L("任务应用抢到了前台或键盘，或鼠标进了虚拟屏，已暂停。", "Paused. The task's app took the front or the keyboard, or the pointer entered its display.")
         case "CLEANUP_PENDING": return L("仍有待处理的资源，请检查恢复记录。", "Some resources still need attention. Check recovery records.")
         case "DISPLAY_CHANGED": return L("屏幕配置已变，输入已暂停。", "Display configuration changed. Input is paused.")
@@ -172,25 +172,6 @@ extension CGRect {
     var desktopValue: DesktopValue {
         .object(["x": .number(minX), "y": .number(minY), "width": .number(width), "height": .number(height)])
     }
-}
-
-struct DesktopBudget {
-    static let slots = 16
-    /// Every slot at 1920 × 1080 points, menu bar and Retina scale included.
-    static let maximumPixels = slots * 1920 * (1080 + 80) * 4
-    private(set) var reservations: [UUID: Int] = [:]
-    mutating func reserve(_ id: UUID, width: Int, height: Int, replacing old: UUID? = nil) throws {
-        guard (320...4096).contains(width), (240...2560).contains(height) else { throw DesktopError("INVALID_SIZE") }
-        let pixels = width * (height + 80) * 4
-        if let old {
-            guard reservations[old] == pixels, reservations[id] == nil else { throw DesktopError("DISPLAY_BUDGET") }
-            reservations[old] = nil
-        }
-        guard reservations[id] == nil, reservations.count < Self.slots,
-              reservations.values.reduce(0, +) + pixels <= Self.maximumPixels else { throw DesktopError("DISPLAY_BUDGET") }
-        reservations[id] = pixels
-    }
-    mutating func release(_ id: UUID) { reservations[id] = nil }
 }
 
 struct ImageTicket {
