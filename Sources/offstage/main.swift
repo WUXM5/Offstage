@@ -8,7 +8,7 @@ offstage：在独立虚拟桌面上运行后台任务、管理窗口和录屏
   offstage desktop help           后台启动预检、跨应用复用常驻屏、鼠标边界保护、输入、取图和恢复
   offstage mcp                    仅通过标准输入输出提供桌面工具
   offstage list [--app 名字]      可以录的窗口；ego lite 在运行时还有它的任务空间
-  offstage start <录谁> [-o 输出.mp4] [-s laptop|宽x高] [-r 60] [-t 秒] [--cursor] [--audio] [--codec h264|hevc] [--scale 1|2]
+  offstage start <录谁> [-o 输出.mp4] [-s laptop|宽x高] [-r 60] [-t 秒] [--cursor] [--audio] [--codec h264|hevc] [--scale 1|2] [--background 背景]
   offstage stop [--id r1]         停止，返回视频路径、时长、大小；同时录着几段时要写 --id
   offstage status [--no-launch]   在录的各段、常驻的虚拟屏。--no-launch 只检查运行中的应用
 
@@ -21,10 +21,13 @@ offstage：在独立虚拟桌面上运行后台任务、管理窗口和录屏
 符合的窗口不止一个时报错并列出候选，不会替你挑。
 
 常驻虚拟屏（创建时不录制，停录后仍保留，移除时放回窗口）：
-  offstage screen create [-s laptop|宽x高]                 建一块常驻的虚拟屏，返回 id 和画面左上角的全局坐标
+  offstage screen create [-s laptop|宽x高] [--background 背景]  建一块常驻的虚拟屏，返回 id 和画面左上角的全局坐标
   offstage screen place s1 <哪个窗口> [--frame x,y,宽,高]   把窗口摆上去（相对画面左上角，点）；不写 --frame 就占满
+  offstage screen background s1 背景                       换背景
   offstage screen remove s1                               移除，上面的窗口放回原处
   offstage screen list
+
+背景可以是 #RRGGBB、一张图片（铺满画面，多出的裁掉）或 default（和主屏一样，默认）。只影响这块虚拟屏，不改系统壁纸。
 
 在 Offstage 主窗口里点「排列窗口」，可铺满单个窗口、左右分屏、平铺或还原布局。脚本用 --frame 指定位置。
 
@@ -42,7 +45,7 @@ offstage: run background tasks, manage windows and record on a dedicated virtual
   offstage desktop help           launch preflight, cross-app display reuse, pointer protection, input, capture and recovery
   offstage mcp                    serve desktop tools over stdio
   offstage list [--app NAME]      windows that can be recorded; ego lite task spaces too when ego lite is running
-  offstage start <what> [-o out.mp4] [-s laptop|WxH] [-r 60] [-t seconds] [--cursor] [--audio] [--codec h264|hevc] [--scale 1|2]
+  offstage start <what> [-o out.mp4] [-s laptop|WxH] [-r 60] [-t seconds] [--cursor] [--audio] [--codec h264|hevc] [--scale 1|2] [--background BG]
   offstage stop [--id r1]         stop; prints the video path, duration and size. --id is needed when several are running
   offstage status [--no-launch]   recordings and screens. --no-launch only checks the running app
 
@@ -55,10 +58,13 @@ What to record (pick one):
 If more than one window matches, the command fails and lists them; it never picks for you.
 
 Standing displays (create without recording, keep after stop, remove to return windows):
-  offstage screen create [-s laptop|WxH]                  make a standing virtual screen; prints its id and the global position of its top-left corner
+  offstage screen create [-s laptop|WxH] [--background BG] make a standing virtual screen; prints its id and the global position of its top-left corner
   offstage screen place s1 <a window> [--frame x,y,w,h]   put a window on it (points, from the top-left corner); fills the screen without --frame
+  offstage screen background s1 BG                        change its background
   offstage screen remove s1                               remove it and put its windows back
   offstage screen list
+
+BG is #RRGGBB, an image (it fills the screen and is cropped) or default (same as the main display, the default). It applies to that virtual screen only and leaves the system wallpaper alone.
 
 In the Offstage window, choose Arrange windows to fill, split, tile, or restore them. Use --frame for scripted placement.
 
@@ -98,15 +104,20 @@ var noLaunch = false
 var req = ControlRequest(cmd: cmd)
 var i = 1
 if cmd == "screen" {
-    guard args.count > 1, ["create", "place", "remove", "list"].contains(args[1]) else {
-        fail(L("offstage screen 后面要跟 create、place、remove 或 list", "offstage screen needs create, place, remove or list"))
+    guard args.count > 1, ["create", "place", "background", "remove", "list"].contains(args[1]) else {
+        fail(L("offstage screen 后面要跟 create、place、background、remove 或 list", "offstage screen needs create, place, background, remove or list"))
     }
     req.action = args[1]
     i = 2
-    if ["place", "remove"].contains(args[1]) {
+    if ["place", "background", "remove"].contains(args[1]) {
         guard args.count > 2, !args[2].hasPrefix("-") else { fail(L("要写虚拟屏的 id（比如 s1）", "Give the screen id (for example s1)")) }
         req.screen = args[2]
         i = 3
+    }
+    if args[1] == "background" {
+        guard args.count == 4 else { fail(L("要写背景：#RRGGBB、图片或 default", "Give a background: #RRGGBB, an image or default")) }
+        req.background = background(args[3])
+        i = 4
     }
 }
 
@@ -114,6 +125,10 @@ func value(_ flag: String) -> String {
     i += 1
     guard i < args.count else { fail(L("\(flag) 后面缺参数", "\(flag) needs a value")) }
     return args[i]
+}
+/// 图片可以写相对路径，App 那边只认绝对路径
+func background(_ text: String) -> String {
+    text == "default" || text.hasPrefix("#") ? text : URL(fileURLWithPath: (text as NSString).expandingTildeInPath).absoluteURL.standardizedFileURL.path
 }
 func int(_ flag: String) -> Int {
     guard let n = Int(value(flag)) else { fail(L("\(flag) 要是整数", "\(flag) must be a whole number")) }
@@ -143,6 +158,7 @@ while i < args.count {
     case "--scale": req.scale = int(a)
     case "--id": req.id = value(a)
     case "--frame": req.frame = value(a)
+    case "--background": req.background = background(value(a))
     default: fail(L("不认识的参数 \(a)", "Unknown option \(a)"))
     }
     i += 1

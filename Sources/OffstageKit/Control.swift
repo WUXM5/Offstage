@@ -14,7 +14,7 @@ public struct ControlRequest: Codable, Sendable {
     package var desktop: DesktopRequest?
     /// start、stop、status、list、screen
     public var cmd: String
-    /// cmd 是 screen 时：create、place、remove、list
+    /// cmd 是 screen 时：create、place、background、remove、list
     public var action: String?
     // 录谁
     public var windowId: Int?
@@ -38,6 +38,8 @@ public struct ControlRequest: Codable, Sendable {
     public var id: String?
     /// screen place：窗口在画面里的位置和大小，"x,y,宽,高"（点）
     public var frame: String?
+    /// 虚拟屏的背景：#RRGGBB、图片的绝对路径或 default
+    public var background: String?
 
     public init(cmd: String) { self.cmd = cmd }
 }

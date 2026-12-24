@@ -190,6 +190,8 @@ offstage stop
 offstage screen remove s1                                         # returns the windows. Leave displays the user created
 ```
 
+**Another background.** The space around the windows shows the user's wallpaper. To record something else there, pass `--background` to `screen create` or to `start`, or change a standing display with `offstage screen background s1 BG`. BG is a color such as `#1E6F5C`, an image file that fills the display, or `default` for the wallpaper. Give the window a `--frame` smaller than the display to leave a margin around it. The user's own wallpaper does not change.
+
 **ego lite.** Create the task space first, then run `offstage start --space-id ID -s laptop`. Stop the recording before `finish()`. If the space is not on screen, Offstage brings ego lite to the front for about a second and may borrow the pointer for half a second. Mention that before the first recording.
 
 ## More

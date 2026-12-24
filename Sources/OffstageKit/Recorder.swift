@@ -27,6 +27,8 @@ public struct RecordOptions: Sendable {
     public var output: URL?
     public var folder: URL
     public var duration: Double?
+    /// 录的时候虚拟屏用什么背景。录常驻屏时不看这一项，用那块屏自己的
+    public var backdrop: Backdrop?
 
     public init(width: Int, height: Int, fps: Int, cursor: Bool, hevc: Bool, scale: Int, audio: Bool,
                 output: URL?, folder: URL, duration: Double?) {
@@ -79,6 +81,8 @@ public struct ScreenInfo: Codable, Sendable, Identifiable, Equatable {
     public let windows: [Int]
     /// 正在录它的那一段的 id
     public let recording: String?
+    /// 换过的背景，"#RRGGBB" 或图片路径。和主屏一样时不写
+    public let background: String?
 }
 
 /// 常驻屏是人在界面里建的，还是命令行建的
@@ -216,7 +220,7 @@ public final class Recorder {
 
     private func info(_ s: Stage) -> ScreenInfo {
         ScreenInfo(id: s.id, size: "\(Int(s.area.width))x\(Int(s.area.height))", origin: [Int(s.area.minX), Int(s.area.minY)],
-                   windows: s.placed.map(\.id), recording: sessions.first { $0.stage === s }?.info.id)
+                   windows: s.placed.map(\.id), recording: sessions.first { $0.stage === s }?.info.id, background: s.display.backdrop?.text)
     }
 
     // MARK: 对外的操作
@@ -234,10 +238,21 @@ public final class Recorder {
     }
 
     /// 建一块常驻的虚拟屏。
-    public func createScreen(width: Int, height: Int, by creator: ScreenCreator = .user) async throws -> ScreenInfo {
+    public func createScreen(width: Int, height: Int, by creator: ScreenCreator = .user, backdrop: Backdrop? = nil) async throws -> ScreenInfo {
         try await exclusive(displays: true) {
             let stage = try await self.makeStage(width: width, height: height, temporary: false)
             stage.creator = creator
+            do { try await stage.display.setBackdrop(backdrop) } catch { await self.remove(stage); throw error }
+            return self.info(stage)
+        }
+    }
+
+    /// 换一块常驻屏的背景，nil 是和主屏一样。
+    public func setBackdrop(_ backdrop: Backdrop?, on id: String) async throws -> ScreenInfo {
+        try await exclusive {
+            let stage = try self.screen(id)
+            try await stage.display.setBackdrop(backdrop)
+            self.onChange?()
             return self.info(stage)
         }
     }
@@ -436,6 +451,7 @@ public final class Recorder {
             for t in targets { found.append(try await resolve(t)) }
             let st = try await makeStage(width: o.width, height: o.height, temporary: true)
             stage = st
+            try await st.display.setBackdrop(o.backdrop)
             if found.count == 1 {
                 let frame = try await put(found[0].window, on: st, at: nil, opened: found[0].opened)
                 let name = AX.title(found[0].window)
@@ -1032,6 +1048,7 @@ public final class Recorder {
         stage.placed = []
         if stage.temporary { lastScreen += 1 }
         stage.leave(as: stage.temporary ? "s\(lastScreen)" : stage.id)
+        try? await stage.display.setBackdrop(nil)
         onChange?()
     }
 
@@ -1089,7 +1106,9 @@ public final class Recorder {
         guard let app = content.applications.first(where: { $0.processID == pid }) else {
             throw OffstageError(L("录制接口里找不到这个窗口的应用", "ScreenCaptureKit does not list this window's app"))
         }
-        return (SCContentFilter(display: display, including: [app], exceptingWindows: []), stage.display.bounds)
+        // 换过背景时把背景也录进去，窗口的圆角和没盖住的地方才有画面
+        let cover = content.windows.filter { Int($0.windowID) == stage.display.backdropWindow }
+        return (SCContentFilter(display: display, including: [app], exceptingWindows: cover), stage.display.bounds)
     }
 
     /// n 个窗口在画面里怎么排（相对画面左上角）：三个以内排一行，再多按方阵。

@@ -11,6 +11,7 @@ public final class VirtualScreen {
     private let number: Int
     private let agent: Bool
     let isolatedTrial: Bool
+    private var cover: BackdropWindow?
     /// 这次启动后摆好过的组合。再接同一组，系统让每块屏一上线就在原位，不用再绕开别的屏
     private static var arranged: Set<[[UInt32]]> = []
     /// 上一次接上或撤掉虚拟屏的时刻
@@ -146,8 +147,24 @@ public final class VirtualScreen {
         Double(NSScreen.screens.first { Self.id(of: $0) == displayID }?.backingScaleFactor ?? 1)
     }
 
+    var backdrop: Backdrop? { cover?.backdrop }
+    /// 背景那一层的窗口编号
+    var backdropWindow: Int? { cover?.number }
+
+    func setBackdrop(_ backdrop: Backdrop?) async throws {
+        guard backdrop != self.backdrop else { return }
+        var next: BackdropWindow?
+        if let backdrop { next = try await BackdropWindow(backdrop, on: displayID) }
+        cover?.close()
+        cover = next
+        // 等图片的时候屏已经撤了
+        if display == nil { cover?.close(); cover = nil }
+    }
+
     public func remove() {
         guard display != nil else { return }
+        cover?.close()
+        cover = nil
         // 在主线程上连撤几块，后一块会堵住主线程对前一块的回话（同 apply）
         nonisolated(unsafe) let gone = Unmanaged.passRetained(display!)
         display = nil

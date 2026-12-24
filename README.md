@@ -52,6 +52,8 @@ offstage start --window-id 34460 -s laptop  # or --app "Google Chrome" [--title 
 offstage stop                               # prints the video path, duration and size
 ```
 
+A virtual display shows your wallpaper behind the windows. To record something else there, add `--background "#1E6F5C"` or `--background picture.jpg` to `offstage start` or `offstage screen create`. Your own wallpaper stays as it is.
+
 Drive a window in the background on a managed desktop. Copy the returned `session` and the window's `target` into the later commands:
 
 ```bash

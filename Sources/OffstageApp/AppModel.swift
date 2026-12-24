@@ -438,7 +438,7 @@ final class AppModel: ObservableObject {
 
     /// 没给的用设置里的。
     func options(size: String? = nil, fps: Int? = nil, cursor: Bool? = nil, audio: Bool? = nil, codec: String? = nil,
-                 scale: Int? = nil, output: String? = nil, duration: Double? = nil) throws -> RecordOptions {
+                 scale: Int? = nil, output: String? = nil, duration: Double? = nil, background: String? = nil) throws -> RecordOptions {
         let (w, h) = try Self.parseSize(size ?? self.size)
         let fps = fps ?? self.fps
         guard (1...120).contains(fps) else { throw OffstageError(L("帧率要在 1 到 120 之间", "The frame rate must be between 1 and 120")) }
@@ -446,9 +446,11 @@ final class AppModel: ObservableObject {
         guard ["h264", "hevc"].contains(codec) else { throw OffstageError(L("编码只能是 h264 或 hevc", "The codec must be h264 or hevc")) }
         let scale = scale ?? self.scale
         guard scale == 1 || scale == 2 else { throw OffstageError(L("--scale 只能是 1 或 2", "--scale must be 1 or 2")) }
-        return RecordOptions(width: w, height: h, fps: fps, cursor: cursor ?? self.cursor, hevc: codec == "hevc", scale: scale,
+        var out = RecordOptions(width: w, height: h, fps: fps, cursor: cursor ?? self.cursor, hevc: codec == "hevc", scale: scale,
                              audio: audio ?? self.audio, output: output.map { URL(fileURLWithPath: $0) },
                              folder: URL(fileURLWithPath: outputDir), duration: duration)
+        out.backdrop = try background.flatMap(Backdrop.parse)
+        return out
     }
 
     // MARK: 界面上的操作
@@ -598,7 +600,10 @@ final class AppModel: ObservableObject {
                 if !recorder.screens.isEmpty { r.screens = recorder.screens }
             case "start":
                 let o = try options(size: req.size, fps: req.fps, cursor: req.cursor, audio: req.audio, codec: req.codec,
-                                    scale: req.scale, output: req.output, duration: req.duration)
+                                    scale: req.scale, output: req.output, duration: req.duration, background: req.background)
+                if req.screen != nil, req.background != nil {
+                    throw OffstageError(L("录常驻屏时用它自己的背景，先用 offstage screen background 换", "A standing screen is recorded with its own background. Change it first with offstage screen background"))
+                }
                 let info = try await recorder.start([try req.screen.map { .screen($0) } ?? target(req)], o)
                 byAgent.insert(info.id)
                 r.recording = true
@@ -620,7 +625,12 @@ final class AppModel: ObservableObject {
                 switch req.action {
                 case "create":
                     let (w, h) = try Self.parseSize(req.size ?? size)
-                    r.screen = try await recorder.createScreen(width: w, height: h, by: .agent)
+                    r.screen = try await recorder.createScreen(width: w, height: h, by: .agent, backdrop: try req.background.flatMap(Backdrop.parse))
+                case "background":
+                    guard let id = req.screen, let background = req.background else {
+                        throw OffstageError(L("要写虚拟屏的 id 和背景", "Give the screen id and a background"))
+                    }
+                    r.screen = try await recorder.setBackdrop(try Backdrop.parse(background), on: id)
                 case "place":
                     guard let id = req.screen else { throw OffstageError(L("要写虚拟屏的 id", "Give the screen id")) }
                     var cell: CGRect?
@@ -638,7 +648,7 @@ final class AppModel: ObservableObject {
                 case "list":
                     r.screens = recorder.screens
                 default:
-                    throw OffstageError(L("offstage screen 后面要跟 create、place、remove 或 list", "offstage screen needs create, place, remove or list"))
+                    throw OffstageError(L("offstage screen 后面要跟 create、place、background、remove 或 list", "offstage screen needs create, place, background, remove or list"))
                 }
             default:
                 throw OffstageError(L("不认识的命令 \(req.cmd)", "Unknown command \(req.cmd)"))
