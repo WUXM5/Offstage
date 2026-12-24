@@ -25,6 +25,15 @@ struct StrayWindowsTests {
             == CGRect(x: 3032, y: 1500, width: 400, height: 300))
     }
 
+    @Test func theMarginOfAMenuMayReachPastTheEdge() {
+        // Measured with a pop-up button near the left edge in Chrome.
+        let menu = CGRect(x: 1893, y: 1400, width: 350, height: 232)
+        #expect(StrayWindows.isHome(menu, layer: 101, in: area, physical: [main]))
+        #expect(!StrayWindows.isHome(menu, layer: 0, in: area, physical: [main]))
+        #expect(!StrayWindows.isHome(menu.offsetBy(dx: -200, dy: 0), layer: 101, in: area, physical: [main]))
+        #expect(!StrayWindows.isHome(menu, layer: 101, in: area, physical: [main, CGRect(x: 0, y: 1080, width: 1920, height: 1080)]))
+    }
+
     @Test func escapesOnlyAfterItsChance() {
         var strays = StrayWindows()
         let frame = CGRect(x: 80, y: 120, width: 490, height: 320)

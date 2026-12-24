@@ -81,7 +81,7 @@ extension DesktopSession {
         let now = ProcessInfo.processInfo.systemUptime
         var outside = Set<Int>()
         var escaped: (Int, Windows.VisibleWindow)?
-        for (id, row) in rows where !reach.contains(row.frame) && owns(row.pid) {
+        for (id, row) in rows where !holds(row.frame, layer: row.layer) && owns(row.pid) {
             outside.insert(id)
             // An ordinary launch places its own windows during a scan.
             if !dedicated && scanning { continue }
@@ -138,6 +138,10 @@ extension DesktopSession {
         let target = place ?? StrayWindows.destination(for: frame, on: screen, in: initialArea)
         AX.arrange(window, from: frame, to: target,
                    resizable: target.size != frame.size && AX.settable(window, kAXSizeAttribute))
+    }
+
+    func holds(_ frame: CGRect, layer: Int) -> Bool {
+        StrayWindows.isHome(frame, layer: layer, in: reach, physical: Array(topology.values))
     }
 
     private func isPhysical(_ frame: CGRect) -> Bool { topology.values.contains { $0.intersects(frame) } }

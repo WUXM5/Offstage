@@ -55,8 +55,8 @@ extension DesktopService {
             let source: SCContentFilter, config: SCStreamConfiguration, size: CGSize
             if try cmd.args.flag("popups") {
                 // Its menus, popovers and tooltips are windows of their own, and can reach past its edges.
-                let popups = Windows.popups(above: target, bound: Set(s.targets.keys)).filter { s.reach.contains($0.value) }
-                frame = popups.values.reduce(frame) { $0.union($1) }
+                let popups = Windows.popups(above: target, bound: Set(s.targets.keys)).filter { s.holds($0.value.frame, layer: $0.value.layer) }.mapValues(\.frame)
+                frame = popups.values.reduce(frame) { $0.union($1) }.intersection(s.reach)
                 let screen = CGDisplayBounds(s.display)
                 source = try await WindowCapture.source(display: s.display, windows: [target.number: target.frame].merging(popups) { a, _ in a })
                 size = CGSize(width: frame.width * CGFloat(source.pointPixelScale), height: frame.height * CGFloat(source.pointPixelScale))

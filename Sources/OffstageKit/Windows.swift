@@ -152,6 +152,7 @@ public enum Windows {
     struct VisibleWindow {
         let pid: pid_t
         let frame: CGRect
+        var layer = 0
     }
 
     /// 只比对建屏前后仍在显示的应用窗口，不唤醒最小化和其他桌面的窗口。
@@ -170,21 +171,21 @@ public enum Windows {
                   let pid = row[kCGWindowOwnerPID as String] as? pid_t, pid != ProcessInfo.processInfo.processIdentifier,
                   let id = row[kCGWindowNumber as String] as? Int, let data = row[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: data), !frame.isEmpty else { continue }
-            out[id] = VisibleWindow(pid: pid, frame: frame)
+            out[id] = VisibleWindow(pid: pid, frame: frame, layer: row[kCGWindowLayer as String] as? Int ?? 0)
         }
         return out
     }
 
     /// Menus, popovers and other extra windows of the same app in front of the target.
-    static func popups(above target: DesktopTarget, bound: Set<Int>) -> [Int: CGRect] {
+    static func popups(above target: DesktopTarget, bound: Set<Int>) -> [Int: VisibleWindow] {
         guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] else { return [:] }
-        var out: [Int: CGRect] = [:]
+        var out: [Int: VisibleWindow] = [:]
         for row in rows {
             guard let id = row[kCGWindowNumber as String] as? Int, id != target.number else { break }
             guard row[kCGWindowOwnerPID as String] as? pid_t == target.pid, !bound.contains(id),
                   (row[kCGWindowAlpha as String] as? Double ?? 1) > 0, let data = row[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: data), !frame.isEmpty, !SharingIndicator.fits(frame.size) else { continue }
-            out[id] = frame
+            out[id] = VisibleWindow(pid: target.pid, frame: frame, layer: row[kCGWindowLayer as String] as? Int ?? 0)
         }
         return out
     }

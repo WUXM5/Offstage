@@ -585,9 +585,10 @@ async function idle() {
 	assert(rpc("status", batch.session).removalDeferred);
 	rpc("acquire", batch.session, { task: "expired", executable: tool }, "RESERVATION_REVOKED");
 	await finish(front);
-	for (let i = 0; i < 60 && rpc("list").pixels; i++) await delay(150);
+	const grant = join(homedir(), "Library/Application Support/Offstage/Controllers", batch.session + ".json");
+	for (let i = 0; i < 60 && (rpc("list").pixels || existsSync(grant)); i++) await delay(150);
 	assert.equal(rpc("list").pixels, 0);
-	assert(!existsSync(join(homedir(), "Library/Application Support/Offstage/Controllers", batch.session + ".json")));
+	assert(!existsSync(grant));
 	log("deferredUntilIdle", { released: true });
 }
 

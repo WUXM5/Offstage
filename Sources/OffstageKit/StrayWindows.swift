@@ -61,6 +61,12 @@ struct StrayWindows {
         return done
     }
 
+    /// The window of a menu has a clear margin for its shadow, which can reach past the edge of the
+    /// display. Nothing of it shows elsewhere unless it touches a real screen.
+    static func isHome(_ frame: CGRect, layer: Int, in area: CGRect, physical: [CGRect]) -> Bool {
+        area.contains(frame) || layer > 0 && area.contains(CGPoint(x: frame.midX, y: frame.midY)) && !physical.contains { $0.intersects(frame) }
+    }
+
     /// Keep the position the app chose, relative to the screen it chose.
     static func destination(for frame: CGRect, on screen: CGRect?, in area: CGRect) -> CGRect {
         var result = frame
