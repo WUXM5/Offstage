@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.9.0", month: 12, day: 24, items: [
+            .init(title: L("「操作」像远程桌面一样能用", "Control works like a remote desktop"),
+                  detail: L("点「操作」后，能在画面里点击、滚动、打字、用快捷键和拼音，应用不会跳到你的主屏，Cmd + Return 也不会再跑到主屏的窗口里。短按 Esc 归应用，长按才退出。",
+                            "Click, scroll, type, use shortcuts and input methods right in the picture. The app stays off your screen, and Command-Return no longer goes to its window there. A short Esc goes to the app. Hold it to leave.")),
+            .init(title: L("Agent 能用你已经开着的应用", "Agents can use apps you already have open"),
+                  detail: L("把窗口交给 Agent 后，它能操作应用自己的界面，比如切换空间，不会抢你的前台。你一点这个应用，它就让给你。",
+                            "Hand an agent a window and it can work the app's own interface, such as switching spaces, without taking the front. Turn to that app and it's yours at once.")),
+            .init(title: L("虚拟屏能换背景", "Choose a display's background"),
+                  detail: L("在「⋯」里选颜色或图片，录屏时更干净。你自己的壁纸不变。另外，铺满后窗口没占满的问题修好了。",
+                            "Pick a color or an image from the ⋯ menu for cleaner recordings. Your own wallpaper stays as it is. Fill also fills the whole display now.")),
+        ]),
         ReleaseNote(version: "0.8.3", month: 12, day: 24, items: [
             .init(title: L("快捷键、菜单和第一次点击都能用了", "Shortcuts, menus and first clicks work"),
                   detail: L("Agent 打开的应用会当自己在前台，Cmd 快捷键、弹出菜单、双击和右键都能测。你的前台和键盘不受影响。",
