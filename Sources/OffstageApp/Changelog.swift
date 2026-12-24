@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.8.3", month: 12, day: 24, items: [
+            .init(title: L("快捷键、菜单和第一次点击都能用了", "Shortcuts, menus and first clicks work"),
+                  detail: L("Agent 打开的应用会当自己在前台，Cmd 快捷键、弹出菜单、双击和右键都能测。你的前台和键盘不受影响。",
+                            "Apps an agent opens now act as if they were in front, so it can test Command shortcuts, menus, double clicks and right clicks. You keep the front and your keyboard.")),
+            .init(title: L("任务少停几次", "Tasks pause less often"),
+                  detail: L("应用想跳到前台但没成功、窗口被 Agent 拖大拖小，都不再让任务暂停。真的暂停时会说清原因。",
+                            "A task no longer pauses when its app tries to come forward and fails, or when the agent resizes a window. When it does pause, it says why.")),
+            .init(title: L("虚拟屏不再限 16 块", "No more 16-display limit"),
+                  detail: L("想开多少块都行，测试中连开 60 块没问题。用完的记得关，很多块一起撤走时打字会卡几秒。",
+                            "Open as many as you like. 60 worked in our tests. Close the ones you no longer need. When many go away at once, typing can stall for a few seconds.")),
+        ]),
         ReleaseNote(version: "0.8.2", month: 12, day: 24, items: [
             .init(title: L("触发角恢复正常", "Hot corners work again"),
                   detail: L("虚拟屏会避开你设了触发角的屏幕角，鼠标滑到右下角可以照常息屏。",
