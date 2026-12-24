@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.8.2", month: 12, day: 24, items: [
+            .init(title: L("触发角恢复正常", "Hot corners work again"),
+                  detail: L("虚拟屏会避开你设了触发角的屏幕角，鼠标滑到右下角可以照常息屏。",
+                            "Virtual displays now stay away from the screen corners you gave an action, so moving the pointer there works as usual.")),
+            .init(title: L("在用的虚拟屏不再跳动", "Displays in use stay put"),
+                  detail: L("别的任务接入或撤走虚拟屏时，正在用的那块位置和坐标都不变，测试不受影响。",
+                            "When another task connects or removes a virtual display, the ones in use keep their place and coordinates, so running tests aren't affected.")),
+            .init(title: L("录像不再变黑", "No more black recordings"),
+                  detail: L("先后用过几块虚拟屏后，录像可能全黑，也不报错。这个问题修好了。",
+                            "After several virtual displays had come and gone, recordings could turn out black without an error. That's fixed.")),
+        ]),
         ReleaseNote(version: "0.8.1", month: 12, day: 23, items: [
             .init(title: L("启动 Chrome 不再崩溃", "No more crash when Chrome starts"),
                   detail: L("Agent 打开 Chrome 时，Offstage 不会再意外退出。虚拟屏接入或撤走后，你的窗口也会回到原位。",
