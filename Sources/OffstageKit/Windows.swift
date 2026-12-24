@@ -175,6 +175,20 @@ public enum Windows {
         return out
     }
 
+    /// Menus, popovers and other extra windows of the same app in front of the target.
+    static func popups(above target: DesktopTarget, bound: Set<Int>) -> [Int: CGRect] {
+        guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] else { return [:] }
+        var out: [Int: CGRect] = [:]
+        for row in rows {
+            guard let id = row[kCGWindowNumber as String] as? Int, id != target.number else { break }
+            guard row[kCGWindowOwnerPID as String] as? pid_t == target.pid, !bound.contains(id),
+                  (row[kCGWindowAlpha as String] as? Double ?? 1) > 0, let data = row[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: data), !frame.isEmpty, !SharingIndicator.fits(frame.size) else { continue }
+            out[id] = frame
+        }
+        return out
+    }
+
     /// 所有应用的标准窗口：同一个应用的排在一起，屏幕上靠前的排前面，最小化的排最后。
     public static func list() -> [WindowInfo] {
         var out = apps().flatMap { app in standard(app.processIdentifier).compactMap { info($0, app) } }

@@ -10,13 +10,13 @@ extension DesktopCLI {
         ("window", "Bind the selected window, launch the specified app, or inspect session windows.",
             ["bind","launch","new-window","attach","detach","prepare-exit","suspend-window","rebind","begin-action","end-action","windows","controls","capabilities","position"]),
         ("input", "Use display points or one recent capture ID. Set target to the window reference. Verify posted actions separately.",
-            ["move","relative","down","up","drag","click","scroll","text","key","key-down","key-up","press","set-value","verify"]),
+            ["activate","deactivate","move","relative","down","up","drag","click","scroll","text","key","key-down","key-up","press","set-value","verify"]),
         ("capture", "Request a clean PNG, read the latest JPEG or explicitly record a demo.",
             ["capture","subscribe","frame","unsubscribe","record","stop-recording"])
     ]
     private static let arguments = [
         "task","app","window","title","width","height","screen","ttl","follow","target","capture","x","y","toX","toY","steps",
-        "dx","dy","text","code","control","id","expected","focused","cursor","fps","after","save",
+        "dx","dy","button","count","modifiers","phase","momentum","text","code","control","menuBar","popups","id","expected","focused","cursor","fps","after","save",
         "strict","adapter","url","executable","pid","previous","wait","idle","mayHide","failed","ifIdle"
     ]
     static var tools: [DesktopValue] {

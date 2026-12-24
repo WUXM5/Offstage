@@ -4,6 +4,7 @@ extension DesktopSession {
     func noteActivation(_ pid: pid_t, type: String = "activation") {
         incident = ["type": .string(type), "pid": .int(pid),
                     "helper": .bool(pid != (scopePID ?? pendingPID ?? pid))]
+        incident?["application"] = NSRunningApplication(processIdentifier: pid)?.localizedName.map(DesktopValue.string)
     }
 
     var dedicated: Bool {
@@ -56,12 +57,13 @@ extension DesktopSession {
         let escaped = gather(rows) { $0 == pid || helpers.contains($0) }
         guard dedicated else { return }
         if let (id, row) = escaped {
-            incident = ["type": "windowOutsideArea", "window": .int(id), "pid": .int(row.pid),
+            let fits = row.frame.width <= reach.width && row.frame.height <= reach.height
+            incident = ["type": fits ? "windowOutsideArea" : "windowTooLarge", "window": .int(id), "pid": .int(row.pid),
                         "helper": .bool(row.pid != pid), "frame": row.frame.desktopValue,
                         "physical": .bool(isPhysical(row.frame))]
             throw DesktopError("WINDOW_ESCAPED")
         }
-        if let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+        if let front = FrontProcess.current ?? NSWorkspace.shared.frontmostApplication?.processIdentifier,
            front == pid || helpers.contains(front) || ownsHelper(front) {
             noteActivation(front)
             throw DesktopError("ISOLATION_BREACH")
@@ -79,7 +81,7 @@ extension DesktopSession {
         let now = ProcessInfo.processInfo.systemUptime
         var outside = Set<Int>()
         var escaped: (Int, Windows.VisibleWindow)?
-        for (id, row) in rows where !initialArea.contains(row.frame) && owns(row.pid) {
+        for (id, row) in rows where !reach.contains(row.frame) && owns(row.pid) {
             outside.insert(id)
             // An ordinary launch places its own windows during a scan.
             if !dedicated && scanning { continue }
@@ -91,7 +93,7 @@ extension DesktopSession {
             guard let window = AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self)?.first(where: { Windows.id(of: $0) == id })
             else { continue }
             // WindowServer reports a scaled frame while a window animates in.
-            guard let frame = AX.frame(window), !initialArea.contains(frame) else { continue }
+            guard let frame = AX.frame(window), !reach.contains(frame) else { continue }
             strays.moved(id, now: now)
             bring(window, from: frame, to: targets[id]?.frame)
         }
@@ -106,7 +108,7 @@ extension DesktopSession {
     /// Accessibility announces a new window before most apps draw it.
     func receive(_ window: AXUIElement) {
         guard owned, dedicated || !scanning, let frame = AX.frame(window), !frame.isEmpty,
-              !initialArea.contains(frame), !AX.isMinimized(window) else { return }
+              !reach.contains(frame), !AX.isMinimized(window) else { return }
         bring(window, from: frame)
     }
 
@@ -254,7 +256,7 @@ extension DesktopService {
         let previous = cmd.args["previous"] == nil ? number : try cmd.args.int("previous", 1...Int(UInt32.max))
         guard s.dedicated, let target = s.suspended[previous], s.targets[number] == nil,
               let pid = s.scopePID, target.pid == pid, ProcessBirth(pid) == target.birth,
-              s.process == target.birth, s.app?.isActive == false else { throw DesktopError("WINDOW_UNAVAILABLE") }
+              s.process == target.birth, !FrontProcess.holdsFront(pid) else { throw DesktopError("WINDOW_UNAVAILABLE") }
         guard let rows = Windows.visibleWindowSnapshot(includingPanels: true) else { throw DesktopError("WINDOW_CENSUS_FAILED") }
         try s.checkBoundary(rows)
         guard rows[number]?.pid == pid, previous == number || rows[previous] == nil else { throw DesktopError("WINDOW_UNAVAILABLE") }

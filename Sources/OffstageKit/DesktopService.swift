@@ -127,8 +127,8 @@ package final class DesktopService {
         let target = ref.flatMap { try? s.target($0) }
         let limit = now + DesktopSession.settling + 0.5
         while now < limit, s.gate.phase == .running {
-            if let target, s.targets[target.number] === target, s.strays.isEmpty, (try? target.check(s.initialArea)) == nil,
-               NSRunningApplication(processIdentifier: target.pid)?.isActive == false, s.gate.pending == nil {
+            if let target, s.targets[target.number] === target, s.strays.isEmpty, (try? target.check(s.reach)) == nil,
+               !FrontProcess.holdsFront(target.pid), s.gate.pending == nil {
                 do { try await scan(s) } catch { stopped(s, error); return }
                 if s.unsettled == nil { return }
             }
@@ -150,7 +150,8 @@ package final class DesktopService {
             guard let pid = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier else { return }
             MainActor.assumeIsolated {
                 guard let self else { return }
-                guard let identity = ProcessBirth(pid) else { return }
+                // While the guard holds, this can be an app that asked for the front and was refused.
+                guard self.focus.state != "active" || FrontProcess.holdsFront(pid), let identity = ProcessBirth(pid) else { return }
                 for s in self.sessions.values where s.gate.phase == .running || s.gate.phase == .manual {
                     if s.scopePID == pid || s.pendingPID == pid || s.ownsHelper(pid) {
                         s.noteActivation(pid)
@@ -187,6 +188,7 @@ package final class DesktopService {
     }
 
     func interrupt(_ s: DesktopSession, reason: String, human: Bool = false, manual: Bool = false) {
+        if reason == "ISOLATION_BREACH", s.incident == nil, let pid = s.scopePID ?? s.pendingPID { s.noteActivation(pid) }
         if !human {
             let pid = s.scopePID ?? s.pendingPID ?? 0
             let stage = s.attachment?["stage"]?.text ?? "none"
@@ -272,7 +274,7 @@ package final class DesktopService {
             if s.gate.phase != .running, let target = s.streamTarget {
                 do {
                     try s.displayCheck(recorder)
-                    try s.target(target).check(s.initialArea)
+                    try s.target(target).check(s.reach)
                 } catch { stopped(s, error) }
             }
             guard s.gate.phase == .running || s.gate.phase == .manual else { continue }
@@ -287,8 +289,8 @@ package final class DesktopService {
                     s.incident = ["type": "pointerEnteredDisplay"]
                     throw DesktopError("ISOLATION_BREACH")
                 }
-                if let app = s.app, app.isActive {
-                    s.noteActivation(app.processIdentifier)
+                if let pid = s.scopePID, FrontProcess.holdsFront(pid) {
+                    s.noteActivation(pid)
                     throw DesktopError("ISOLATION_BREACH")
                 }
                 if !holding && s.gate.phase == .running && s.app != nil && !s.scanning && s.gate.pending == nil && (s.dirty || now - s.lastScan > 0.65) {
@@ -314,6 +316,7 @@ package final class DesktopService {
             case .invalidSequence: return DesktopError("INVALID_SEQUENCE")
             case .staleLease: return DesktopError("CONTROL_REVOKED")
             case .unsupported: return DesktopError("UNSUPPORTED_BACKGROUND")
+            case .systemDrag: return DesktopError("SYSTEM_DRAG")
             }
         }
         return DesktopError("OPERATION_FAILED")
@@ -321,6 +324,7 @@ package final class DesktopService {
 
     package func handle(_ command: DesktopRequest) async -> ControlResponse {
         var response = ControlResponse(ok: true)
+        var session: DesktopSession?
         do {
             try command.validate(now: Date().timeIntervalSince1970)
             guard !stopping else { throw DesktopError("SHUTTING_DOWN") }
@@ -369,9 +373,9 @@ package final class DesktopService {
                     }
                     break
                 }
-                guard let s = sessions[id], command.credential == s.owner, command.op != "acquire" else {
-                    throw DesktopError("NOT_AUTHORIZED")
-                }
+                guard let s = sessions[id] else { throw DesktopError("SESSION_NOT_FOUND") }
+                guard command.credential == s.owner, command.op != "acquire" else { throw DesktopError("NOT_AUTHORIZED") }
+                session = s
                 do {
                     let data = try await dispatch(command, session: s)
                     response.desktop = s.summary(privateDetails: true).merging(data) { _, b in b }
@@ -384,12 +388,36 @@ package final class DesktopService {
             let failure = Self.failure(error)
             response.ok = false
             response.code = failure.code
-            response.error = failure.localizedDescription
+            response.error = session.flatMap { explain(failure.code, $0) } ?? failure.localizedDescription
         }
         await syncFocus()
         response.desktop?["focusGuard"] = .string(focus.state)
+        response.desktop?["focusGuardReason"] = focus.reason.map(DesktopValue.string)
         response.desktop?["request"] = .string(command.request)
         return response
+    }
+
+    /// Codes that cover several causes. Say which one it was.
+    private func explain(_ code: String, _ s: DesktopSession) -> String? {
+        let app = s.incident?["application"]?.text ?? L("任务应用", "The task's app")
+        switch (code, s.incident?["type"]?.text) {
+        case ("ISOLATION_BREACH", "pointerEnteredDisplay"):
+            return L("鼠标进了虚拟屏，已暂停。", "Paused. The pointer entered the task's display.")
+        case ("ISOLATION_BREACH", "keyboard"): return L("\(app) 拿到了键盘，已暂停。", "Paused. \(app) took the keyboard.")
+        case ("ISOLATION_BREACH", "activation"): return L("\(app) 到了前台，已暂停。", "Paused. \(app) came to the front.")
+        case ("WINDOW_ESCAPED", "windowTooLarge"):
+            let area = "\(Int(s.reach.width)) × \(Int(s.reach.height))"
+            return L("窗口比虚拟屏大，放不下，控制已暂停。这块屏能放 \(area)，窗口尺寸见 incident，请开更大的屏。",
+                     "Control is paused. A window does not fit on the display, which holds \(area). See incident for its size and open a larger display.")
+        case ("INSTANCE_NOT_READY", _):
+            switch s.attachment?["stage"]?.text {
+            case "registration", "launching": return L("等待超时：应用还没有启动完，主线程可能在忙。", "Timed out. The app has not finished launching. Its main thread may be busy.")
+            case "windowVisible": return L("等待超时：屏幕上还没有这个编号的窗口。", "Timed out. No window with this number is on screen yet.")
+            case "accessibility": return L("等待超时：应用没有回答辅助功能的查询，主线程可能在忙。", "Timed out. The app did not answer Accessibility. Its main thread may be busy.")
+            default: return nil
+            }
+        default: return nil
+        }
     }
 
     /// Refuse before allocating a screen or retiring the reservation. The
@@ -638,7 +666,7 @@ package final class DesktopService {
                 // The cooperating launcher withdraws its final input lease
                 // before the peer removes its AX tree during normal shutdown.
                 guard case .peer = s.scope, let pid = s.scopePID, s.process == ProcessBirth(pid),
-                      s.app?.isActive == false, !s.targets.isEmpty || !s.suspended.isEmpty else { throw DesktopError("STALE_TARGET") }
+                      !FrontProcess.holdsFront(pid), !s.targets.isEmpty || !s.suspended.isEmpty else { throw DesktopError("STALE_TARGET") }
                 s.gate.interrupt(.retiring,reason:"PEER_EXIT")
                 s.watch = nil
                 s.changeLayout()
@@ -650,13 +678,13 @@ package final class DesktopService {
             case "begin-action":
                 guard case .peer = s.scope else { throw DesktopError("INVALID_SCOPE") }
                 let target = try s.target(args.string("target"))
-                try target.check(s.initialArea)
+                try target.check(s.reach)
                 if try args.flag("mayHide") {
                     try s.suspend(target, explicit: false)
                     try store.save(s.journal)
                 }
                 s.gate.external = cmd.request
-            case "move", "relative", "down", "up", "click", "drag", "scroll", "key", "key-down", "key-up", "text", "press", "set-value":
+            case "activate", "deactivate", "move", "relative", "down", "up", "click", "drag", "scroll", "key", "key-down", "key-up", "text", "press", "set-value":
                 try await input(cmd, s, sent: &sent)
             default: throw DesktopError("INVALID_OPERATION")
             }
@@ -672,7 +700,8 @@ package final class DesktopService {
             let unsafe = ["ISOLATION_BREACH","STALE_TARGET","FOCUS_MISMATCH","OCCLUDED","DISPLAY_CHANGED","PERMISSION_REQUIRED",
                           "TARGET_AMBIGUOUS","UNSAFE_DIALOG","RELEASE_UNKNOWN","OUT_OF_SCOPE","PLACEMENT_FAILED","RECOVERY_WRITE_FAILED",
                           "WINDOW_ESCAPED","WINDOW_CENSUS_FAILED","BROWSER_PIPE_FAILED","BACKGROUND_LAUNCH_FAILED"]
-            if s.gate.phase == .running && (sent || s.device?.lease == nil && s.device != nil || unsafe.contains(failure.code) ||
+            // The button is up again and nothing moved.
+            if s.gate.phase == .running && failure.code != "SYSTEM_DRAG" && (sent || s.device?.lease == nil && s.device != nil || unsafe.contains(failure.code) ||
                 (cmd.op == "launch" && (s.app != nil || s.browser != nil))) {
                 interrupt(s, reason: failure.code)
             }
@@ -694,10 +723,11 @@ package final class DesktopService {
         try s.displayCheck(recorder)
         try s.checkBoundary()
         if s.gate.phase == .manual { s.releaseInput(); try store.save(s.journal) }
-        guard s.app?.isActive != true, s.journal.pendingRelease == false else { throw DesktopError("ISOLATION_BREACH") }
-        for target in s.targets.values { try target.check(s.initialArea) }
+        guard s.scopePID.map(FrontProcess.holdsFront) != true, s.journal.pendingRelease == false else { throw DesktopError("ISOLATION_BREACH") }
+        for target in s.targets.values { try target.check(s.reach) }
         try s.gate.resume(generation: s.gate.generation, byHuman: human)
         s.controllerHandoff = nil
+        s.incident = nil
         s.unsettled = nil
         s.deadline = now + s.ttl
         s.dirty = true

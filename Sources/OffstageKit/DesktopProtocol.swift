@@ -69,7 +69,7 @@ package struct DesktopRequest: Codable, Sendable {
         if op != "reserve", args["app"]?.items != nil || args["executable"]?.items != nil {
             throw DesktopError("INVALID_SCOPE")
         }
-        if ["move","click","drag"].contains(op) {
+        if ["move","click","drag","down","up","scroll"].contains(op) {
             guard (args["x"] == nil) == (args["y"] == nil), args["capture"] == nil || args["x"] != nil
             else { throw DesktopError("INVALID_POINT") }
         }
@@ -88,12 +88,15 @@ package struct DesktopRequest: Codable, Sendable {
         "windows":[],"pause":[],"resume":[],"take-over":[],"give-back":[],
         "begin-action":["target","mayHide"],"end-action":["id","failed"],
         "move":["target","x","y","capture"],"relative":["target","x","y"],
-        "down":["target"],"up":["target"],"click":["target","x","y","capture"],
-        "drag":["target","x","y","capture","toX","toY","steps"],"scroll":["target","dx","dy"],
-        "key":["target","code"],"key-down":["target","code"],"key-up":["target","code"],"text":["target","text"],
+        "activate":["target"],"deactivate":["target"],
+        "down":["target","x","y","capture","button","count","modifiers"],"up":["target","x","y","capture","modifiers"],
+        "click":["target","x","y","capture","button","count","modifiers"],
+        "drag":["target","x","y","capture","toX","toY","steps","button","modifiers"],
+        "scroll":["target","dx","dy","x","y","capture","modifiers","phase","momentum"],
+        "key":["target","code","modifiers"],"key-down":["target","code","modifiers"],"key-up":["target","code","modifiers"],"text":["target","text"],
         "press":["target","control"],"set-value":["target","control","text"],
-        "controls":["target"],"capabilities":["target"],"verify":["id","target","control","expected","focused"],
-        "capture":["target","save"],"subscribe":["target","cursor","fps"],"record":["target","cursor","fps"],
+        "controls":["target","menuBar"],"capabilities":["target"],"verify":["id","target","control","expected","focused"],
+        "capture":["target","save","popups"],"subscribe":["target","cursor","fps"],"record":["target","cursor","fps"],
         "unsubscribe":[],"stop-recording":[],"frame":["target","after"]
     ]
 
@@ -123,6 +126,8 @@ package struct DesktopError: LocalizedError, Equatable {
         case "OCCUPIED": return L("屏幕、进程或控制权已被占用。", "The display, process or controller is already in use.")
         case "CONTROL_REVOKED": return L("控制权已变化，请重新读取会话状态。", "Control changed. Refresh the session state.")
         case "STALE_CAPTURE", "STALE_TARGET": return L("目标或画面已失效，请重新观察。", "The target or image expired. Observe again.")
+        case "SYSTEM_DRAG": return L("系统拖放只跟着真鼠标走，虚拟指针拖不动。换一种方式放入内容。", "macOS drag and drop follows the real pointer, so the virtual pointer cannot carry it. Deliver the content another way.")
+        case "SESSION_NOT_FOUND": return L("找不到这个会话。它可能已经结束、Offstage 重启过，或是由别的客户端开启的。", "No such session here. It ended, Offstage restarted, or another client opened it.")
         case "FOCUS_MISMATCH": return L("键盘焦点与目标窗口不一致。", "The target window does not have keyboard focus.")
         case "NOT_POSITIONED": return L("请先移动虚拟指针。", "Position the virtual pointer first.")
         case "DISPLAY_BUDGET": return L("macOS 没有接上新的虚拟屏，可能是接得太多了。先关掉用完的再试。", "macOS did not connect another virtual display. Too many may be connected. Close the ones you no longer need and retry.")
@@ -142,6 +147,7 @@ package struct DesktopError: LocalizedError, Equatable {
         case "STILL_RUNNING": return L("测试进程或辅助窗口仍在运行。", "The test process or one of its helper windows is still running.")
         case "APP_STILL_OPEN": return L("应用尚未退出，请检查未保存的文稿。", "The app is still open. Check for unsaved documents.")
         case "OUT_OF_SCOPE": return L("窗口超出了授权范围。", "The window is outside the authorized area.")
+        case "INVALID_ARGUMENT": return L("缺少参数，或参数不对。写法见 offstage desktop help。", "An argument is missing or invalid. See offstage desktop help.")
         case "INVALID_SIZE": return L("工作区尺寸不符合要求。", "This workspace size is unsupported.")
         default: return L("虚拟桌面请求被拒绝（\(code)）。", "Desktop request refused (\(code)).")
         }

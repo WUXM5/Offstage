@@ -9,8 +9,8 @@ final class DesktopCLI {
 
     init(memoryOnly: Bool) { self.memoryOnly = memoryOnly }
 
-    static let flags: Set<String> = ["save", "cursor", "follow", "strict", "failed", "focused", "acknowledge", "mayHide", "ifIdle"]
-    static let numbers: Set<String> = ["completed","total","width","height","window","previous","wait","ttl","pid","code","generation","steps","x","y","toX","toY","dx","dy","fps","after","deadline"]
+    static let flags: Set<String> = ["save", "cursor", "follow", "strict", "failed", "focused", "acknowledge", "mayHide", "ifIdle", "menuBar", "popups"]
+    static let numbers: Set<String> = ["completed","total","width","height","window","previous","wait","ttl","pid","code","generation","steps","x","y","toX","toY","dx","dy","count","fps","after","deadline"]
     static let operations = DesktopRequest.arguments.keys.sorted()
     static let help = L("""
     offstage desktop preflight --app /路径/App.app  检查严格启动支持，不接屏、不启动目标
@@ -34,9 +34,14 @@ final class DesktopCLI {
       任务结束后屏默认留 10 分钟，同尺寸的下个任务直接用。超过 --ttl 没有消息会暂停，应用再留 10 分钟，可用 resume 继续。
       suspend-window --target 引用，rebind --window 窗口号 [--previous 旧窗口号]，恢复后读取新引用。
       协作进程可用 begin-action --target 引用 [--may-hide] 和 end-action --id 请求ID。
-      move --x X --y Y 按屏内点数定位，click 可省略坐标。截图像素需加 --capture 截图ID。
-      drag --to-x X --to-y Y，scroll --dx X --dy Y，key --code 编码，text --stdin。
-      capture [--save]，subscribe 或 record [--cursor]，frame [--after 序号]，unsubscribe 或 stop-recording。
+      move --x X --y Y 按屏内点数定位。click、down、up、drag、scroll 也可带 --x --y，省略时用当前位置。截图像素需加 --capture 截图ID。
+      click [--button left|right|middle] [--count 1-3]，drag --to-x X --to-y Y，key --code 编码，text --stdin。
+      scroll --dx X --dy Y [--phase began|changed|ended|cancelled] [--momentum began|changed|ended]。
+      鼠标和按键都可加 --modifiers cmd,shift,alt,ctrl,fn。
+      activate 让应用以为窗口在前台（用户的前台和键盘不变），第一次点击前先用它。deactivate 相反。按键和选菜单时会自动激活。
+      controls 列出控件和已打开的菜单项，controls --menu-bar 列出菜单栏命令，用 press --control 引用 执行。
+      悬停效果、系统拖放、输入法、剪贴板、最小化和全屏在虚拟屏里测不了，请用虚拟机。
+      capture [--save] [--popups]（连同菜单和弹出窗），subscribe 或 record [--cursor] [--fps 1-60]，frame [--after 序号]，unsubscribe 或 stop-recording。
       progress SESSION --completed 2 --total 5  在菜单栏和预览中报告实际步骤数。
       status，heartbeat，pause，resume，take-over，give-back，close。list、recovery 无需会话。
       本机请求不再弹窗确认。人工暂停或操作后，请在 Offstage 主窗口里交还控制权。
@@ -63,9 +68,14 @@ final class DesktopCLI {
       A display stays for 10 minutes after its task by default, for the next task of the same size. After --ttl without a command the task pauses. Its app stays open for 10 more minutes, and resume continues.
       suspend-window --target REF, rebind --window ID [--previous OLD_ID]. Read a fresh reference after a return.
       For external peer actions use begin-action --target REF [--may-hide] and end-action --id REQUEST_ID.
-      move --x X --y Y uses display points. click can reuse the position. Add --capture ID for image pixels.
-      drag --to-x X --to-y Y, scroll --dx X --dy Y, key --code NUMBER, text --stdin.
-      capture [--save], subscribe or record [--cursor], frame [--after INDEX], unsubscribe or stop-recording.
+      move --x X --y Y uses display points. click, down, up, drag and scroll take --x --y too, or reuse the position. Add --capture ID for image pixels.
+      click [--button left|right|middle] [--count 1-3], drag --to-x X --to-y Y, key --code NUMBER, text --stdin.
+      scroll --dx X --dy Y [--phase began|changed|ended|cancelled] [--momentum began|changed|ended].
+      Pointer and key commands take --modifiers cmd,shift,alt,ctrl,fn.
+      activate makes the app treat its window as active while the user keeps the front and the keyboard. Use it before the first click. deactivate undoes it. Keys and menu commands do it for you.
+      controls lists controls and the items of an open menu. controls --menu-bar lists the menu bar commands. Run one with press --control ID.
+      Hover effects, system drag and drop, input methods, the clipboard, minimize and full screen need a VM.
+      capture [--save] [--popups] (with menus and popovers), subscribe or record [--cursor] [--fps 1-60], frame [--after INDEX], unsubscribe or stop-recording.
       progress SESSION --completed 2 --total 5  Report actual steps in the menu and preview.
       status, heartbeat, pause, resume, take-over, give-back, close. list and recovery require no session.
       Local requests run without a confirmation dialog. After local input or a human pause, use Hand back in the Offstage window.
@@ -77,8 +87,9 @@ final class DesktopCLI {
     }
     func read(_ id: String) throws -> Grant {
         if let grant = grants[id] { return grant }
-        guard !memoryOnly, let file = try? url(id), let data = try? Data(contentsOf: file),
-              let grant = try? JSONDecoder().decode(Grant.self, from: data) else { throw DesktopError("NOT_AUTHORIZED") }
+        guard !memoryOnly, let file = try? url(id) else { throw DesktopError("NOT_AUTHORIZED") }
+        guard let data = try? Data(contentsOf: file) else { throw DesktopError("SESSION_NOT_FOUND") }
+        guard let grant = try? JSONDecoder().decode(Grant.self, from: data) else { throw DesktopError("NOT_AUTHORIZED") }
         return grant
     }
     func write(_ id: String, _ grant: Grant?) throws {
@@ -100,7 +111,7 @@ final class DesktopCLI {
         if let first = rest.first, !first.hasPrefix("--") { out["session"] = .string(rest.removeFirst()) }
         while let flag = rest.popFirst() {
             guard flag.hasPrefix("--") else { throw DesktopError("INVALID_ARGUMENT") }
-            let key = ["--to-x":"toX","--to-y":"toY","--may-hide":"mayHide","--if-idle":"ifIdle"][flag] ?? String(flag.dropFirst(2))
+            let key = ["--to-x":"toX","--to-y":"toY","--may-hide":"mayHide","--if-idle":"ifIdle","--menu-bar":"menuBar"][flag] ?? String(flag.dropFirst(2))
             let value: DesktopValue
             if key == "stdin" {
                 guard ["text","set-value","verify"].contains(op),

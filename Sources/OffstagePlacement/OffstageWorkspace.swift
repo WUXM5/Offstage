@@ -70,6 +70,10 @@ public struct OffstageWorkspace: Decodable, Equatable, Sendable {
         return CGPoint(x: (local.x + area.x - bounds.x) * scale, y: (local.y + area.y - bounds.y) * scale)
     }
 
+    /// `NSApp.isActive` is also true after `offstage desktop activate`, when the user still has the front.
+    @MainActor
+    private static var isFront: Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier }
+
     public enum PlacementError: Error { case invalidWorkspace, unexpectedWindow, placementFailed }
 
     /// For a cooperating background app's own not-yet-shown windows. Call for
@@ -78,13 +82,13 @@ public struct OffstageWorkspace: Decodable, Equatable, Sendable {
     public func showInactive(_ window: NSWindow, at local: CGRect) throws {
         guard let frame = appKitFrame(local), Self.current(display: display, area: area.cgRect) == self
         else { throw PlacementError.invalidWorkspace }
-        guard !NSApp.isActive, !window.isVisible, !window.isMiniaturized, window.parent == nil,
+        guard !Self.isFront, !window.isVisible, !window.isMiniaturized, window.parent == nil,
               !window.styleMask.contains(.fullScreen), NSApp.modalWindow == nil else { throw PlacementError.unexpectedWindow }
         window.setFrame(frame, display: false, animate: false)
-        guard window.frame == frame, !window.isVisible, !NSApp.isActive,
+        guard window.frame == frame, !window.isVisible, !Self.isFront,
               Self.current(display: display, area: area.cgRect) == self else { throw PlacementError.placementFailed }
         window.orderFront(nil)
-        guard window.frame == frame, !NSApp.isActive else {
+        guard window.frame == frame, !Self.isFront else {
             window.orderOut(nil)
             throw PlacementError.placementFailed
         }

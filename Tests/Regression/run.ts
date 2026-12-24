@@ -172,7 +172,7 @@ async function runCase(seat: Probe, batch: Result, round: number, scenario: "edi
 	const closed = rpc("close", id);
 	owned.delete(id);
 	assert(closed.closed && closed.reusable);
-	rpc("status", id, {}, "NOT_AUTHORIZED");
+	rpc("status", id, {}, "SESSION_NOT_FOUND");
 	const idle = rpc("list");
 	assert.equal(idle.sessions.length, 0);
 	assert.equal(idle.reservations.length, 1);
@@ -190,6 +190,12 @@ async function testDialogs() {
 			const initial = await document(peer);
 			const { windows } = rpc("attach", task.session, { pid: peer.pid, window: initial.a.id });
 			await peer.ask(kind);
+			if (kind === "emptyDialog") {
+				// Same as the sharing badge of a busy app. It can't ask anything until it has a button.
+				await delay(2500);
+				assert.equal(rpc("status", task.session).state, "running", kind);
+				await peer.ask("fillDialog");
+			}
 			let state = rpc("status", task.session);
 			for (let i = 0; i < 40 && state.state === "running"; i++) {
 				await delay(100);

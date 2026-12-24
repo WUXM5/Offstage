@@ -21,11 +21,13 @@ struct VirtualInputTests {
         var observed: [VirtualInput.Delivery] = []
         var focused = true, active = false, dead = false, supported = true
         var above: [CGRect] = []
+        var systemDrag = false
+        var life = VirtualInput.Life.open
         func open() throws -> VirtualInput {
-            try VirtualInput(area: area, frame: frame, observe: {
+            try VirtualInput(area: area, frame: frame, observe: { _ in
                 guard !self.dead else { throw VirtualInput.Refusal.staleTarget }
-                return .init(frame: self.frame, frontmost: self.active, focused: self.focused, obstruction: self.above)
-            }, send: {
+                return .init(frame: self.frame, frontmost: self.active, focused: { self.focused }, obstruction: self.above, systemDrag: self.systemDrag)
+            }, life: { self.life }, send: {
                 guard self.supported else { throw VirtualInput.Refusal.unsupported }
                 self.observed.append($0)
             })
@@ -43,6 +45,68 @@ struct VirtualInputTests {
         f.focused = false
         #expect(throws: VirtualInput.Refusal.focusMismatch) { try d.perform(.text("q"),lease:id) }
         #expect(f.observed.count == 4)
+    }
+
+    @Test func buttonsClicksAndModifiersReachTheEvent() throws {
+        let f = Fixture(), d = try f.open()
+        let id = try #require(d.lease), at = CGPoint(x: -1162, y: 1320)
+        var manner = VirtualInput.Manner()
+        manner.button = .right
+        manner.count = 2
+        manner.modifiers = .maskCommand
+        try d.perform(.move(CGPoint(x: 350, y: 200)), lease: id)
+        try d.perform(.down, lease: id, manner: manner)
+        try d.perform(.up, lease: id)
+        var released = manner
+        released.modifiers = []
+        #expect(f.observed.suffix(2) == [.pointer(.rightMouseDown, at, manner), .pointer(.rightMouseUp, at, released)])
+        // A held modifier key applies to what follows, and only while it is down.
+        try d.perform(.keyDown(56), lease: id)
+        try d.perform(.keyDown(0), lease: id)
+        try d.perform(.keyUp(0), lease: id)
+        try d.perform(.keyUp(56), lease: id)
+        try d.perform(.keyDown(0), lease: id)
+        #expect(f.observed.suffix(5) == [.key(56, true, .maskShift), .key(0, true, .maskShift), .key(0, false, .maskShift),
+                                         .key(56, false), .key(0, true)])
+    }
+
+    @Test func hidingTheUsersOtherAppsIsRefused() throws {
+        let f = Fixture(), d = try f.open()
+        let id = try #require(d.lease)
+        try d.perform(.keyDown(55), lease: id)
+        try d.perform(.keyDown(58), lease: id)
+        #expect(throws: VirtualInput.Refusal.unsupported) { try d.perform(.keyDown(4), lease: id) }
+        #expect(d.keysHeld == 0 && !f.observed.contains(.key(4, true, [.maskCommand, .maskAlternate])))
+    }
+
+    @Test func aPressedPointerMayLeaveItsWindowAndResizeIt() throws {
+        let f = Fixture(), d = try f.open()
+        let id = try #require(d.lease)
+        try d.perform(.move(CGPoint(x: 810, y: 528)), lease: id)
+        try d.perform(.down, lease: id)
+        f.frame.size = CGSize(width: 520, height: 420)
+        try d.perform(.move(CGPoint(x: 840, y: 560)), lease: id)
+        #expect(d.frame == f.frame)
+        // A menu that opened under the press does not take the release.
+        f.above = [f.frame]
+        try d.perform(.up, lease: id)
+        #expect(!d.pressed && f.observed.last == .pointer(.leftMouseUp, CGPoint(x: -672, y: 1680)))
+        #expect(throws: VirtualInput.Refusal.outsideWindow) { try d.perform(.move(CGPoint(x: 900, y: 560)), lease: id) }
+        // Without a press the frame must not change.
+        f.above = []
+        f.frame.size.width += 1
+        #expect(throws: VirtualInput.Refusal.staleTarget) { try d.perform(.move(CGPoint(x: 400, y: 200)), lease: id) }
+    }
+
+    @Test func aSystemDragEndsWithACleanRelease() throws {
+        let f = Fixture(), d = try f.open()
+        let id = try #require(d.lease)
+        try d.perform(.move(CGPoint(x: 400, y: 200)), lease: id)
+        try d.perform(.down, lease: id)
+        f.systemDrag = true
+        #expect(throws: VirtualInput.Refusal.systemDrag) { try d.perform(.move(CGPoint(x: 420, y: 220)), lease: id) }
+        try d.perform(.up, lease: id)
+        #expect(!d.pressed && d.lease == id)
     }
 
     @Test func clickUsesOnlyTheSessionPosition() throws {
@@ -107,17 +171,34 @@ struct VirtualInputTests {
                                                 .key(0, false)])
     }
 
-    @Test func noReleaseToReplacementOrWrongDocument() throws {
-        for removed in [true, false] {
+    /// ⌘N, ⌘W and ⌘Q change windows between the press and the release.
+    @Test func aKeyIsLetGoWhateverItDidToTheWindow() throws {
+        for revoked in [true, false] {
+            for life in [VirtualInput.Life.open, .windowClosed, .exited] {
+                let f = Fixture(), input = try f.open()
+                let id = try #require(input.lease)
+                try input.perform(.keyDown(13), lease: id)
+                f.dead = life != .open
+                f.focused = false
+                f.life = life
+                if revoked { #expect(input.revoke()) } else { try input.perform(.keyUp(13), lease: id) }
+                #expect(input.keysHeld == 0)
+                #expect(f.observed == (life == .exited ? [.key(13, true)] : [.key(13, true), .key(13, false)]))
+            }
+        }
+    }
+
+    @Test func aButtonIsNeverLetGoOverAnotherWindow() throws {
+        for life in [VirtualInput.Life.open, .windowClosed, .exited] {
             let f = Fixture(), input = try f.open()
             let id = try #require(input.lease)
-            try input.perform(.keyDown(17), lease: id)
-            f.dead = removed
-            f.focused = false
-            #expect(!input.revoke())
-            #expect(!input.revoke())
-            #expect(input.lease == nil)
-            #expect(f.observed == [.key(17, true)])
+            try input.perform(.move(CGPoint(x: 400, y: 180)), lease: id)
+            try input.perform(.down, lease: id)
+            f.dead = true
+            f.life = life
+            // While the window is still there and does not answer, the outcome is unknown.
+            #expect(input.revoke() == (life != .open) && input.revoke() == (life != .open))
+            #expect(f.observed.count == 2)
         }
     }
 

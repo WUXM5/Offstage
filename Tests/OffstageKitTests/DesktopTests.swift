@@ -3,51 +3,29 @@ import Testing
 @testable import OffstageKit
 
 struct DesktopTests {
-    @Test func sharingIndicatorNeedsAnUnambiguousButtonAndBoundWindow() {
-        let target = CGRect(x: 400, y: 200, width: 1440, height: 940)
+    @Test func sharingIndicatorIsTheBadgeInTheCornerOfAWindow() {
+        let window = CGRect(x: 400, y: 200, width: 1440, height: 940)
         let badge = CGRect(x: 412, y: 213, width: 66, height: 20)
         func match(_ frame: CGRect, modal: Bool? = false, main: Bool? = false,
-                   focused: Bool? = false, children: Int = 1, button: Bool = true) -> SharingIndicator {
-            SharingIndicator.identify(frame: frame, targets: [target], modal: modal, main: main,
-                                      focused: focused, children: children, sharingButton: button)
+                   focused: Bool? = false, children: Int = 1, button: Bool = true) -> Bool {
+            SharingIndicator.matches(frame: frame, windows: [window], modal: modal, main: main,
+                                     focused: focused, children: children, sharingButton: button)
         }
-        #expect(match(badge, children: 0, button: false) == .pending)
-        #expect(match(badge) == .confirmed)
-        #expect(match(badge, button: false) == .unrelated)
-        #expect(match(badge, children: 2) == .unrelated)
-        #expect(match(badge, modal: true) == .unrelated)
-        #expect(match(badge, modal: nil) == .unrelated)
-        #expect(match(badge, main: true) == .unrelated)
-        #expect(match(badge, focused: true) == .unrelated)
-        #expect(match(badge, focused: nil) == .unrelated)
-        #expect(match(badge.offsetBy(dx: 0, dy: 100)) == .unrelated)
-        #expect(match(badge.offsetBy(dx: -20, dy: 0)) == .unrelated)
-        #expect(SharingIndicator.identify(frame: badge, targets: [], modal: false, main: false,
-                                          focused: false, children: 1, sharingButton: true) == .unrelated)
-    }
-
-    @Test func slowCensusDoesNotConsumeSharingButtonReadinessTime() {
-        let target = CGRect(x: 4145, y: 2317, width: 1110, height: 905)
-        let badge = CGRect(x: 4151, y: 2323, width: 66, height: 20)
-        func read(_ count: Int, _ button: Bool) -> SharingIndicator {
-            SharingIndicator.identify(frame: badge, targets: [target], modal: false, main: false, focused: false,
-                                      children: count, sharingButton: button)
-        }
-        var probe = SharingIndicator.Verification(scanStart: 100)
-        // A slow first AX census, then the 214 ms delay seen in a real preview.
-        let first = probe.shouldRetry(read(0, false), at: 100.6)
-        let second = probe.shouldRetry(read(0, false), at: 100.8)
-        #expect(first && second)
-        let complete = read(1, true)
-        #expect(complete == .confirmed)
-        let decisions = [
-            probe.shouldRetry(complete, at: 100.814),
-            probe.shouldRetry(read(1, false), at: 100.82),
-            probe.shouldRetry(read(2, true), at: 100.83),
-            probe.shouldRetry(read(0, false), at: 101.06),
-        ]
-        #expect(decisions.allSatisfy { !$0 })
-        #expect(probe.waitingSince == 100.6)
+        #expect(match(badge))
+        // Its button is late, or the busy app answers nothing at all.
+        #expect(match(badge, children: 0, button: false))
+        #expect(match(badge, modal: nil, main: nil, focused: nil, children: 0, button: false))
+        // An empty dialog of a size that could still ask something.
+        #expect(!match(CGRect(x: 412, y: 213, width: 260, height: 120), children: 0, button: false))
+        #expect(!match(badge, button: false))
+        #expect(!match(badge, children: 2))
+        #expect(!match(badge, modal: true))
+        #expect(!match(badge, main: true))
+        #expect(!match(badge, focused: true))
+        #expect(!match(badge.offsetBy(dx: 0, dy: 100)))
+        #expect(!match(badge.offsetBy(dx: -20, dy: 0)))
+        #expect(!SharingIndicator.matches(frame: badge, windows: [], modal: false, main: false,
+                                          focused: false, children: 1, sharingButton: true))
     }
 
     @MainActor @Test func recoveryKeepsUnconfirmedWorkUntilAcknowledged() async throws {
@@ -194,7 +172,7 @@ extension DesktopTests {
         var req = ControlRequest(cmd:"desktop")
         req.desktop = DesktopRequest("click",session:UUID().uuidString,credential:"wrong",generation:1)
         let failure = try ControlClient.send(req,to:file,timeout:4)
-        #expect(!failure.ok && failure.code == "NOT_AUTHORIZED" && failure.credential == nil)
+        #expect(!failure.ok && failure.code == "SESSION_NOT_FOUND" && failure.credential == nil)
         req.desktop = DesktopRequest("frame")
         let result = try ControlClient.send(req,to:file,timeout:4)
         #expect(result.desktop?["image"]?.text?.count == 3_000_000)

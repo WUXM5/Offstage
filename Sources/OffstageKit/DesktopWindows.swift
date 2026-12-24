@@ -9,34 +9,20 @@ private struct ScannedWindow {
     let normal: Bool
 }
 
-/// Some AppKit versions publish the sharing badge as a separate AXDialog.
-/// Its button can appear a few frames after the window itself.
+/// While anything captures a window, AppKit puts a small badge in its corner. Some versions publish it
+/// as a separate AXDialog. Its button appears late, and not at all while the app is busy.
 enum SharingIndicator {
-    case confirmed, pending, unrelated
+    /// Too small to ask the user anything. If a button does turn up, the next scan sees it.
+    static func fits(_ size: CGSize) -> Bool { size.width <= 80 && size.height <= 24 }
 
-    // Start the grace period on the first incomplete badge, not before the AX
-    // census. Share one budget per scan so changing window IDs cannot extend it.
-    struct Verification {
-        let scanStart: TimeInterval
-        private(set) var waitingSince: TimeInterval?
-
-        mutating func shouldRetry(_ match: SharingIndicator, at time: TimeInterval) -> Bool {
-            guard match == .pending else { return false }
-            if let waitingSince { return time - waitingSince < 0.45 }
-            waitingSince = time
-            return true
-        }
-    }
-
-    static func identify(frame: CGRect, targets: [CGRect], modal: Bool?, main: Bool?, focused: Bool?,
-                         children: Int, sharingButton: Bool) -> Self {
-        guard modal == false, main == false, focused == false, !frame.isEmpty,
-              targets.contains(where: { target in
-                  target.contains(frame) && frame.minY - target.minY <= frame.height &&
-                      frame.minX - target.minX <= frame.height
-              }) else { return .unrelated }
-        if children == 0 { return .pending }
-        return children == 1 && sharingButton ? .confirmed : .unrelated
+    static func matches(frame: CGRect, windows: [CGRect], modal: Bool?, main: Bool?, focused: Bool?,
+                        children: Int, sharingButton: Bool) -> Bool {
+        guard modal != true, main != true, focused != true, !frame.isEmpty,
+              windows.contains(where: { window in
+                  window.contains(frame) && frame.minY - window.minY <= frame.height &&
+                      frame.minX - window.minX <= frame.height
+              }) else { return false }
+        return children == 0 ? fits(frame.size) : children == 1 && sharingButton
     }
 }
 
@@ -142,37 +128,30 @@ extension DesktopService {
         let epoch = s.gate.generation
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.3)
-        var windows: [ScannedWindow]
-        var visible: [Int: Windows.VisibleWindow]
-        var verification = SharingIndicator.Verification(scanStart: now)
-        while true {
-            try s.gate.check(epoch)
-            guard !app.isTerminated, birth == ProcessBirth(pid) else { try detach(s); return }
-            guard !app.isActive else { throw DesktopError("ISOLATION_BREACH") }
-            try s.displayCheck(recorder)
-            try s.checkBoundary()
-            guard let list = AX.value(root, kAXWindowsAttribute, as: [AXUIElement].self) else {
-                if s.dedicated, let rows = Windows.visibleWindowSnapshot(includingPanels: true),
-                   !s.targets.keys.contains(where: { rows[$0] != nil }) {
-                    for target in Array(s.targets.values) { try s.suspend(target, explicit: false) }
-                    s.unsettled = nil
-                    return
-                }
-                if !s.targets.isEmpty && !s.stillSettling() { throw DesktopError("STALE_TARGET") }
+        let start = now
+        try s.gate.check(epoch)
+        guard !app.isTerminated, birth == ProcessBirth(pid) else { try detach(s); return }
+        guard !FrontProcess.holdsFront(pid) else { throw DesktopError("ISOLATION_BREACH") }
+        try s.displayCheck(recorder)
+        try s.checkBoundary()
+        guard let list = AX.value(root, kAXWindowsAttribute, as: [AXUIElement].self) else {
+            if s.dedicated, let rows = Windows.visibleWindowSnapshot(includingPanels: true),
+               !s.targets.keys.contains(where: { rows[$0] != nil }) {
+                for target in Array(s.targets.values) { try s.suspend(target, explicit: false) }
+                s.unsettled = nil
                 return
             }
-            windows = list.compactMap { el in
-                let id = Windows.id(of: el)
-                guard id > 0, Windows.pid(of: el) == pid else { return nil }
-                return ScannedWindow(id: id, element: el, normal: Windows.isNormal(el))
-            }
-            guard let rows = Windows.visibleWindowSnapshot(includingPanels: true) else { throw DesktopError("WINDOW_CENSUS_FAILED") }
-            try s.checkBoundary(rows)
-            visible = rows
-            if try checkDialogs(windows, visible: visible, pid: pid, session: s, verification: &verification) { break }
-            // Keep input gated and repeat the entire census. Never admit an empty dialog on timeout.
-            try await Task.sleep(for: .milliseconds(35))
+            if !s.targets.isEmpty && !s.stillSettling() { throw DesktopError("STALE_TARGET") }
+            return
         }
+        let windows = list.compactMap { el -> ScannedWindow? in
+            let id = Windows.id(of: el)
+            guard id > 0, Windows.pid(of: el) == pid else { return nil }
+            return ScannedWindow(id: id, element: el, normal: Windows.isNormal(el))
+        }
+        guard let visible = Windows.visibleWindowSnapshot(includingPanels: true) else { throw DesktopError("WINDOW_CENSUS_FAILED") }
+        try s.checkBoundary(visible)
+        try checkDialogs(windows, visible: visible, pid: pid, session: s, since: start)
         let gated = s.dedicated
         if gated {
             // orderOut may remove the AX window while WindowServer still
@@ -189,12 +168,14 @@ extension DesktopService {
             let id = window.id, el = window.element
             if s.strays.contains(id) { continue }
             if let target = s.targets[id] {
-                if gated, let rect = AX.frame(el), rect != target.frame, s.initialArea.contains(rect),
+                // While its edge is dragged, the window changes with every step.
+                let held = s.device?.pressed == true && s.pointerTarget == target.ref
+                if gated, !held, let rect = AX.frame(el), rect != target.frame, s.reach.contains(rect),
                    visible[id]?.frame == rect {
                     s.changeLayout()
                     target.frame = rect
                 }
-                do { try target.check(s.initialArea) }
+                do { try target.check(s.reach, held: held) }
                 catch let error as DesktopError where error.code == "STALE_TARGET" && ProcessBirth(pid) == birth {
                     guard s.stillSettling() else { throw error }
                     return
@@ -230,13 +211,13 @@ extension DesktopService {
         if !s.follow && candidates.count > 1 { throw DesktopError("TARGET_AMBIGUOUS") }
         for (id, el) in candidates {
             try s.gate.check(epoch)
-            guard !app.isActive, ProcessBirth(pid) == birth, Windows.id(of: el) == id,
+            guard !FrontProcess.holdsFront(pid), ProcessBirth(pid) == birth, Windows.id(of: el) == id,
                   AX.value(el, "AXFullScreen", as: Bool.self) != true,
                   let original = AX.frame(el), !original.isEmpty else { throw DesktopError("STALE_TARGET") }
             let area = s.initialArea
             let minimized = AX.isMinimized(el)
             var frame = original
-            if !area.contains(original) || minimized {
+            if !s.reach.contains(original) || minimized {
                 guard !gated, original.width <= area.width, original.height <= area.height,
                       AX.settable(el, kAXPositionAttribute) else { throw DesktopError("OUT_OF_SCOPE") }
                 let cascade = CGFloat(s.targets.count % 5 * 24)
@@ -260,7 +241,7 @@ extension DesktopService {
             while true {
                 try s.gate.check(epoch)
                 try s.checkBoundary()
-                guard ProcessBirth(pid) == birth, Windows.id(of:el) == id, !app.isActive else {
+                guard ProcessBirth(pid) == birth, Windows.id(of:el) == id, !FrontProcess.holdsFront(pid) else {
                     throw DesktopError("STALE_TARGET")
                 }
                 if AX.frame(el) == frame, let cg = Windows.visibleWindows()[id], cg.pid == pid, cg.frame == frame {
@@ -274,7 +255,7 @@ extension DesktopService {
             try s.displayCheck(recorder)
             let target = DesktopTarget(element: el, number: id, pid: pid, birth: birth,
                 placement: original == frame ? "inside" : "moved", frame: frame)
-            try target.check(area)
+            try target.check(s.reach)
             s.changeLayout()
             s.targets[id] = target
             s.suspended[id] = nil
@@ -290,8 +271,9 @@ extension DesktopService {
     }
 
     private func checkDialogs(_ windows: [ScannedWindow], visible: [Int: Windows.VisibleWindow],
-                              pid: pid_t, session s: DesktopSession, verification: inout SharingIndicator.Verification) throws -> Bool {
-        var ready = true
+                              pid: pid_t, session s: DesktopSession, since start: TimeInterval) throws {
+        // Before the first window is bound there are no targets yet.
+        let frames = windows.filter(\.normal).compactMap { visible[$0.id]?.frame }
         for window in windows {
             let id = window.id, el = window.element
             let modal = AX.value(el, kAXModalAttribute, as: Bool.self)
@@ -311,20 +293,9 @@ extension DesktopService {
                     focused = AX.value(el, kAXFocusedAttribute)
                     sharingButton = children.count == 1 && Windows.pid(of: children[0]) == pid &&
                         AX.role(children[0]) == kAXButtonRole && AX.title(children[0]) == "WindowSharingSessionButton"
-                    let match = SharingIndicator.identify(frame: row.frame, targets: s.targets.values.map(\.frame),
-                        modal: modal, main: main, focused: focused,
-                        children: children.count, sharingButton: sharingButton)
-                    if match == .confirmed { continue }
-                    let firstCheck = verification.waitingSince == nil
-                    if verification.shouldRetry(match, at: now) {
-                        if firstCheck {
-                            let elapsed = Int((now - verification.scanStart) * 1000)
-                            windowLog.info("Sharing indicator pending pid=\(pid) window=\(id) scanMs=\(elapsed)")
-                        }
-                        ready = false
-                        continue
-                    }
-                    badge = match == .pending ? "timedOut" : "unrelated"
+                    if SharingIndicator.matches(frame: row.frame, windows: frames, modal: modal, main: main, focused: focused,
+                                                children: children.count, sharingButton: sharingButton) { continue }
+                    badge = "unrelated"
                 }
                 cause = "AXDialog"
             } else { continue }
@@ -336,8 +307,7 @@ extension DesktopService {
             let modalState = modal.map(String.init) ?? "unknown"
             let mainState = main.map(String.init) ?? "unknown"
             let focusState = focused.map(String.init) ?? "unknown"
-            let scanMs = Int((now - verification.scanStart) * 1000)
-            let waitMs = verification.waitingSince.map { Int((now - $0) * 1000) } ?? 0
+            let scanMs = Int((now - start) * 1000)
             let capture = s.movieFile != nil ? "record" : s.stream != nil ? "subscribe" : "none"
             windowLog.error("""
                 UNSAFE_DIALOG cause=\(cause, privacy: .public) pid=\(pid) window=\(id) \
@@ -345,11 +315,10 @@ extension DesktopService {
                 visible=\(visible[id] != nil) bound=\(s.targets[id] != nil) size=\(size, privacy: .public) \
                 feed=\(capture, privacy: .public) badge=\(badge, privacy: .public) \
                 main=\(mainState, privacy: .public) focused=\(focusState, privacy: .public) children=\(children.count) \
-                sharingButton=\(sharingButton) scanMs=\(scanMs) waitMs=\(waitMs)
+                sharingButton=\(sharingButton) scanMs=\(scanMs)
                 """)
             throw DesktopError("UNSAFE_DIALOG")
         }
-        return ready
     }
 
     private func restore(_ item: ReturnPoint) async throws {

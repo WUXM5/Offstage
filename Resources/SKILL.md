@@ -20,7 +20,7 @@ You don't need this skill when no window opens, as in headless runs, unit or bac
 | Google Chrome 159+, Calculator or TextEdit, unmodified | [Open a supported app](#open-a-supported-app) |
 | The window is already open | [Borrow an open window](#borrow-an-open-window) |
 | The user wants a video | [Record](#record) |
-| The check needs global input, real foreground activation, native menu tracking, the system text selection, the clipboard or full screen | A separate VM. Offstage cannot stand in for these |
+| The check needs global input, hover effects of native controls, system drag and drop, an input method such as Pinyin, the clipboard, minimize, full screen, the Dock or a permission prompt | A separate VM. Offstage cannot stand in for these |
 
 A suite can mix these. Run the cases that fit on Offstage, send the rest to a VM, and say which ran where.
 
@@ -45,7 +45,8 @@ offstage desktop reserve --task "Settings tests" --executable "$APP" --width 140
 offstage desktop acquire "$RESERVATION" --task "case 1" --executable "$APP"
 # {"ok": true, "session": SESSION, "workspace": {"bounds": …, "area": …, "appKitArea": …, "scale": 2}}
 
-# Start $APP with its window inside the area and check its frame.
+# Start $APP with its window inside the area and check its frame. Run the binary, or use open -g -n.
+# A plain open -n brings the new process to the user's front.
 offstage desktop attach "$SESSION" --pid "$PID" --window "$WINDOW"
 # Run the test.
 offstage desktop heartbeat "$SESSION"               # repeat well within the ttl
@@ -122,9 +123,11 @@ The window leaves the user's screen and returns on close, so tell them first. It
 
 Every call after `open` or `acquire` takes the session id. Read `windows SESSION` for the current `target` and pass it with `--target`.
 
-- **Look.** `capture --save` returns a clean PNG. `controls` lists accessibility controls, and `capabilities` says which input works.
-- **Pointer.** `move --x --y`, `click`, `down`, `up`, `drag --to-x --to-y`, `scroll --dx 0 --dy -60`. Coordinates are display points in the task area. Add `--capture ID` to use pixels of that PNG. The task has its own pointer.
-- **Keyboard.** `key --code N` sends a macOS key code. `text --stdin` types UTF-8 without the clipboard.
+- **Look.** `capture --save` returns a clean PNG of the window. Add `--popups` to include its open menus and popovers. `controls` lists accessibility controls, and `capabilities` says which input works.
+- **Activate first.** An app in the background uses the first click only to become active, and may ignore the rest of it. `activate` makes the app treat the window as active while the user keeps the front and the keyboard. Send it once before you click, and again after `deactivate`, which tests what the app does when the user switches away. It works for apps the task started, not for borrowed windows.
+- **Pointer.** `move --x --y`, `click`, `down`, `up`, `drag --to-x --to-y`, `scroll --dx 0 --dy -60`. All of them take `--x --y` or use the current position. Coordinates are display points in the task area. Add `--capture ID` to use pixels of that PNG. The task has its own pointer. `click` takes `--count 2` and `--button right` or `middle`. `scroll` takes `--phase` and `--momentum` for trackpad gestures. A drag on the window's corner resizes it.
+- **Keyboard.** `key --code N` sends a macOS key code, with `--modifiers cmd,shift` for a shortcut. `text --stdin` types UTF-8 without the clipboard. Command-C and Command-X still write to the user's clipboard, so avoid them.
+- **Menus.** After a click opens a pop-up or context menu, `controls` lists its items by title. `controls --menu-bar` lists the app's menu bar commands. Run one with `press --control ID`, or use the arrow keys and Return in an open menu. A click on a menu item does not work.
 - **Accessibility.** `press --control ID` and `set-value --control ID --stdin` follow a different path from real clicks, so report them separately.
 - **Confirm.** Give each action a unique `--request ID`. A posted event is not proof. Look at the result, or use `verify --id ID --control CONTROL --stdin` for a text field. If an outcome is unclear, read `action --id ID` before you send anything again.
 - **Observe again** after each action, after a layout change, and when a capture is older than 10 seconds.
@@ -144,7 +147,9 @@ If a window hides and returns, its old `target` is dead. Read `windows` again. A
 |---|---|
 | `USER_ACTIVE` | Nothing changed. Wait for a pause and retry |
 | `ISOLATION_BREACH` | The app took the front or the keyboard, or the user's pointer entered the display. `status` says which in `incident`. Stop the app and tell the user |
-| `WINDOW_ESCAPED` | The app kept moving a window off the display. Stop the app, read `status`, tell the user what may have shown on their screen |
+| `WINDOW_ESCAPED` | A window left the display. If `incident.type` is `windowTooLarge`, open a larger display. Otherwise stop the app, read `status`, tell the user what may have shown on their screen |
+| `SYSTEM_DRAG` | The app started a system drag and drop, which follows the real pointer. The task keeps running. Deliver the content another way, or test it in a VM |
+| `SESSION_NOT_FOUND` | The session ended or Offstage restarted. Check `recovery`, then open a new one |
 | `DISPLAY_CHANGED` | The task's display is gone. Close the session and open a new one |
 | `DISPLAY_BUDGET` | macOS did not connect another display. Close the ones you no longer need, then retry |
 | `UNSAFE_DIALOG` | Check the app's dialog. Do not send input past it or open a second session |
@@ -152,7 +157,7 @@ If a window hides and returns, its old `target` is dead. Read `windows` again. A
 | `CONTROL_REVOKED`, or the user paused or took over | Wait until they choose **Hand back** in the Offstage window, then read `status` |
 | `POINTER_GUARD_UNAVAILABLE`, `PERMISSION_REQUIRED` | Ask the user to check Screen Recording and Accessibility for Offstage. Do not retry in a loop |
 | `APP_STILL_OPEN`, `STILL_RUNNING` | Quit the app, or let the user choose **Handle it** for unsaved work, then close again |
-| `focusGuard: unavailable` | The task still runs but pauses if its app takes the front |
+| `focusGuard: unavailable` | The task still runs but pauses if its app takes the front, and `activate` does not work. `focusGuardReason` says why. Offstage retries after 10 seconds |
 | `CLEANUP_PENDING` | Read `recovery`, then `recover SESSION`. Use `--acknowledge` only after checking the leftover by hand |
 
 If the command cannot connect, start the app with `open -g /Applications/Offstage.app --args --offstage-background`, without `-j` or `--hide`. `offstage status --no-launch` checks a running app without opening it. If `offstage` is not on PATH, try `~/.local/bin/offstage` or `/Applications/Offstage.app/Contents/Helpers/offstage`.

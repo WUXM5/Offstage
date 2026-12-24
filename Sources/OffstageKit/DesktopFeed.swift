@@ -12,6 +12,13 @@ enum WindowCapture {
               w.isOnScreen, w.frame.equalTo(frame) else { throw DesktopError("STALE_TARGET") }
         return SCContentFilter(desktopIndependentWindow: w)
     }
+    static func source(display: CGDirectDisplayID, windows: [Int: CGRect]) async throws -> SCContentFilter {
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        guard let screen = content.displays.first(where: { $0.displayID == display }) else { throw DesktopError("DISPLAY_CHANGED") }
+        let found = content.windows.filter { windows[Int($0.windowID)] == $0.frame }
+        guard found.count == windows.count else { throw DesktopError("STALE_TARGET") }
+        return SCContentFilter(display: screen, including: found)
+    }
     static func config(_ size: CGSize, fps: Int = 15) -> SCStreamConfiguration {
         let cfg = SCStreamConfiguration()
         cfg.width = Int(size.width)

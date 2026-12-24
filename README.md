@@ -78,13 +78,14 @@ A glow around the picture means an agent is working. A solid outline means you h
 - **Steady coordinates.** A display in use stays where it is while others connect and disconnect. Displays are removed newest first. One with another attached after it stays connected as a spare until that one is gone.
 - **Managed desktops.** Each input event targets one process and is checked against the original window. The task has its own pointer and the system cursor does not move. There is no limit on how many displays run at once, but the more there are, the longer it takes to connect or remove one. When a task ends, its display stays connected for 10 minutes for the next one, so your screens rearrange less often. You can change that in **Settings → Agent**. Agents can list every display and pick a free one.
 - **New windows stay with the task.** When the app opens another document, a popup or a second browser profile, the window goes to the task's display. Offstage pauses the task only if the app keeps moving a window away.
-- **Focus guard.** While a task runs, the apps it started can't come to the front or take your keyboard, even if they try. A small helper process applies the rule and removes it when the last task ends, when Offstage quits or crashes, and while the screen is locked. If macOS doesn't allow it, Offstage pauses the task when it sees focus move.
+- **Focus guard.** While a task runs, the apps it started can't come to the front or take your keyboard, even if they try. A small helper process applies the rule and removes it when the last task ends, when Offstage quits or crashes, and while the screen is locked. If macOS doesn't allow it, Offstage pauses the task when it sees focus move. Offstage can also tell such an app that its window is active, so shortcuts, menus and first clicks behave as usual while you keep the front.
 - **Permissions stay with the app.** The `offstage` command talks to the app over a Unix socket that only your user can open. Terminals and agents don't need Screen Recording permission.
 - **Quitting.** Offstage first stops every recording, finishes the files, and puts every window back.
 
 ## Limitations
 
 - A managed desktop shares your login session. Connecting a display or launching an app can move windows or flash the desktop. Use a separate VM for tests that need global input, real foreground focus or an isolated desktop.
+- Hover effects of native controls and system drag and drop follow the real pointer, so they don't work on a virtual display. Neither do input methods such as Pinyin, minimizing and full screen. The clipboard is shared with you.
 - Until a task ends, the Dock and ⌘Tab can't bring an app it started to the front. An app you already had open keeps working normally, even if a task uses one of its windows.
 - With an action on all four hot corners, the bottom-right one stops working while a display is connected.
 - When the displays go to sleep, running tasks pause. Resume them after you wake the Mac.

@@ -73,7 +73,7 @@ extension DesktopService {
         var stable: TimeInterval?
         repeat {
             try validateConnection(cmd, s)
-            guard ProcessBirth(pid) == birth, !app.isTerminated, !app.isActive else { throw DesktopError("ISOLATION_BREACH") }
+            guard ProcessBirth(pid) == birth, !app.isTerminated, !FrontProcess.holdsFront(pid) else { throw DesktopError("ISOLATION_BREACH") }
             guard let rows = Windows.visibleWindowSnapshot(includingPanels: true) else { throw DesktopError("WINDOW_CENSUS_FAILED") }
             guard !rows.values.contains(where: { $0.pid == pid }) else { throw DesktopError("BACKGROUND_LAUNCH_FAILED") }
             if app.isHidden, let windows = AX.value(root, kAXWindowsAttribute, as: [AXUIElement].self), !windows.isEmpty {
@@ -108,12 +108,12 @@ extension DesktopService {
                    windows.allSatisfy({ AX.frame($0) == placed[Windows.id(of: $0)] }) {
                     if let since = stable, now - since >= 0.18 {
                         try validateConnection(cmd, s)
-                        guard app.isHidden, !app.isActive, ProcessBirth(pid) == birth else { throw DesktopError("BACKGROUND_LAUNCH_FAILED") }
+                        guard app.isHidden, !FrontProcess.holdsFront(pid), ProcessBirth(pid) == birth else { throw DesktopError("BACKGROUND_LAUNCH_FAILED") }
                         _ = app.unhide()
                         let revealDeadline = now + 1.5
                         repeat {
                             try validateConnection(cmd, s)
-                            guard !app.isActive, ProcessBirth(pid) == birth else { throw DesktopError("ISOLATION_BREACH") }
+                            guard !FrontProcess.holdsFront(pid), ProcessBirth(pid) == birth else { throw DesktopError("ISOLATION_BREACH") }
                             if !app.isHidden, let shown = AX.value(root, kAXWindowsAttribute, as: [AXUIElement].self),
                                shown.count == placed.count, shown.allSatisfy({ window in
                                    Windows.pid(of: window) == pid && Windows.isNormal(window) && !AX.isMinimized(window) &&

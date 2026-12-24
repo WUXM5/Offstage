@@ -59,7 +59,7 @@ extension DesktopService {
                 stage = "executable"
                 guard file.path == url.path else { throw DesktopError("INSTANCE_MISMATCH") }
                 stage = "activation"
-                guard !app.isActive else { throw DesktopError("ISOLATION_BREACH") }
+                guard !FrontProcess.holdsFront(pid) else { throw DesktopError("ISOLATION_BREACH") }
                 stage = "launching"
                 if app.isFinishedLaunching {
                     stage = "windowVisible"

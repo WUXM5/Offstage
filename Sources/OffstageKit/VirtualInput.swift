@@ -50,7 +50,20 @@ package enum WindowEvent {
 package final class VirtualInput {
     package enum Refusal: String, Error {
         case staleTarget, staleLease, noPosition, outsideWindow, occluded, focusMismatch
-        case invalidSequence, unsupported, interrupted
+        case invalidSequence, unsupported, interrupted, systemDrag
+    }
+
+    package enum Button: String { case left, right, middle }
+
+    /// How an action is delivered: which button, which click of a double click,
+    /// the modifier keys, and the phases of a trackpad scroll.
+    package struct Manner: Equatable {
+        package var button = Button.left
+        package var count = 1
+        package var modifiers: CGEventFlags = []
+        package var phase = 0
+        package var momentum = 0
+        package init() {}
     }
 
     package enum Action: Equatable {
@@ -60,34 +73,45 @@ package final class VirtualInput {
     struct Observation {
         let frame: CGRect
         let frontmost: Bool
-        let focused: Bool
+        let focused: () -> Bool
         let obstruction: [CGRect]
+        /// macOS covers every screen while an app runs a drag and drop session.
+        var systemDrag = false
     }
 
+    /// What became of the window that took a press.
+    enum Life { case open, windowClosed, exited }
+
     enum Delivery: Equatable {
-        case pointer(CGEventType, CGPoint)
-        case key(CGKeyCode, Bool)
-        case scroll(CGPoint, Int32, Int32)
+        case pointer(CGEventType, CGPoint, Manner = Manner())
+        case key(CGKeyCode, Bool, CGEventFlags = [])
+        case scroll(CGPoint, Int32, Int32, Manner = Manner())
         case unicode(String, Bool)
     }
 
-    private let frame: CGRect
+    /// A window can resize while its own edge is dragged.
+    package private(set) var frame: CGRect
+    /// Its frame when the button went down.
+    private(set) var grabbed: CGRect?
     private let area: CGRect
-    private let observe: () throws -> Observation
+    private let observe: (_ pressed: Bool) throws -> Observation
+    private let life: () -> Life
     private let send: (Delivery) throws -> Void
     private var heldKeys: [CGKeyCode] = []
+    private var held = Manner()
     private var releaseConfirmed = true
     package private(set) var position: CGPoint?
     package private(set) var pressed = false
     package private(set) var lease: UUID? = UUID()
     package var keysHeld: Int { heldKeys.count }
 
-    init(area: CGRect, frame: CGRect, observe: @escaping () throws -> Observation,
+    init(area: CGRect, frame: CGRect, observe: @escaping (_ pressed: Bool) throws -> Observation, life: @escaping () -> Life = { .open },
          send: @escaping (Delivery) throws -> Void) throws {
         guard !frame.isEmpty, area.contains(frame) else { throw Refusal.outsideWindow }
         self.frame = frame
         self.area = area
         self.observe = observe
+        self.life = life
         self.send = send
     }
 
@@ -105,42 +129,57 @@ package final class VirtualInput {
         }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
-        try self.init(area: display.area, frame: frame, observe: {
+        var latest = frame
+        try self.init(area: DesktopSession.reach(display.area, on: display.id), frame: frame, observe: { pressed in
             guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else { throw Refusal.unsupported }
             guard let live = try? recorder.managedDisplay(screen), live.id == display.id,
                   live.area == display.area, CGDisplayIsActive(display.id) != 0,
                   !process.isTerminated, ProcessBirth(pid) == started,
-                  Windows.id(of: handle) == window, let rect = AX.frame(handle),
                   let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0)
                     as? [[String: Any]],
                   let index = rows.firstIndex(where: { $0[kCGWindowNumber as String] as? Int == window }),
                   rows[index][kCGWindowOwnerPID as String] as? pid_t == pid,
                   let bounds = rows[index][kCGWindowBounds as String] as? NSDictionary,
-                  CGRect(dictionaryRepresentation: bounds) == rect else { throw Refusal.staleTarget }
+                  let rect = CGRect(dictionaryRepresentation: bounds),
+                  // An app that follows the pointer reports its size late. WindowServer has what is on screen.
+                  pressed || Windows.id(of: handle) == window && AX.frame(handle) == rect else { throw Refusal.staleTarget }
+            latest = rect
+            let systemDrag = rows[..<index].contains { $0[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.draggingWindow)) }
             let above = rows[..<index].compactMap { row -> CGRect? in
                 guard let bounds = row[kCGWindowBounds as String] as? NSDictionary,
                       let r = CGRect(dictionaryRepresentation: bounds),
                       r.intersects(rect), (row[kCGWindowAlpha as String] as? Double) != 0 else { return nil }
                 return r
             }
-            let focused = AX.value(app, kAXFocusedWindowAttribute, as: AXUIElement.self)
-            return Observation(frame: rect, frontmost: process.isActive,
-                               focused: focused.map { Windows.id(of: $0) == window } == true, obstruction: above)
+            return Observation(frame: rect, frontmost: FrontProcess.holdsFront(pid),
+                               focused: { AX.value(app, kAXFocusedWindowAttribute, as: AXUIElement.self).map { Windows.id(of: $0) == window } == true },
+                               obstruction: above, systemDrag: systemDrag)
+        }, life: {
+            guard !process.isTerminated, ProcessBirth(pid) == started else { return .exited }
+            return Windows.visibleWindows()[window]?.pid == pid ? .open : .windowClosed
         }, send: { delivery in
             let event: CGEvent
             var point: CGPoint?
+            // The real user's held modifiers must never turn a trial key into a shortcut.
+            var flags: CGEventFlags = []
             switch delivery {
-            case let .pointer(kind, at):
+            case let .pointer(kind, at, manner):
+                let button: CGMouseButton = manner.button == .left ? .left : manner.button == .right ? .right : .center
                 guard let e = CGEvent(mouseEventSource: source, mouseType: kind,
-                                      mouseCursorPosition: at, mouseButton: .left) else { throw Refusal.unsupported }
-                if kind == .leftMouseDown || kind == .leftMouseUp {
-                    e.setIntegerValueField(.mouseEventClickState, value: 1)
-                }
+                                      mouseCursorPosition: at, mouseButton: button) else { throw Refusal.unsupported }
+                if kind != .mouseMoved { e.setIntegerValueField(.mouseEventClickState, value: Int64(manner.count)) }
+                flags = manner.modifiers
                 event = e
                 point = at
-            case let .scroll(at, dx, dy):
+            case let .scroll(at, dx, dy, manner):
                 guard let e = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
                                       wheel1: dy, wheel2: dx, wheel3: 0) else { throw Refusal.unsupported }
+                if manner.phase != 0 || manner.momentum != 0 {
+                    e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                    e.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(manner.phase))
+                    e.setIntegerValueField(.scrollWheelEventMomentumPhase, value: Int64(manner.momentum))
+                }
+                flags = manner.modifiers
                 event = e
                 point = at
             case let .unicode(value, down):
@@ -148,34 +187,57 @@ package final class VirtualInput {
                 let units = Array(value.utf16)
                 units.withUnsafeBufferPointer { e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress!) }
                 event = e
-            case let .key(code, down):
+            case let .key(code, down, modifiers):
                 guard let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else {
                     throw Refusal.unsupported
                 }
+                flags = modifiers
                 event = e
             }
-            // The real user's held modifiers must never turn a trial key into a shortcut.
-            event.flags = []
-            WindowEvent.post(event, pid: pid, id: window, frame: frame, at: point)
+            event.flags = flags
+            WindowEvent.post(event, pid: pid, id: window, frame: latest, at: point)
         })
     }
 
+    /// The flag a modifier key sets while it is down.
+    static func modifier(_ code: CGKeyCode) -> CGEventFlags {
+        switch code {
+        case 54, 55: return .maskCommand
+        case 56, 60: return .maskShift
+        case 58, 61: return .maskAlternate
+        case 59, 62: return .maskControl
+        case 63: return .maskSecondaryFn
+        default: return []
+        }
+    }
+    /// Its window closed or its app quit, for example after ⌘W or ⌘Q.
+    var gone: Bool { life() != .open }
+    private var heldModifiers: CGEventFlags { heldKeys.reduce(into: []) { $0.formUnion(Self.modifier($1)) } }
+
+    /// The app applies the last step of a drag after the button is up.
+    func settle() {
+        if let live = try? observe(false), area.contains(live.frame) { frame = live.frame }
+    }
+
     private func verify() throws -> Observation {
-        let live = try observe()
+        let live = try observe(pressed)
+        // Only its own gesture may change the frame. The window stays on the display.
+        if pressed, live.frame != frame, area.contains(live.frame) { frame = live.frame }
         guard live.frame == frame else { throw Refusal.staleTarget }
         guard !live.frontmost else { throw Refusal.interrupted }
         return live
     }
 
     /// Successful return means posted, not received. The consumer verifies the effect.
-    package func perform(_ action: Action, lease token: UUID) throws {
+    package func perform(_ action: Action, lease token: UUID, manner: Manner = Manner()) throws {
         // A stale sender cannot cancel a new controller. Once a valid controller
         // loses the target, resuming requires a new binding even if it reappears.
         guard lease == token else { throw Refusal.staleLease }
         do {
+            if case .keyUp(let code) = action { return try letGo(code, manner.modifiers) }
             let live = try verify()
-            try deliver(action, live: live)
-        } catch let error as Refusal where [.invalidSequence, .noPosition, .outsideWindow].contains(error) {
+            try deliver(action, live: live, manner: manner)
+        } catch let error as Refusal where [.invalidSequence, .noPosition, .outsideWindow, .systemDrag].contains(error) {
             throw error
         } catch {
             _ = revoke()
@@ -183,15 +245,26 @@ package final class VirtualInput {
         }
     }
 
-    private func deliver(_ action: Action, live: Observation) throws {
+    /// The app has the key already. Since then it may have opened, moved or closed a window, or quit.
+    /// A real keyboard lets go all the same.
+    private func letGo(_ code: CGKeyCode, _ modifiers: CGEventFlags) throws {
+        guard heldKeys.contains(code) else { throw Refusal.invalidSequence }
+        // A modifier key no longer carries its own flag when it is let go.
+        if life() != .exited { try send(.key(code, false, modifiers.union(heldModifiers).subtracting(Self.modifier(code)))) }
+        heldKeys.removeAll { $0 == code }
+    }
+
+    private func deliver(_ action: Action, live: Observation, manner given: Manner) throws {
+        var manner = given
+        manner.modifiers.formUnion(heldModifiers)
         switch action {
         case let .scroll(dx, dy):
             guard let p = position, !pressed else { throw Refusal.noPosition }
             let global = CGPoint(x: area.minX + p.x, y: area.minY + p.y)
             guard !live.obstruction.contains(where: { $0.contains(global) }) else { throw Refusal.occluded }
-            try send(.scroll(global, dx, dy))
+            try send(.scroll(global, dx, dy, manner))
         case let .text(value):
-            guard live.focused else { throw Refusal.focusMismatch }
+            guard live.focused() else { throw Refusal.focusMismatch }
             guard !value.isEmpty, value.utf16.count <= 20, heldKeys.isEmpty else { throw Refusal.invalidSequence }
             try send(.unicode(value, true))
             try send(.unicode(value, false))
@@ -201,26 +274,44 @@ package final class VirtualInput {
             switch action {
             case .move(let next):
                 p = next
-                type = pressed ? .leftMouseDragged : .mouseMoved
+                type = pressed ? Self.event(held.button).dragged : .mouseMoved
             default:
                 guard let last = position else { throw Refusal.noPosition }
                 guard (action == .up) == pressed else { throw Refusal.invalidSequence }
                 p = last
-                type = pressed ? .leftMouseUp : .leftMouseDown
+                type = pressed ? Self.event(held.button).up : Self.event(manner.button).down
             }
             let global = CGPoint(x: area.minX + p.x, y: area.minY + p.y)
-            guard p.x.isFinite, p.y.isFinite, frame.contains(global) else { throw Refusal.outsideWindow }
-            guard !live.obstruction.contains(where: { $0.contains(global) }) else { throw Refusal.occluded }
-            try send(.pointer(type, global))
+            // Until the button is up, the window that took the press gets every event, wherever
+            // the pointer is and whatever opened above it. That is how real drags and menus work.
+            guard p.x.isFinite, p.y.isFinite, (pressed ? area : frame).contains(global) else { throw Refusal.outsideWindow }
+            if pressed {
+                manner.button = held.button
+                manner.count = held.count
+                if live.systemDrag, action != .up { throw Refusal.systemDrag }
+            } else {
+                guard !live.obstruction.contains(where: { $0.contains(global) }) else { throw Refusal.occluded }
+            }
+            try send(.pointer(type, global, type == .mouseMoved ? Manner() : manner))
             position = p
-            if action == .down { pressed = true }
+            if action == .down { pressed = true; held = manner; grabbed = frame }
             if action == .up { pressed = false }
-        case .keyDown(let code), .keyUp(let code):
-            guard live.focused else { throw Refusal.focusMismatch }
-            let down = action == .keyDown(code)
-            guard heldKeys.contains(code) != down else { throw Refusal.invalidSequence }
-            try send(.key(code, down))
-            if down { heldKeys.append(code) } else { heldKeys.removeAll { $0 == code } }
+        case .keyDown(let code):
+            guard live.focused() else { throw Refusal.focusMismatch }
+            guard !heldKeys.contains(code) else { throw Refusal.invalidSequence }
+            // ⌥⌘H hides every other app, the user's own among them.
+            guard code != 4 || !manner.modifiers.isSuperset(of: [.maskCommand, .maskAlternate]) else { throw Refusal.unsupported }
+            try send(.key(code, true, manner.modifiers.union(Self.modifier(code))))
+            heldKeys.append(code)
+        case .keyUp: break
+        }
+    }
+
+    private static func event(_ button: Button) -> (down: CGEventType, dragged: CGEventType, up: CGEventType) {
+        switch button {
+        case .left: return (.leftMouseDown, .leftMouseDragged, .leftMouseUp)
+        case .right: return (.rightMouseDown, .rightMouseDragged, .rightMouseUp)
+        case .middle: return (.otherMouseDown, .otherMouseDragged, .otherMouseUp)
         }
     }
 
@@ -231,16 +322,16 @@ package final class VirtualInput {
         lease = nil
         defer { position = nil; heldKeys.removeAll(); pressed = false }
         guard pressed || !heldKeys.isEmpty else { return true }
-        guard let current = try? observe(), current.frame == frame else {
-            releaseConfirmed = false
-            return false
-        }
-        if pressed, let p = position {
-            do { try send(.pointer(.leftMouseUp, CGPoint(x: area.minX + p.x, y: area.minY + p.y))) }
-            catch { releaseConfirmed = false }
+        let life = life()
+        // Nothing is held by an app that quit, nor is a button by a window that closed.
+        guard life != .exited else { return true }
+        if pressed, life == .open, let p = position {
+            do {
+                _ = try observe(true)
+                try send(.pointer(Self.event(held.button).up, CGPoint(x: area.minX + p.x, y: area.minY + p.y), held))
+            } catch { releaseConfirmed = false }
         }
         for key in heldKeys.reversed() {
-            guard current.focused else { releaseConfirmed = false; continue }
             do { try send(.key(key, false)) } catch { releaseConfirmed = false }
         }
         return releaseConfirmed

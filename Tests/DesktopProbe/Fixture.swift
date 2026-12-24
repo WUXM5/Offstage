@@ -290,6 +290,12 @@ final class Fixture {
                 panel.orderFrontRegardless()
             }
             return ["window": panel.windowNumber]
+        case "fillDialog":
+            guard let dialog else { throw OffstageError("Expected a dialog") }
+            let button = NSButton(title: "OK", target: nil, action: nil)
+            button.frame = CGRect(origin: .zero, size: dialog.frame.size)
+            dialog.contentView?.addSubview(button)
+            return [:]
         case "slowDisplays":
             // Like an app that lays out its windows again before it answers.
             observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,

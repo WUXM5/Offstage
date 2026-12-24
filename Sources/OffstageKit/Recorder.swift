@@ -589,6 +589,8 @@ public final class Recorder {
             let stage: Stage
             if let loan {
                 stage = try self.screen(loan)
+                // The last task's window can stay on screen for a moment after its app quit.
+                _ = await waitUntil(3) { !stage.placed.isEmpty || !Windows.visibleWindows().values.contains { stage.area.intersects($0.frame) } }
                 guard stage.placed.isEmpty, !self.sessions.contains(where: { $0.stage === stage }),
                       !Windows.visibleWindows().values.contains(where: { stage.area.intersects($0.frame) })
                 else { throw DesktopError("OCCUPIED") }
@@ -828,6 +830,10 @@ public final class Recorder {
 
     private func screen(_ id: String) throws -> Stage {
         guard let s = stages.first(where: { $0.id == id && $0.standing }) else {
+            if stages.contains(where: { $0.id == id && $0.agent != nil && !$0.parked }) {
+                throw OffstageError(L("虚拟屏 \(id) 正被一个任务占用。录它用 offstage desktop record，要放窗口请等任务结束",
+                                      "Screen \(id) is in use by a task. Record it with offstage desktop record. To place windows, wait until the task ends"))
+            }
             throw OffstageError(L("没有 id 为 \(id) 的虚拟屏（用 offstage screen list 看有哪些）", "No screen with id \(id) (run offstage screen list to see them)"))
         }
         return s

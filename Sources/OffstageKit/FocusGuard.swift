@@ -80,6 +80,37 @@ enum FrontProcess {
         var psn = ProcessSerialNumber()
         return front?(&psn) == 0 ? pid(psn) : nil
     }
+    /// WindowServer decides. `NSRunningApplication.isActive` turns true for a moment when an app
+    /// only asks for the front, even while WindowServer refuses it (reproduced 2026-12-24).
+    static func holdsFront(_ pid: pid_t) -> Bool {
+        current.map { $0 == pid } ?? (NSRunningApplication(processIdentifier: pid)?.isActive == true)
+    }
+    private static let record = symbol("SLPSPostEventRecordTo",
+        as: (@convention(c) (UnsafeMutablePointer<ProcessSerialNumber>, UnsafeMutablePointer<UInt8>) -> Int32).self)
+
+    /// Tell one app that it is active and this window is key, or that it is not. Nobody else hears
+    /// it, so the user keeps the front, the keyboard and the menu bar.
+    static func tell(_ pid: pid_t, active: Bool, window: Int) -> Bool {
+        guard let record, var psn = serial(pid) else { return false }
+        func send(_ kind: UInt8, _ fill: (inout [UInt8]) -> Void) {
+            var bytes = [UInt8](repeating: 0, count: 0xf8)
+            bytes[0x04] = 0xf8
+            bytes[0x08] = kind
+            withUnsafeBytes(of: UInt32(window)) { bytes.replaceSubrange(0x3c..<0x40, with: $0) }
+            fill(&bytes)
+            _ = record(&psn, &bytes)
+        }
+        send(0x0d) { $0[0x8a] = active ? 1 : 2 }
+        guard active else { return true }
+        // A press and release outside any content. The app takes the window as key.
+        for kind: UInt8 in [1, 2] {
+            send(kind) {
+                $0[0x3a] = 0x10
+                $0.replaceSubrange(0x20..<0x30, with: repeatElement(0xff, count: 16))
+            }
+        }
+        return true
+    }
     /// A menu or a nonactivating panel can take the keyboard while the
     /// frontmost application stays the same.
     static var keyboard: pid_t? {
@@ -269,6 +300,9 @@ package final class FocusWarden: NSObject {
 package final class FocusGuard {
     private(set) var rules = FocusRules()
     private(set) var failed = false
+    /// Why it is unavailable, and when to try again. One slow answer must not leave every later task without it.
+    private(set) var reason: String?
+    private var retry: (count: Int, at: TimeInterval) = (0, 0)
     private var warden: Process?
     private var input: FileHandle?
     private var replies: [CheckedContinuation<Bool, Never>] = []
@@ -283,9 +317,12 @@ package final class FocusGuard {
 
     /// Returns once WindowServer enforces the new rules.
     func apply(_ next: FocusRules) async {
-        guard next != rules || !replies.isEmpty else { return }
+        guard next != rules || !replies.isEmpty || failed else { return }
         rules = next
-        if failed { return }
+        if failed {
+            guard !next.isEmpty, retry.count < 3, ProcessInfo.processInfo.systemUptime >= retry.at else { return }
+            failed = false
+        }
         if warden == nil {
             if next.isEmpty { return }
             guard launch() else { return fail("could not start") }
@@ -300,13 +337,15 @@ package final class FocusGuard {
         }
         let ready = await withCheckedContinuation { replies.append($0) }
         timer.cancel()
-        if !ready { focusLog.error("Focus guard did not confirm the rules") }
+        if ready { reason = nil } else { focusLog.error("Focus guard did not confirm the rules") }
     }
 
     /// Called when no task is left. The warden clears the list on its way out.
     func stop() {
         rules = FocusRules()
         failed = false
+        reason = nil
+        retry = (0, 0)
         try? input?.close()
         input = nil
         warden?.terminationHandler = nil
@@ -350,6 +389,8 @@ package final class FocusGuard {
     private func fail(_ reason: String) {
         focusLog.error("Focus guard unavailable: \(reason, privacy: .public)")
         failed = true
+        self.reason = reason
+        retry = (retry.count + 1, ProcessInfo.processInfo.systemUptime + 10)
         try? input?.close()
         input = nil
         if let warden {

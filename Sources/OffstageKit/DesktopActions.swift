@@ -11,14 +11,14 @@ extension DesktopService {
     }
 
     private func validate(_ cmd: DesktopRequest, _ s: DesktopSession, _ target: DesktopTarget,
-                          layout: Int, checkScreenAccess: Bool = true) throws {
+                          layout: Int, checkScreenAccess: Bool = true, held: Bool = false) throws {
         try cmd.validate(now: Date().timeIntervalSince1970)
         try s.gate.check(cmd.generation)
         guard s.gate.layout == layout, s.targets[target.number] === target, now < s.deadline,
               AXIsProcessTrusted(), !checkScreenAccess || CGPreflightScreenCaptureAccess() else { throw DesktopError("STALE_TARGET") }
         try s.displayCheck(recorder)
         try s.checkBoundary()
-        try target.check(s.initialArea)
+        try target.check(s.reach, held: held)
     }
 
     func observe(_ cmd: DesktopRequest, _ s: DesktopSession) async throws -> DesktopFields {
@@ -27,7 +27,7 @@ extension DesktopService {
         try validate(cmd, s, target, layout: layout)
         switch cmd.op {
         case "controls":
-            let items = target.enumerate(in: s.initialArea)
+            let items = try target.enumerate(in: s.initialArea, menuBar: cmd.args.flag("menuBar"))
             try validate(cmd, s, target, layout: layout)
             return ["controls": items]
         case "capabilities":
@@ -35,7 +35,8 @@ extension DesktopService {
             let key = native && (try? target.checkKeyFocus()) != nil
             var actions: [DesktopValue] = ["capture","controls","subscribe","record"]
             if native { actions += ["move","relative","down","up","click","drag","scroll"] }
-            if key { actions += ["key","key-down","key-up","text"] }
+            if key || canActivate(s) { actions += ["key","key-down","key-up","text"] }
+            if canActivate(s) { actions += ["activate","deactivate"] }
             return ["actionsAvailable": .array(actions), "firstFrame":"unknown", "clipboard":false, "globalInput":false,
                     "newWindow": .bool(s.adapter == .chrome && s.follow), "suspendWindow": .bool(s.dedicated)]
         case "frame":
@@ -50,16 +51,29 @@ extension DesktopService {
             }
             return result
         default:
-            let source = try await WindowCapture.source(pid: target.pid, number: target.number, frame: target.frame)
+            var frame = target.frame
+            let source: SCContentFilter, config: SCStreamConfiguration, size: CGSize
+            if try cmd.args.flag("popups") {
+                // Its menus, popovers and tooltips are windows of their own, and can reach past its edges.
+                let popups = Windows.popups(above: target, bound: Set(s.targets.keys)).filter { s.reach.contains($0.value) }
+                frame = popups.values.reduce(frame) { $0.union($1) }
+                let screen = CGDisplayBounds(s.display)
+                source = try await WindowCapture.source(display: s.display, windows: [target.number: target.frame].merging(popups) { a, _ in a })
+                size = CGSize(width: frame.width * CGFloat(source.pointPixelScale), height: frame.height * CGFloat(source.pointPixelScale))
+                config = WindowCapture.config(size)
+                config.sourceRect = frame.offsetBy(dx: -screen.minX, dy: -screen.minY)
+            } else {
+                source = try await WindowCapture.source(pid: target.pid, number: target.number, frame: frame)
+                size = CGSize(width: frame.width * CGFloat(source.pointPixelScale), height: frame.height * CGFloat(source.pointPixelScale))
+                config = WindowCapture.config(size)
+            }
             try validate(cmd, s, target, layout: layout)
-            let size = CGSize(width: target.frame.width * CGFloat(source.pointPixelScale),
-                              height: target.frame.height * CGFloat(source.pointPixelScale))
-            let image = try await SCScreenshotManager.captureImage(contentFilter: source, configuration: WindowCapture.config(size))
+            let image = try await SCScreenshotManager.captureImage(contentFilter: source, configuration: config)
             let data = try await Task.detached { try WindowCapture.encode(image, jpeg: false) }.value
             try validate(cmd, s, target, layout: layout)
             guard image.width == Int(size.width), image.height == Int(size.height) else { throw DesktopError("CAPTURE_FAILED") }
             let ticket = ImageTicket(target: target.ref, layout: layout, generation: s.gate.generation,
-                rect: target.frame.offsetBy(dx: -s.initialArea.minX, dy: -s.initialArea.minY), size: size, expires: now + 10)
+                rect: frame.offsetBy(dx: -s.initialArea.minX, dy: -s.initialArea.minY), size: size, expires: now + 10)
             var out: DesktopFields = ["capture":.string(ticket.id), "pixelWidth":.int(image.width), "pixelHeight":.int(image.height),
                 "mimeType":"image/png","cursor":false, "sha256": .string(SHA256.hash(data: data).map { String(format:"%02x",$0) }.joined())]
             if try cmd.args.flag("save") {
@@ -97,7 +111,7 @@ extension DesktopService {
         _ = try await finishFeed(s)
         let t = try s.target(cmd.args.string("target"))
         let layout = s.gate.layout
-        let fps = cmd.args["fps"] == nil ? 15 : try cmd.args.int("fps", 1...30)
+        let fps = cmd.args["fps"] == nil ? 15 : try cmd.args.int("fps", 1...60)
         let source = try await WindowCapture.source(pid: t.pid, number: t.number, frame: t.frame)
         try validate(cmd, s, t, layout: layout)
         let file = try cmd.op == "record" ? path(s, "mp4") : nil
@@ -136,9 +150,27 @@ extension DesktopService {
     private func control(_ args: DesktopFields, _ t: DesktopTarget) throws -> AXUIElement {
         guard let field = t.controls[try args.string("control")], t.owns(field),
               AX.value(field, kAXSubroleAttribute, as: String.self) != kAXSecureTextFieldSubrole,
-              let frame = AX.frame(field), t.frame.contains(frame), !frame.isEmpty,
               AX.value(field, kAXEnabledAttribute, as: Bool.self) != false else { throw DesktopError("STALE_CONTROL") }
+        // The menu of a closed menu bar item has no place on screen.
+        if AX.role(field) == kAXMenuItemRole { return field }
+        guard let frame = AX.frame(field), t.frame.contains(frame), !frame.isEmpty else { throw DesktopError("STALE_CONTROL") }
         return field
+    }
+
+    /// The app must not reach the user's front or keyboard once it believes it is active.
+    private func canActivate(_ s: DesktopSession) -> Bool { s.owned && focus.state == "active" }
+
+    /// An app in the background takes the first click only to activate itself, has no key window and leaves
+    /// menu shortcuts alone. Tell it that this window is active. The user keeps the front.
+    func activate(_ s: DesktopSession, _ t: DesktopTarget) async throws {
+        guard canActivate(s), FrontProcess.tell(t.pid, active: true, window: t.number) else { throw DesktopError("UNSUPPORTED_BACKGROUND") }
+        s.activatedWindow = t.number
+        for step in 0..<20 {
+            try await Task.sleep(for: .milliseconds(15))
+            if (try? t.checkKeyFocus()) != nil { return }
+            // The app was active already, with another window as key.
+            if step == 5 { AX.set(t.element, kAXMainAttribute, kCFBooleanTrue) }
+        }
     }
 
     func verify(_ cmd: DesktopRequest, _ s: DesktopSession) throws -> DesktopFields {
@@ -160,7 +192,8 @@ extension DesktopService {
         return ["receipt":.object(s.gate.receipt(id)!)]
     }
 
-    func perform(_ event: VirtualInput.Action, device d: VirtualInput, lease: UUID, session s: DesktopSession) throws {
+    func perform(_ event: VirtualInput.Action, device d: VirtualInput, lease: UUID, session s: DesktopSession,
+                 manner: VirtualInput.Manner = .init()) throws {
         // Write ahead before the first held edge. No key code or text is
         // persisted, even if the app crashes mid-gesture.
         let startsHold: Bool
@@ -171,7 +204,7 @@ extension DesktopService {
             do { try store.save(entry) } catch { throw DesktopError("RECOVERY_WRITE_FAILED") }
             s.journal = entry
         }
-        do { try d.perform(event, lease: lease) }
+        do { try d.perform(event, lease: lease, manner: manner) }
         catch {
             if !d.pressed && d.keysHeld == 0 && d.lease != nil && s.journal.pendingRelease {
                 s.journal.pendingRelease = false
@@ -191,9 +224,17 @@ extension DesktopService {
         let layout = s.gate.layout
         var screenCheck = InputScreenCheck(now: now)
         try validate(cmd, s, t, layout: layout)
+        if cmd.op == "activate" { return try await activate(s, t) }
+        if cmd.op == "deactivate" {
+            guard canActivate(s), FrontProcess.tell(t.pid, active: false, window: t.number) else { throw DesktopError("UNSUPPORTED_BACKGROUND") }
+            s.activatedWindow = nil
+            return
+        }
         if ["press", "set-value"].contains(cmd.op) {
             let field = try control(args, t)
             if cmd.op == "press" {
+                // A menu command acts on the app's key window.
+                if AX.role(field) == kAXMenuItemRole, s.activatedWindow != t.number, canActivate(s) { try await activate(s, t) }
                 sent = true
                 guard AX.press(field) else { throw DesktopError("UNSUPPORTED_BACKGROUND") }
             } else {
@@ -215,12 +256,48 @@ extension DesktopService {
             updateCursor(s, t)
         }
         guard let d = s.device, let lease = d.lease else { throw DesktopError("CONTROL_REVOKED") }
-        func deliver(_ event: VirtualInput.Action, keyboard: Bool = false) throws {
-            try validate(cmd, s, t, layout: layout, checkScreenAccess: screenCheck.due(at: now))
+        let manner = try VirtualInput.Manner(args)
+        func deliver(_ event: VirtualInput.Action, keyboard: Bool = false, click: Int? = nil) throws {
+            try validate(cmd, s, t, layout: layout, checkScreenAccess: screenCheck.due(at: now), held: d.pressed)
             if keyboard { try t.checkKeyFocus() }
-            try perform(event, device:d, lease:lease, session:s)
+            var manner = manner
+            if let click { manner.count = click }
+            try perform(event, device:d, lease:lease, session:s, manner: manner)
             sent = true
             updateCursor(s, t)
+        }
+        /// A press can close its own window. The input is then complete, and there is nothing left to let go of.
+        func lift() throws -> Bool {
+            do { try deliver(.up); return true }
+            catch {
+                guard d.gone else { throw error }
+                s.releaseInput()
+                try store.save(s.journal)
+                return false
+            }
+        }
+        /// After a drag, wait until the app reports the size that is on screen. Then forget what was measured before.
+        func settle() async throws {
+            let until = now + 1
+            var last: CGRect?
+            while now < until {
+                try await Task.sleep(for: .milliseconds(30))
+                guard let row = Windows.visibleWindows()[t.number], AX.frame(t.element) == row.frame else { continue }
+                if row.frame == last { break }
+                last = row.frame
+            }
+            try t.check(s.reach, held: true)
+            d.settle()
+            if t.frame != d.grabbed { s.gate.invalidateLayout() }
+        }
+        /// Before the first key. Typing needs a key window. An app in the background may have none, or another one.
+        func focus() async throws {
+            guard (try? t.checkKeyFocus()) == nil, canActivate(s) else { return }
+            try await activate(s, t)
+        }
+        func place() throws {
+            if args["x"] != nil || args["y"] != nil { try deliver(.move(coordinate(args))) }
+            else if args["capture"] != nil { throw DesktopError("INVALID_POINT") }
         }
         func coordinate(_ input: DesktopFields) throws -> CGPoint {
             let p = try input.point()
@@ -237,43 +314,90 @@ extension DesktopService {
             guard let p = d.position else { throw DesktopError("NOT_POSITIONED") }
             let delta = try args.point()
             try deliver(.move(CGPoint(x:p.x + delta.x, y:p.y + delta.y)))
-        case "down": try deliver(.down)
-        case "up": try deliver(.up)
+        case "down":
+            try place()
+            try deliver(.down)
+        case "up":
+            try place()
+            if try lift() { try await settle() }
         case "click", "drag":
             guard !d.pressed else { throw DesktopError("INVALID_SEQUENCE") }
             let steps = args["steps"] == nil ? 12 : try args.int("steps", 1...120)
             var end: CGPoint?
             if cmd.op == "drag" {
                 end = try coordinate(["x":args["toX"] ?? .null, "y":args["toY"] ?? .null])
-                guard t.frame.contains(CGPoint(x: end!.x + s.initialArea.minX, y: end!.y + s.initialArea.minY))
+                // A drag may leave its window, like dragging a corner outward to enlarge it.
+                guard s.reach.contains(CGPoint(x: end!.x + s.initialArea.minX, y: end!.y + s.initialArea.minY))
                 else { throw DesktopError("OUTSIDE_WINDOW") }
             }
-            if args["x"] != nil || args["y"] != nil { try deliver(.move(coordinate(args))) }
-            else if args["capture"] != nil { throw DesktopError("INVALID_POINT") }
+            try place()
             guard let start = d.position else { throw DesktopError("NOT_POSITIONED") }
-            try deliver(.down)
             if let end {
-                for i in 1...steps {
-                    try await Task.sleep(for: .milliseconds(12))
-                    let fraction = CGFloat(i) / CGFloat(steps)
-                    try deliver(.move(CGPoint(x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction)))
+                try deliver(.down)
+                do {
+                    // A real drag begins with a small step, and AppKit measures a resize from there.
+                    let far = max(abs(end.x - start.x), abs(end.y - start.y), 1)
+                    try deliver(.move(CGPoint(x: start.x + (end.x - start.x) / far, y: start.y + (end.y - start.y) / far)))
+                    for i in 1...steps {
+                        try await Task.sleep(for: .milliseconds(12))
+                        let fraction = CGFloat(i) / CGFloat(steps)
+                        try deliver(.move(CGPoint(x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction)))
+                    }
+                } catch VirtualInput.Refusal.systemDrag {
+                    // It ends where it began, because macOS follows the real pointer. Let go and say so.
+                    try deliver(.up)
+                    throw DesktopError("SYSTEM_DRAG")
+                }
+                if try lift() { try await settle() }
+            } else {
+                for click in 1...manner.count {
+                    try deliver(.down, click: click)
+                    guard try lift() else { break }
                 }
             }
-            try deliver(.up)
         case "scroll":
+            try place()
             try deliver(.scroll(Int32(try args.int("dx", -4096...4096)), Int32(try args.int("dy", -4096...4096))))
         case "key", "key-down", "key-up":
             let code = CGKeyCode(try args.int("code", 0...126))
+            if cmd.op != "key-up" { try await focus() }
             if cmd.op != "key-up" { try deliver(.keyDown(code), keyboard: true) }
-            if cmd.op != "key-down" { try deliver(.keyUp(code), keyboard: true) }
+            if cmd.op != "key-down" {
+                try s.gate.check(cmd.generation)
+                try perform(.keyUp(code), device: d, lease: lease, session: s, manner: manner)
+                sent = true
+            }
         case "text":
             let value = try args.string("text", limit: 4096)
             guard value.allSatisfy({ $0.utf16.count <= 20 }) else { throw DesktopError("UNSUPPORTED_BACKGROUND") }
+            try await focus()
             for character in value {
                 try deliver(.text(String(character)), keyboard: true)
                 await Task.yield()
             }
         default: throw DesktopError("INVALID_OPERATION")
+        }
+    }
+}
+
+extension VirtualInput.Manner {
+    init(_ args: DesktopFields) throws {
+        self.init()
+        func pick<T>(_ key: String, _ values: [String: T]) throws -> T? {
+            guard args[key] != nil else { return nil }
+            guard let value = values[try args.string(key).lowercased()] else { throw DesktopError("INVALID_ARGUMENT") }
+            return value
+        }
+        button = try pick("button", ["left": .left, "right": .right, "middle": .middle]) ?? .left
+        if args["count"] != nil { count = try args.int("count", 1...3) }
+        phase = try pick("phase", ["began": 1, "changed": 2, "ended": 4, "cancelled": 8, "maybegin": 128]) ?? 0
+        momentum = try pick("momentum", ["began": 1, "changed": 2, "ended": 3]) ?? 0
+        guard args["modifiers"] != nil else { return }
+        let names: [String: CGEventFlags] = ["cmd": .maskCommand, "command": .maskCommand, "shift": .maskShift, "alt": .maskAlternate,
+            "option": .maskAlternate, "ctrl": .maskControl, "control": .maskControl, "fn": .maskSecondaryFn]
+        for name in try args.string("modifiers").lowercased().split(whereSeparator: { ",+".contains($0) }) {
+            guard let flag = names[String(name)] else { throw DesktopError("INVALID_ARGUMENT") }
+            modifiers.formUnion(flag)
         }
     }
 }

@@ -77,7 +77,7 @@ extension DesktopService {
             guard let target = s.targets[item.id], item.pid == target.pid,
                   let found = content.windows.first(where: { Int($0.windowID) == item.id && $0.owningApplication?.processID == item.pid }),
                   found.frame == target.frame else { throw DesktopError("STALE_TARGET") }
-            try target.check(s.initialArea,background:false)
+            try target.check(s.reach,background:false)
             return found
         }
         let filter = SCContentFilter(display:display,including:windows)
@@ -154,7 +154,7 @@ extension DesktopService {
         do {
             try s.displayCheck(recorder)
             try s.checkBoundary()
-            try target.check(s.initialArea)
+            try target.check(s.reach)
             if s.manualWindow != window {
                 guard s.device?.pressed != true, s.device?.keysHeld ?? 0 == 0 else { throw DesktopError("INVALID_SEQUENCE") }
                 s.releaseInput()

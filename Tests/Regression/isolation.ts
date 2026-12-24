@@ -814,7 +814,7 @@ async function mixed() {
 			}
 			const closed = rpc("close", s.session);
 			assert(closed.closed && closed.reusable);
-			rpc("status", s.session, {}, "NOT_AUTHORIZED");
+			rpc("status", s.session, {}, "SESSION_NOT_FOUND");
 			assert.equal(rpc("status", id).state, "idle");
 		}
 		await finish(front);

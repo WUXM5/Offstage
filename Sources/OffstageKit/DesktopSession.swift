@@ -115,13 +115,14 @@ final class DesktopTarget {
         self.frame = frame
     }
 
-    func check(_ area: CGRect, background: Bool = true) throws {
-        guard ProcessBirth(pid) == birth, Windows.id(of: element) == number, Windows.pid(of: element) == pid,
-              AX.frame(element) == frame, area.contains(frame), !AX.isMinimized(element),
-              let row = Windows.visibleWindows()[number], row.pid == pid, row.frame == frame else {
-            throw DesktopError("STALE_TARGET")
-        }
-        if background && NSRunningApplication(processIdentifier: pid)?.isActive != false { throw DesktopError("ISOLATION_BREACH") }
+    /// While a button is held, the window can follow the pointer, and the app reports its new size late.
+    func check(_ area: CGRect, background: Bool = true, held: Bool = false) throws {
+        guard ProcessBirth(pid) == birth, let row = Windows.visibleWindows()[number], row.pid == pid else { throw DesktopError("STALE_TARGET") }
+        if held { frame = row.frame }
+        guard row.frame == frame, area.contains(frame),
+              held || Windows.id(of: element) == number && Windows.pid(of: element) == pid && AX.frame(element) == frame && !AX.isMinimized(element)
+        else { throw DesktopError("STALE_TARGET") }
+        if background && FrontProcess.holdsFront(pid) { throw DesktopError("ISOLATION_BREACH") }
     }
 
     func describe(in area: CGRect) -> DesktopValue {
@@ -134,23 +135,48 @@ final class DesktopTarget {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
         guard let window = AX.value(app, kAXFocusedWindowAttribute, as: AXUIElement.self),
-              Windows.id(of: window) == number,
-              let field = AX.value(app, kAXFocusedUIElementAttribute, as: AXUIElement.self),
-              let parent = AX.value(field, kAXWindowAttribute, as: AXUIElement.self),
-              Windows.id(of: parent) == number, AX.role(field) != kAXSecureTextFieldSubrole,
+              Windows.id(of: window) == number else { throw DesktopError("FOCUS_MISMATCH") }
+        // A view that draws itself has no accessibility element. The focus is then the window, or nothing.
+        guard let field = AX.value(app, kAXFocusedUIElementAttribute, as: AXUIElement.self) else { return }
+        let parent = AX.value(field, kAXWindowAttribute, as: AXUIElement.self) ?? field
+        guard Windows.id(of: parent) == number, AX.role(field) != kAXSecureTextFieldSubrole,
               AX.value(field, kAXSubroleAttribute, as: String.self) != kAXSecureTextFieldSubrole
         else { throw DesktopError("FOCUS_MISMATCH") }
     }
 
-    func enumerate(in area: CGRect) -> DesktopValue {
+    /// Menu commands that reach beyond the task's app: the Apple menu, and hiding the user's other apps.
+    private static let foreign: Set<String> = ["hideOtherApplications:", "unhideAllApplications:"]
+
+    func enumerate(in area: CGRect, menuBar: Bool = false) -> DesktopValue {
         controls.removeAll()
         var list: [DesktopValue] = []
         var visited = 0
+        func menu(_ el: AXUIElement, path: String) {
+            for item in AX.children(el) where list.count < 400 {
+                let title = AX.title(item)
+                guard !title.isEmpty, !Self.foreign.contains(AX.value(item, "AXIdentifier", as: String.self) ?? "") else { continue }
+                let name = path + title, submenu = AX.children(item).first
+                if let submenu { menu(submenu, path: name + " > ") }
+                else if AX.value(item, kAXEnabledAttribute, as: Bool.self) != false {
+                    let id = UUID().uuidString
+                    controls[id] = item
+                    list.append(.object(["control": .string(id), "role": .string(AX.role(item)), "title": .string(name), "actions": .array(["press"])]))
+                }
+            }
+        }
+        if menuBar {
+            // The first menu is the Apple menu. It can shut down the user's Mac.
+            guard let bar = AX.value(AXUIElementCreateApplication(pid), kAXMenuBarAttribute, as: AXUIElement.self) else { return .array([]) }
+            for top in AX.children(bar).dropFirst() where AX.title(top) != "Apple" { if let submenu = AX.children(top).first { menu(submenu, path: AX.title(top) + " > ") } }
+            return .array(list)
+        }
         func walk(_ el: AXUIElement, depth: Int) {
             guard depth < 12, visited < 256 else { return }
             visited += 1
             let role = AX.role(el)
             guard role != "AXWebArea", AX.value(el, kAXSubroleAttribute, as: String.self) != kAXSecureTextFieldSubrole else { return }
+            // An open pop-up or context menu. It has its own window, which can extend past this one.
+            if role == kAXMenuRole { menu(el, path: ""); return }
             if let rect = AX.frame(el), frame.contains(rect), !rect.isEmpty, owns(el) {
                 var names: CFArray?
                 AXUIElementCopyActionNames(el, &names)
@@ -162,8 +188,11 @@ final class DesktopTarget {
                 if !actions.isEmpty {
                     let id = UUID().uuidString
                     controls[id] = el
-                    list.append(.object(["control": .string(id), "role": .string(role), "actions": .array(actions),
-                        "frame": rect.offsetBy(dx: -area.minX, dy: -area.minY).desktopValue]))
+                    var item: DesktopFields = ["control": .string(id), "role": .string(role), "actions": .array(actions),
+                        "frame": rect.offsetBy(dx: -area.minX, dy: -area.minY).desktopValue]
+                    let title = AX.title(el)
+                    if !title.isEmpty { item["title"] = .string(title) }
+                    list.append(.object(item))
                 }
             }
             for child in AX.children(el) where visited < 256 { walk(child, depth: depth + 1) }
@@ -173,8 +202,10 @@ final class DesktopTarget {
     }
 
     func owns(_ field: AXUIElement) -> Bool {
-        guard Windows.pid(of: field) == pid,
-              let window = AX.value(field, kAXWindowAttribute, as: AXUIElement.self) else { return false }
+        guard Windows.pid(of: field) == pid else { return false }
+        // Menus belong to the app, not to a window.
+        if AX.role(field) == kAXMenuItemRole { return true }
+        guard let window = AX.value(field, kAXWindowAttribute, as: AXUIElement.self) else { return false }
         return Windows.id(of: window) == number
     }
 }
@@ -205,6 +236,8 @@ final class DesktopSession {
     var deadline: TimeInterval
     var gate = DesktopGate()
     var journal: DesktopJournal
+    /// The window that its app was told is active.
+    var activatedWindow: Int?
     var app: NSRunningApplication?
     var adapter: DesktopAdapter = .ordinary
     var executable: DesktopPeerIdentity?
@@ -299,6 +332,13 @@ final class DesktopSession {
               topology == Self.physical() else { throw DesktopError("DISPLAY_CHANGED") }
         guard PointerFence.protects(display) else { throw DesktopError("POINTER_GUARD_UNAVAILABLE") }
     }
+    /// Where a window of the task may be. A display is a little larger than its area, so a window
+    /// slightly taller than the size asked for is still fully on it.
+    static func reach(_ area: CGRect, on display: UInt32) -> CGRect {
+        let full = CGDisplayBounds(display)
+        return CGRect(x: area.minX, y: area.minY, width: max(area.width, full.maxX - area.minX), height: max(area.height, full.maxY - area.minY))
+    }
+    var reach: CGRect { Self.reach(initialArea, on: display) }
     /// The arrangement changed around the session. Follow the display to where
     /// it is now. Frames and captures from before are stale.
     func anchor(_ area: CGRect) {
