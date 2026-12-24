@@ -148,6 +148,7 @@ If a window hides and returns, its old `target` is dead. Read `windows` again. A
 | `USER_ACTIVE` | Nothing changed. Wait for a pause and retry |
 | `ISOLATION_BREACH` | The app took the front or the keyboard, or the user's pointer entered the display. `status` says which in `incident`. Stop the app and tell the user |
 | `WINDOW_ESCAPED` | A window left the display. If `incident.type` is `windowTooLarge`, open a larger display. Otherwise stop the app, read `status`, tell the user what may have shown on their screen |
+| `APP_BUSY` | The app did not answer in time. The task keeps running. Wait a moment, capture again, then continue |
 | `SYSTEM_DRAG` | The app started a system drag and drop, which follows the real pointer. The task keeps running. Deliver the content another way, or test it in a VM |
 | `SESSION_NOT_FOUND` | The session ended or Offstage restarted. Check `recovery`, then open a new one |
 | `DISPLAY_CHANGED` | The task's display is gone. Close the session and open a new one |

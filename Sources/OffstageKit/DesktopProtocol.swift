@@ -127,6 +127,7 @@ package struct DesktopError: LocalizedError, Equatable {
         case "CONTROL_REVOKED": return L("控制权已变化，请重新读取会话状态。", "Control changed. Refresh the session state.")
         case "STALE_CAPTURE", "STALE_TARGET": return L("目标或画面已失效，请重新观察。", "The target or image expired. Observe again.")
         case "SYSTEM_DRAG": return L("系统拖放只跟着真鼠标走，虚拟指针拖不动。换一种方式放入内容。", "macOS drag and drop follows the real pointer, so the virtual pointer cannot carry it. Deliver the content another way.")
+        case "APP_BUSY": return L("应用正忙，暂时没有回应。任务没有停，稍后再试。", "The app is busy and did not answer. The task keeps running. Try again in a moment.")
         case "SESSION_NOT_FOUND": return L("找不到这个会话。它可能已经结束、Offstage 重启过，或是由别的客户端开启的。", "No such session here. It ended, Offstage restarted, or another client opened it.")
         case "FOCUS_MISMATCH": return L("键盘焦点与目标窗口不一致。", "The target window does not have keyboard focus.")
         case "NOT_POSITIONED": return L("请先移动虚拟指针。", "Position the virtual pointer first.")

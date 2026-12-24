@@ -9,6 +9,12 @@ public enum AX {
         return v as? T
     }
 
+    /// The app did not answer in time. Any other failure is an answer.
+    public static func isBusy(_ e: AXUIElement) -> Bool {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &v) == .cannotComplete
+    }
+
     public static func role(_ e: AXUIElement) -> String { value(e, kAXRoleAttribute, as: String.self) ?? "" }
     public static func title(_ e: AXUIElement) -> String { value(e, kAXTitleAttribute, as: String.self) ?? "" }
     public static func text(_ e: AXUIElement) -> String { value(e, kAXValueAttribute, as: String.self) ?? "" }

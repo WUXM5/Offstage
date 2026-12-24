@@ -111,6 +111,7 @@ final class DesktopTarget {
         self.pid = pid
         self.birth = birth
         self.placement = placement
+        AXUIElementSetMessagingTimeout(element, 0.5) // The checks run on the main thread.
         self.title = AX.title(element)
         self.frame = frame
     }
@@ -119,9 +120,9 @@ final class DesktopTarget {
     func check(_ area: CGRect, background: Bool = true, held: Bool = false) throws {
         guard ProcessBirth(pid) == birth, let row = Windows.visibleWindows()[number], row.pid == pid else { throw DesktopError("STALE_TARGET") }
         if held { frame = row.frame }
-        guard row.frame == frame, area.contains(frame),
-              held || Windows.id(of: element) == number && Windows.pid(of: element) == pid && AX.frame(element) == frame && !AX.isMinimized(element)
-        else { throw DesktopError("STALE_TARGET") }
+        guard row.frame == frame, area.contains(frame) else { throw DesktopError("STALE_TARGET") }
+        guard held || Windows.id(of: element) == number && Windows.pid(of: element) == pid && AX.frame(element) == frame && !AX.isMinimized(element)
+        else { throw DesktopError(AX.isBusy(element) ? "APP_BUSY" : "STALE_TARGET") }
         if background && FrontProcess.holdsFront(pid) { throw DesktopError("ISOLATION_BREACH") }
     }
 

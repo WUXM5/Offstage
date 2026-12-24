@@ -122,6 +122,14 @@ async function lifecycle() {
 			assert.equal(live.attachment.stage, "ready");
 			assert(live.attachment.attempts > 1);
 			const original = live.windows[0].target;
+			// A busy app refuses input, but keeps its task.
+			process.kill(pid, "SIGSTOP");
+			await delay(5000);
+			assert.equal(rpc("status", child).state, "running");
+			rpc("click", child, { target: original, x: 5, y: 5 }, "APP_BUSY");
+			assert.equal(rpc("status", child).state, "running");
+			process.kill(pid, "SIGCONT");
+			await delay(500);
 			const image = rpc("capture", child, { target: original });
 			rpc("subscribe", child, { target: original });
 			await peer.ask("hide");

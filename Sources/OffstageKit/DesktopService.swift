@@ -138,9 +138,11 @@ package final class DesktopService {
     }
 
     func stopped(_ s: DesktopSession, _ error: Error) {
+        // Its app quit during the check. That is no reason to pause.
+        if s.gate.phase == .running, let pid = s.app?.processIdentifier, ProcessBirth(pid) != s.process, (try? detach(s)) != nil { return }
         let code = Self.failure(error).code
         if code == "DISPLAY_CHANGED" { followDisplays() }
-        else { interrupt(s, reason: code, human: s.gate.human) }
+        else if code != "APP_BUSY" { interrupt(s, reason: code, human: s.gate.human) }
     }
 
     private func watch() {
@@ -700,8 +702,8 @@ package final class DesktopService {
             let unsafe = ["ISOLATION_BREACH","STALE_TARGET","FOCUS_MISMATCH","OCCLUDED","DISPLAY_CHANGED","PERMISSION_REQUIRED",
                           "TARGET_AMBIGUOUS","UNSAFE_DIALOG","RELEASE_UNKNOWN","OUT_OF_SCOPE","PLACEMENT_FAILED","RECOVERY_WRITE_FAILED",
                           "WINDOW_ESCAPED","WINDOW_CENSUS_FAILED","BROWSER_PIPE_FAILED","BACKGROUND_LAUNCH_FAILED"]
-            // The button is up again and nothing moved.
-            if s.gate.phase == .running && failure.code != "SYSTEM_DRAG" && (sent || s.device?.lease == nil && s.device != nil || unsafe.contains(failure.code) ||
+            // After a system drag the button is up again and nothing moved. A busy app has lost nothing.
+            if s.gate.phase == .running && !["SYSTEM_DRAG", "APP_BUSY"].contains(failure.code) && (sent || s.device?.lease == nil && s.device != nil || unsafe.contains(failure.code) ||
                 (cmd.op == "launch" && (s.app != nil || s.browser != nil))) {
                 interrupt(s, reason: failure.code)
             }

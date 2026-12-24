@@ -141,7 +141,9 @@ extension DesktopService {
                 s.unsettled = nil
                 return
             }
-            if !s.targets.isEmpty && !s.stillSettling() { throw DesktopError("STALE_TARGET") }
+            // A busy app has not lost its windows. WindowServer still says where they are.
+            if AX.isBusy(root) { s.unsettled = nil }
+            else if !s.targets.isEmpty && !s.stillSettling() { throw DesktopError("STALE_TARGET") }
             return
         }
         let windows = list.compactMap { el -> ScannedWindow? in
@@ -176,6 +178,7 @@ extension DesktopService {
                     target.frame = rect
                 }
                 do { try target.check(s.reach, held: held) }
+                catch let error as DesktopError where error.code == "APP_BUSY" { return }
                 catch let error as DesktopError where error.code == "STALE_TARGET" && ProcessBirth(pid) == birth {
                     guard s.stillSettling() else { throw error }
                     return
@@ -218,6 +221,8 @@ extension DesktopService {
             let minimized = AX.isMinimized(el)
             var frame = original
             if !s.reach.contains(original) || minimized {
+                // Connecting displays can push a new window aside. checkBoundary is bringing it back.
+                if gated, !minimized, s.stillSettling() { return }
                 guard !gated, original.width <= area.width, original.height <= area.height,
                       AX.settable(el, kAXPositionAttribute) else { throw DesktopError("OUT_OF_SCOPE") }
                 let cascade = CGFloat(s.targets.count % 5 * 24)

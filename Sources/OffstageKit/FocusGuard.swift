@@ -306,6 +306,7 @@ package final class FocusGuard {
     private var warden: Process?
     private var input: FileHandle?
     private var replies: [CheckedContinuation<Bool, Never>] = []
+    private var answered = false
     var state: String { failed ? "unavailable" : rules.isEmpty ? "off" : "active" }
 
     private static var tool: URL? {
@@ -331,8 +332,11 @@ package final class FocusGuard {
         line.append(10)
         do { try input.write(contentsOf: line) } catch { return fail("closed") }
         let current = warden
+        // The whole Mac can stand still for seconds while displays connect. A warden that has
+        // not answered yet holds nobody back, so give it longer.
+        let limit: Duration = .seconds(answered ? 5 : 10)
         let timer = Task { @MainActor in
-            try await Task.sleep(for: .seconds(2))
+            try await Task.sleep(for: limit)
             if self.warden === current { self.fail("timed out") }
         }
         let ready = await withCheckedContinuation { replies.append($0) }
@@ -368,13 +372,17 @@ package final class FocusGuard {
             let data = handle.availableData
             guard !data.isEmpty else { handle.readabilityHandler = nil; return }
             Task { @MainActor in
-                for _ in data where self.warden === process && !self.replies.isEmpty { self.replies.removeFirst().resume(returning: true) }
+                for _ in data where self.warden === process && !self.replies.isEmpty {
+                    self.answered = true
+                    self.replies.removeFirst().resume(returning: true)
+                }
             }
         }
         guard (try? process.run()) != nil else { return false }
         // Writing to a dead warden must return an error, not end the app.
         _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         warden = process
+        answered = false
         input = stdin.fileHandleForWriting
         return true
     }
