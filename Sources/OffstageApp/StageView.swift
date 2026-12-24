@@ -365,6 +365,7 @@ private struct Viewer: View {
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var arranging = false
     @State private var adding = false
+    @State private var backing = false
     @State private var ghost: [DesktopWindow]?
 
     private var task: DesktopOverview? { m.managed(id) }
@@ -619,6 +620,7 @@ private struct Viewer: View {
         } else if state.layout?.temporary == false {
             Menu {
                 Button(L("重命名…", "Rename…")) { state.prompt = .rename(id) }
+                Button(L("背景…", "Background…")) { backing = true }.disabled(m.busy)
                 Button(L("全部放回这台 Mac", "Return all to this Mac")) { state.run { try await m.recorder.restoreWindows(on: id) } }
                     .disabled(m.busy || state.layout?.windows.isEmpty != false || state.agent(on: id) != nil && !control)
                 Divider()
@@ -626,6 +628,24 @@ private struct Viewer: View {
             } label: { Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text2).frame(width: 28, height: 28).contentShape(Rectangle()) }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 .help(L("更多", "More")).accessibilityLabel(L("更多", "More")).accessibilityIdentifier("stage.more")
+                .popover(isPresented: $backing, arrowEdge: .top) {
+                    BackdropPicker(current: m.screens.first { $0.id == id }?.background, choose: setBackdrop, chooseImage: chooseBackdrop).disabled(m.busy)
+                }
+        }
+    }
+
+    private func setBackdrop(_ backdrop: Backdrop?) {
+        state.run { _ = try await m.recorder.setBackdrop(backdrop, on: id) }
+    }
+
+    private func chooseBackdrop() {
+        backing = false
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        state.run {
+            _ = try await m.recorder.setBackdrop(Backdrop.parse(url.path), on: id)
+            backing = true
         }
     }
 }

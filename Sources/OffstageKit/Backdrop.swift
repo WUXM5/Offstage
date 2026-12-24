@@ -1,5 +1,6 @@
 import AppKit
 import ImageIO
+import ScreenCaptureKit
 
 /// 虚拟屏的背景。没设就是系统给的桌面图片，和主屏一样。
 public enum Backdrop: Equatable, Sendable {
@@ -36,8 +37,20 @@ public enum Backdrop: Equatable, Sendable {
         }
     }
 
+    /// 主屏现在的桌面图片。直接截那扇窗，动态壁纸也认得
+    public static func wallpaper(pixels: Int) async -> CGImage? {
+        let main = CGDisplayBounds(CGMainDisplayID()), icons = Int(CGWindowLevelForKey(.desktopIconWindow))
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let window = content.windows.first(where: { $0.windowLayer < icons && $0.frame == main }) else { return nil }
+        let config = SCStreamConfiguration()
+        config.width = pixels
+        config.height = Int(Double(pixels) * main.height / main.width)
+        config.showsCursor = false
+        return try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: config)
+    }
+
     /// 图片先缩到屏幕用得上的大小再放，不占着原图
-    fileprivate func load(pixels: Int) async throws -> CGImage? {
+    public func image(pixels: Int) async throws -> CGImage? {
         guard case .image(let url) = self else { return nil }
         return try await Task.detached(priority: .userInitiated) {
             let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
@@ -62,7 +75,7 @@ final class BackdropWindow {
 
     init(_ backdrop: Backdrop, on display: CGDirectDisplayID) async throws {
         let bounds = CGDisplayBounds(display)
-        let image = try await backdrop.load(pixels: Int(max(bounds.width, bounds.height)) * 2)
+        let image = try await backdrop.image(pixels: Int(max(bounds.width, bounds.height)) * 2)
         self.backdrop = backdrop
         self.display = display
         window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
