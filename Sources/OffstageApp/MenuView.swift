@@ -297,7 +297,8 @@ private struct Line<Keys: View>: View {
     var body: some View {
         HStack(spacing: 8) {
             Text(title).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-            Text(detail).font(.system(size: 12)).foregroundStyle(Theme.text2).lineLimit(1).layoutPriority(1).frame(maxWidth: .infinity, alignment: .leading)
+            Text(detail).font(.system(size: 12)).foregroundStyle(Theme.text2).lineLimit(1).layoutPriority(1)
+            Spacer(minLength: 0).layoutPriority(-1)
             keys().fixedSize()
         }.padding(.leading, 16).padding(.trailing, 10).padding(.vertical, 10)
     }
