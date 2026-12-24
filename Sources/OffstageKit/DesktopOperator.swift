@@ -66,8 +66,9 @@ extension DesktopService {
     }
 
     /// The monitor includes exactly the windows for which this session has a
-    /// verified binding. Never fall back to a whole-screen filter.
-    package func monitor(_ snapshot: DesktopOverview) async throws -> PreviewSource {
+    /// verified binding, and the menus they opened. Never fall back to a whole-screen filter.
+    /// A filter on the app would mark its windows on the user's screen as shared too.
+    package func monitor(_ snapshot: DesktopOverview, with menus: Set<Int> = []) async throws -> PreviewSource {
         let s = try current(snapshot)
         let content = try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
         try s.displayCheck(recorder)
@@ -80,9 +81,17 @@ extension DesktopService {
             try target.check(s.reach,background:false)
             return found
         }
-        let filter = SCContentFilter(display:display,including:windows)
+        let filter = SCContentFilter(display:display,including:windows + content.windows.filter { menus.contains(Int($0.windowID)) })
         let origin = CGDisplayBounds(s.display).origin
         return PreviewSource(filter:filter,rect:s.initialArea.offsetBy(dx:-origin.x,dy:-origin.y),size:s.initialArea.size,showsCursor:false)
+    }
+
+    package func menus(_ snapshot: DesktopOverview) -> Set<Int> {
+        guard let s = try? current(snapshot) else { return [] }
+        let bound = Set(s.targets.keys)
+        return snapshot.layout.windows.compactMap { s.targets[$0.id] }.reduce(into: []) { out, target in
+            for (id, menu) in Windows.popups(above: target, bound: bound) where s.holds(menu.frame, layer: menu.layer) { out.insert(id) }
+        }
     }
 
     package func leave(_ item: DesktopOverview) {
@@ -145,7 +154,7 @@ extension DesktopService {
 
     /// Local events are scoped through the same process/window binding as agent
     /// input. A delayed NSView callback cannot inject after a handback.
-    package func manualInput(_ action: VirtualInput.Action, window: Int, on item: DesktopOverview) throws {
+    package func manualInput(_ action: VirtualInput.Action, window: Int, on item: DesktopOverview, manner: VirtualInput.Manner = .init()) throws {
         let s = try current(item)
         guard !holding else { throw DesktopError("OCCUPIED") }
         guard s.gate.phase == .manual, s.gate.pending == nil, s.gate.external == nil,
@@ -164,10 +173,12 @@ extension DesktopService {
             }
             guard let device = s.device, let lease = device.lease else { throw DesktopError("CONTROL_REVOKED") }
             switch action {
-            case .keyDown, .keyUp, .text: try target.checkKeyFocus()
+            case .keyDown, .text: try target.checkKeyFocus()
+            case .down where s.activatedWindow != window && canActivate(s):
+                if FrontProcess.tell(target.pid, active: true, window: window) { s.activatedWindow = window }
             default: break
             }
-            try perform(action, device:device, lease:lease, session:s)
+            try perform(action, device:device, lease:lease, session:s, manner:manner)
             updateCursor(s,target)
         } catch {
             interrupt(s, reason:Self.failure(error).code,human:true)

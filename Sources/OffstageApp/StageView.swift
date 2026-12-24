@@ -29,7 +29,8 @@ struct StageView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in state.reload() }
         .background {
             Group {
-                Button("") { state.reload() }.keyboardShortcut("r")
+                // 操作时 ⌘R 归应用
+                Button("") { state.reload() }.keyboardShortcut("r").disabled(state.controlling)
                 // 焦点在哪都管用：先退出操作，再清掉选中，再还原画面
                 Button("") {
                     if state.controlling { state.viewOnly() }
@@ -450,6 +451,7 @@ private struct Viewer: View {
                 Text(task.detail).fontWeight(.semibold).foregroundStyle(Theme.amber).lineLimit(2)
             } else if control {
                 HStack(spacing: 6) {
+                    Text(L("长按", "Hold")).fixedSize()
                     Text(verbatim: "esc").font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.text)
                         .padding(.horizontal, 6).frame(height: 18).background(Theme.fill2, in: RoundedRectangle(cornerRadius: 5))
                     Text(L("退出", "to leave")).fixedSize()

@@ -111,6 +111,13 @@ enum FrontProcess {
         }
         return true
     }
+    /// Finish a click of the user's that was refused while the app was held.
+    static func bring(_ pid: pid_t, window: Int) {
+        guard var psn = serial(pid) else { return }
+        _ = raise?(&psn, UInt32(window), 0x200)
+        // Until the app hears it again, macOS takes the virtual screen for the active one and leaves this window gray.
+        _ = tell(pid, active: true, window: window)
+    }
     /// A menu or a nonactivating panel can take the keyboard while the
     /// frontmost application stays the same.
     static var keyboard: pid_t? {
@@ -416,11 +423,12 @@ package final class FocusGuard {
 
 extension DesktopService {
     /// A borrowed window belongs to an app the user is running, so its other
-    /// windows must keep working. A task that needs attention is waiting for a
+    /// windows must keep working. It is held only while input reaches it. A task that needs attention is waiting for a
     /// person to act in the app itself.
     var focusRules: FocusRules {
         var rules = FocusRules()
         if let expected { rules.programs.insert(expected) }
+        for (pid, item) in held { rules.processes[pid] = item.birth }
         for s in sessions.values where s.endedAt == nil && !s.vacated && s.gate.phase != .attention {
             guard s.owned else { continue }
             if let pid = s.scopePID ?? s.pendingPID, let birth = s.process { rules.processes[pid] = birth }
@@ -431,6 +439,6 @@ extension DesktopService {
 
     func syncFocus() async {
         await focus.apply(focusRules)
-        if expected == nil && reservations.isEmpty && !sessions.values.contains(where: { $0.endedAt == nil }) { focus.stop() }
+        if expected == nil && held.isEmpty && reservations.isEmpty && !sessions.values.contains(where: { $0.endedAt == nil }) { focus.stop() }
     }
 }

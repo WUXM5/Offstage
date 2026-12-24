@@ -15,6 +15,8 @@ package final class DesktopService {
     var expected: FocusRules.Program?
     var sessions: [UUID: DesktopSession] = [:]
     var reservations: [UUID: DesktopReservation] = [:]
+    var held: [pid_t: HeldApp] = [:]
+    var reach: ReachWatch?
     var lastTransition: DesktopValue?
     private var allocating = false
     /// While displays connect, disconnect or move, new commands wait. Those
@@ -238,6 +240,8 @@ package final class DesktopService {
                 }
             }
         }
+        let settled = held.filter { $0.value.until < now }.keys
+        if !settled.isEmpty { drop(settled); Task { await syncFocus() } }
         let rows = sessions.values.contains { $0.endedAt == nil } ? Windows.visibleWindowSnapshot(includingPanels: true) : nil
         for s in Array(sessions.values) {
             if let end = s.endedAt {
@@ -760,6 +764,7 @@ package final class DesktopService {
             watch()
             return false
         }
+        drop(Array(held.keys))
         focus.stop()
         return true
     }

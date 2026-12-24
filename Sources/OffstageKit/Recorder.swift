@@ -905,9 +905,7 @@ public final class Recorder {
             guard !pressed(), let seen = now[id], isUsers(seen.pid, ending: windows.owner), let window = try? Windows.find(WindowQuery(id: id)),
                   AX.value(window, "AXFullScreen", as: Bool.self) != true,
                   let actual = AX.frame(window), actual == seen.frame, !pressed() else { continue }
-            var size = frame.size
-            AX.set(window, kAXSizeAttribute, AXValueCreate(.cgSize, &size)!)
-            AX.setFrame(window, frame)
+            AX.setFrame(window, frame, sizeFirst: true)
             windows.attempted(id)
         }
     }
@@ -997,10 +995,7 @@ public final class Recorder {
         guard AX.frame(p.window) != nil else { return }  // 窗口已经关了
         // 接撤屏后的巡视会把这次移动当成系统挪的，又搬回虚拟屏
         lateWatch?.cancel()
-        // 先用原大小再设位置，否则平铺后的大窗会被当前屏底边顶回去。
-        var size = p.original.size
-        if let value = AXValueCreate(.cgSize, &size) { AX.set(p.window, kAXSizeAttribute, value) }
-        AX.setFrame(p.window, p.original)
+        AX.setFrame(p.window, p.original, sizeFirst: true)
         _ = await waitUntil(2) { AX.frame(p.window).map { p.original.contains($0.origin) || $0.equalTo(p.original) } ?? true }
         guard p.minimizeAfter else { return }
         // 刚挪完时偶尔不响应，确认收进去了再走

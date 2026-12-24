@@ -353,6 +353,7 @@ extension DesktopService {
         let owned = s.adapter != .ordinary && s.gate.phase == .running && s.app != nil && !s.targets.isEmpty
         let clean = (s.gate.phase == .retiring || owned) && s.interruptions == 0
         s.gate.interrupt(.closing, reason: "STOPPING")
+        if !s.owned, let pid = s.scopePID, held[pid] != nil { drop([pid]); await syncFocus() }
         s.changeLayout()
         s.watch = nil
         var result: DesktopFields = [:]

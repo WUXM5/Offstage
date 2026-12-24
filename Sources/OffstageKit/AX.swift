@@ -29,22 +29,41 @@ public enum AX {
         return CGRect(origin: p, size: s)
     }
 
-    public static func setFrame(_ e: AXUIElement, _ r: CGRect) {
+    /// sizeFirst：先设一次大小。平铺后的大窗直接挪，会被当前屏的底边顶回去。
+    public static func setFrame(_ e: AXUIElement, _ r: CGRect, sizeFirst: Bool = false) {
         var p = r.origin, s = r.size
-        AXUIElementSetAttributeValue(e, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &p)!)
-        AXUIElementSetAttributeValue(e, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &s)!)
+        still(e) {
+            if sizeFirst { set(e, kAXSizeAttribute, AXValueCreate(.cgSize, &s)!) }
+            set(e, kAXPositionAttribute, AXValueCreate(.cgPoint, &p)!)
+            set(e, kAXSizeAttribute, AXValueCreate(.cgSize, &s)!)
+        }
+    }
+
+    /// 别的辅助功能工具会给应用打开 AXEnhancedUserInterface。开着时窗口的大小和位置用动画改，接连改两项，前一项会丢
+    /// （飞书铺满后停在原位，2026-12-24 虚拟机复现）。改的时候先关掉，改完恢复。
+    private static func still(_ e: AXUIElement, _ change: () -> Void) {
+        var pid: pid_t = 0
+        AXUIElementGetPid(e, &pid)
+        let app = AXUIElementCreateApplication(pid), key = "AXEnhancedUserInterface"
+        AXUIElementSetMessagingTimeout(app, 1)
+        guard value(app, key, as: Bool.self) == true else { return change() }
+        set(app, key, kCFBooleanFalse)
+        change()
+        set(app, key, kCFBooleanTrue)
     }
 
     /// macOS 会按当前原点限制最大尺寸，也会按当前尺寸限制移动。先缩短越界的边，
     /// 在新旧位置都容得下的尺寸下移动，再扩展到目标尺寸。固定窗口只改位置。
     static func arrange(_ e: AXUIElement, from current: CGRect, to target: CGRect, resizable: Bool) {
         var size = CGSize(width: min(current.width, target.width), height: min(current.height, target.height))
-        if resizable, size != current.size { set(e, kAXSizeAttribute, AXValueCreate(.cgSize, &size)!) }
         var origin = target.origin
-        if origin != current.origin { set(e, kAXPositionAttribute, AXValueCreate(.cgPoint, &origin)!) }
-        if resizable, size != target.size {
-            size = target.size
-            set(e, kAXSizeAttribute, AXValueCreate(.cgSize, &size)!)
+        still(e) {
+            if resizable, size != current.size { set(e, kAXSizeAttribute, AXValueCreate(.cgSize, &size)!) }
+            if origin != current.origin { set(e, kAXPositionAttribute, AXValueCreate(.cgPoint, &origin)!) }
+            if resizable, size != target.size {
+                size = target.size
+                set(e, kAXSizeAttribute, AXValueCreate(.cgSize, &size)!)
+            }
         }
     }
 

@@ -176,6 +176,50 @@ public enum Windows {
         return out
     }
 
+    public struct Surface: Sendable {
+        public let id: Int
+        public let pid: pid_t
+        public let frame: CGRect
+        public let layer: Int
+    }
+
+    public static func surface(_ id: Int) -> Surface? {
+        guard let row = (CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(id)) as? [[String: Any]])?.first,
+              let pid = row[kCGWindowOwnerPID as String] as? pid_t, let data = row[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: data) else { return nil }
+        return Surface(id: id, pid: pid, frame: frame, layer: row[kCGWindowLayer as String] as? Int ?? 0)
+    }
+
+    /// 真鼠标点在这里会落到哪扇窗，菜单、弹出层和对话框也算。坐标以主屏左上角为原点。
+    @MainActor public static func at(_ p: CGPoint) -> Surface? {
+        guard let top = NSScreen.screens.first?.frame.height else { return nil }
+        let id = NSWindow.windowNumber(at: NSPoint(x: p.x, y: top - p.y), belowWindowWithWindowNumber: 0)
+        return id > 0 ? surface(id) : nil
+    }
+
+    /// 按键进应用的当前窗口，不看事件上写的窗口号（2026-12-24 虚拟机实测，写着虚拟屏那扇窗，⌘W 关掉的是主屏那扇）。
+    /// 当前窗口不在这块屏上时返回 nil，不能发按键。应用不报当前窗口、但窗口全在这块屏上时返回 0。
+    public static func typing(_ pid: pid_t, in area: CGRect) -> Int? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        if let window = AX.value(app, kAXFocusedWindowAttribute, as: AXUIElement.self), let f = AX.frame(window) {
+            return area.contains(CGPoint(x: f.midX, y: f.midY)) ? id(of: window) : nil
+        }
+        return visibleWindows().values.allSatisfy { $0.pid != pid || area.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) } ? 0 : nil
+    }
+
+    /// 应用里光标的位置（全局坐标）。不少应用不报
+    public static func caret(_ pid: pid_t) -> CGRect? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard let field = AX.value(app, kAXFocusedUIElementAttribute, as: AXUIElement.self),
+              let range = AX.value(field, kAXSelectedTextRangeAttribute, as: AXValue.self) else { return nil }
+        var found: CFTypeRef?, rect = CGRect.zero
+        guard AXUIElementCopyParameterizedAttributeValue(field, kAXBoundsForRangeParameterizedAttribute as CFString, range, &found) == .success,
+              let found, CFGetTypeID(found) == AXValueGetTypeID(), AXValueGetValue(found as! AXValue, .cgRect, &rect), rect.height > 0 else { return nil }
+        return rect
+    }
+
     /// Menus, popovers and other extra windows of the same app in front of the target.
     static func popups(above target: DesktopTarget, bound: Set<Int>) -> [Int: VisibleWindow] {
         guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] else { return [:] }

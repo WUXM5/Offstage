@@ -199,6 +199,18 @@ private struct TaskPicture: View {
                 else { preview.stop() }
             }
         }.onDisappear { preview.onEnd = nil; preview.stop() }
+        // 接管时，应用打开的菜单也要看得见
+        .task(id: task.manual && ready && !thumbnail) {
+            guard task.manual, ready, !thumbnail else { return }
+            var shown = Set<Int>()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(120))
+                let menus = model.desktops.menus(task)
+                guard menus != shown, let source = try? await model.desktops.monitor(task, with: menus) else { continue }
+                shown = menus
+                await preview.update(source)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             if task.manual { state?.viewOnly() }
         }
@@ -302,13 +314,24 @@ private struct ManualSurface: NSViewRepresentable {
 
     func makeNSView(context:Context) -> ManualView { ManualView(item:task,state:state) }
     func updateNSView(_ view:ManualView,context:Context) { view.item = task }
-    static func dismantleNSView(_ view:ManualView,coordinator:()) { view.release() }
+    static func dismantleNSView(_ view:ManualView,coordinator:()) { view.finish() }
 }
 
 private final class ManualView: NSView {
     var item: DesktopOverview
     private let state: DesktopState
     private var drag: Int?
+    private var press: (id:Int,point:CGPoint,manner:VirtualInput.Manner)?
+    private var menus: MenuTap?
+    private var lastPoint = NSPoint.zero
+    private lazy var composer = Composer(self,caret:{ [weak self] in NSRect(origin:self?.lastPoint ?? .zero,size:NSSize(width:1,height:16)) },
+        send:{ [weak self] text in
+            guard let self, let keyboard else { return }
+            for piece in text.keystrokes { send(.text(piece),keyboard) }
+        })
+    override var inputContext: NSTextInputContext? { composer.context }
+    /// 点过窗口后，短按 Esc 归应用，长按才结束操作
+    private var escape: Task<Void,Never>?
     private var keyboard: Int?
     private var keys = Set<UInt16>()
     private var tracking: NSTrackingArea?
@@ -323,6 +346,8 @@ private final class ManualView: NSView {
         setAccessibilityRole(.group)
         setAccessibilityLabel(L("受管窗口操作区域","Managed window control area"))
         setAccessibilityIdentifier("offstage.task.canvas")
+        menus = MenuTap(self,owns:{ [weak self] pid in self?.item.layout.windows.contains { $0.pid == pid } == true },
+                        locate:{ [weak self] p in self?.global(p) })
     }
     required init?(coder:NSCoder) { nil }
 
@@ -342,56 +367,121 @@ private final class ManualView: NSView {
         return (target.id,point)
     }
 
-    @discardableResult private func send(_ action:VirtualInput.Action, _ id:Int) -> Bool {
+    @discardableResult private func send(_ action:VirtualInput.Action, _ id:Int, _ manner:VirtualInput.Manner = .init()) -> Bool {
         guard state.current == item.id, state.canControl(item.id), window?.isKeyWindow == true else { return false }
         do {
-            try state.model.desktops.manualInput(action,window:id,on:item)
+            try state.model.desktops.manualInput(action,window:id,on:item,manner:manner)
             return true
         } catch { state.model.notice = error.localizedDescription; return false }
     }
 
+    private func manner(_ e:NSEvent, count:Int = 1) -> VirtualInput.Manner {
+        var out = VirtualInput.Manner()
+        out.button = [.rightMouseDown,.rightMouseUp].contains(e.type) ? .right : .left
+        out.count = min(3,max(1,count))
+        out.modifiers = CGEventFlags(rawValue:UInt64(e.modifierFlags.intersection([.command,.shift,.option,.control]).rawValue))
+        return out
+    }
+
+    private func global(_ local:CGPoint) -> CGPoint? {
+        let area = item.layout.area
+        return DesktopGeometry(area.size).point(local,in:bounds.size).map { CGPoint(x:area.minX + $0.x,y:area.minY + $0.y) }
+    }
+
+    /// 任务窗口打开的菜单和弹出层是另一扇窗，不在任务登记的窗口里
+    private func popup(_ e:NSEvent) -> (Windows.Surface,CGPoint)? {
+        guard state.current == item.id, state.canControl(item.id), window?.isKeyWindow == true,
+              let at = global(convert(e.locationInWindow,from:nil)) else { return nil }
+        guard let found = Windows.at(at), found.layer != 0, item.layout.windows.contains(where: { $0.pid == found.pid }) else { return nil }
+        return (found,at)
+    }
+
     override func mouseMoved(with e:NSEvent) {
-        if keys.isEmpty, let (id,p) = location(e) { send(.move(p),id) }
+        if let (menu,at) = popup(e) { menu.take(e.cgEvent,at:at) }
+        else if keys.isEmpty, let (id,p) = location(e) { send(.move(p),id) }
     }
     override func mouseDown(with e:NSEvent) {
         guard let (id,p) = location(e) else { release(); return }
         window?.makeFirstResponder(self)
         if keyboard != id { release() }
-        guard send(.move(p),id), send(.down,id) else { return }
-        drag = id
+        guard send(.move(p),id) else { return }
+        press = (id,p,manner(e,count:e.clickCount))
+        lastPoint = convert(e.locationInWindow,from:nil)
         keyboard = id
         state.focused = id
     }
+    /// 松手后按下、松开一起发，原因见 InputView
+    private func sendPress() -> Bool {
+        guard let press else { return true }
+        self.press = nil
+        guard send(.move(press.point),press.id), send(.down,press.id,press.manner) else { return false }
+        drag = press.id
+        return true
+    }
     override func mouseDragged(with e:NSEvent) {
-        guard let drag, let (id,p) = location(e), drag == id else { release(); return }
-        send(.move(p),id)
+        guard let id = drag ?? press?.id, let (now,p) = location(e), now == id else { release(); return }
+        if let press, hypot(press.point.x - p.x,press.point.y - p.y) <= 3 { return }
+        if sendPress() { send(.move(p),id) }
     }
     override func mouseUp(with e:NSEvent) {
-        guard let drag else { return }
+        guard sendPress(), let drag else { return }
         if !send(.up,drag) { release() }
         self.drag = nil
     }
+    override func rightMouseDown(with e:NSEvent) {
+        guard drag == nil, let (id,p) = location(e) else { return }
+        window?.makeFirstResponder(self)
+        if keyboard != id { release() }
+        guard send(.move(p),id), send(.down,id,manner(e)) else { return }
+        send(.up,id)
+        keyboard = id
+        state.focused = id
+    }
     override func scrollWheel(with e:NSEvent) {
+        if let (menu,at) = popup(e) { menu.take(e.cgEvent,at:at); return }
         guard let (id,p) = location(e), send(.move(p),id) else { return }
         let dx = Int32(clamping:Int(e.scrollingDeltaX.rounded()))
         let dy = Int32(clamping:Int(e.scrollingDeltaY.rounded()))
         if dx != 0 || dy != 0 { send(.scroll(dx,dy),id) }
     }
     override func keyDown(with e:NSEvent) {
-        if e.keyCode == 53 { release(); state.viewOnly(); return }
-        guard let keyboard, keyboard == state.focused, !e.isARepeat,
-              e.modifierFlags.intersection([.command,.control,.option]).isEmpty else { return }
-        if e.modifierFlags.contains(.shift), let text = e.characters, !text.isEmpty {
-            send(.text(text),keyboard)
-        } else if send(.keyDown(e.keyCode),keyboard) { keys.insert(e.keyCode) }
+        if !e.modifierFlags.contains(.command), keyboard != nil, composer.take(e) { return }
+        if e.keyCode == 53 {
+            guard keyboard != nil else { release(); state.viewOnly(); return }
+            guard !e.isARepeat else { return }
+            escape = Task { [weak self] in
+                try? await Task.sleep(for:.milliseconds(800))
+                if !Task.isCancelled { self?.release(); self?.state.viewOnly() }
+            }
+        }
+        guard let keyboard, keyboard == state.focused else { return }
+        if keys.contains(e.keyCode) { send(.keyUp(e.keyCode),keyboard); keys.remove(e.keyCode) }
+        guard send(.keyDown(e.keyCode),keyboard,manner(e)) else { return }
+        // 按着 ⌘ 时系统不报松开
+        if e.modifierFlags.contains(.command) { send(.keyUp(e.keyCode),keyboard,manner(e)) } else { keys.insert(e.keyCode) }
+    }
+    override func performKeyEquivalent(with e:NSEvent) -> Bool {
+        guard window?.firstResponder === self, keyboard != nil, e.modifierFlags.contains(.command), ![46,48].contains(e.keyCode) else { return false }
+        keyDown(with:e)
+        return true
     }
     override func keyUp(with e:NSEvent) {
+        if e.keyCode == 53 { escape?.cancel() }
         if let keyboard, keys.remove(e.keyCode) != nil { send(.keyUp(e.keyCode),keyboard) }
     }
     override func resignFirstResponder() -> Bool { release(); return true }
 
+    func finish() {
+        release()
+        menus?.stop()
+        menus = nil
+    }
+
     func release() {
         state.model.desktops.releaseManualInput(on:item)
+        escape?.cancel()
+        composer.cancel()
+        press = nil
         drag = nil
         keyboard = nil
         keys.removeAll()

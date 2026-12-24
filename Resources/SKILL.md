@@ -103,7 +103,9 @@ offstage desktop open --task "Notes check" --window 34460 --width 1512 --height 
 offstage desktop bind "$SESSION"
 ```
 
-The window leaves the user's screen and returns on close, so tell them first. It belongs to an app the user is running, and the focus guard does not hold that app back. `--screen s1` uses an idle standing display in place of `--width` and `--height`.
+This works with any app the user has open, including parts of its own interface such as tabs, sidebars or the spaces in ego lite. Use `capture --save`, find the spot, and `click` it.
+
+The window leaves the user's screen and returns on close, so tell them first. The app belongs to the user, so the focus guard holds it back only while your input reaches it and for 3 seconds after. It must not be the front app. If the user turns to it, it gives way at once and the task pauses. Run `resume` once they are in another app. Its other windows stay where they are, and a command that acts on the whole app, such as Command-Q or Command-H, reaches them too. `--screen s1` uses an idle standing display in place of `--width` and `--height`.
 
 ## Find a free display
 
@@ -124,7 +126,7 @@ The window leaves the user's screen and returns on close, so tell them first. It
 Every call after `open` or `acquire` takes the session id. Read `windows SESSION` for the current `target` and pass it with `--target`.
 
 - **Look.** `capture --save` returns a clean PNG of the window. Add `--popups` to include its open menus and popovers. `controls` lists accessibility controls, and `capabilities` says which input works.
-- **Activate first.** An app in the background uses the first click only to become active, and may ignore the rest of it. `activate` makes the app treat the window as active while the user keeps the front and the keyboard. Send it once before you click, and again after `deactivate`, which tests what the app does when the user switches away. It works for apps the task started, not for borrowed windows.
+- **Activate first.** An app in the background uses the first click only to become active, and may ignore the rest of it. `activate` makes the app treat the window as active while the user keeps the front and the keyboard. Send it once before you click, and again after `deactivate`, which tests what the app does when the user switches away. A borrowed window is activated by each input on its own.
 - **Pointer.** `move --x --y`, `click`, `down`, `up`, `drag --to-x --to-y`, `scroll --dx 0 --dy -60`. All of them take `--x --y` or use the current position. Coordinates are display points in the task area. Add `--capture ID` to use pixels of that PNG. The task has its own pointer. `click` takes `--count 2` and `--button right` or `middle`. `scroll` takes `--phase` and `--momentum` for trackpad gestures. A drag on the window's corner resizes it.
 - **Keyboard.** `key --code N` sends a macOS key code, with `--modifiers cmd,shift` for a shortcut. `text --stdin` types UTF-8 without the clipboard. Command-C and Command-X still write to the user's clipboard, so avoid them.
 - **Menus.** After a click opens a pop-up or context menu, `controls` lists its items by title. `controls --menu-bar` lists the app's menu bar commands. Run one with `press --control ID`, or use the arrow keys and Return in an open menu. A click on a menu item does not work.

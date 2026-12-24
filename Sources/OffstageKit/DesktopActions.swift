@@ -158,7 +158,9 @@ extension DesktopService {
     }
 
     /// The app must not reach the user's front or keyboard once it believes it is active.
-    private func canActivate(_ s: DesktopSession) -> Bool { s.owned && focus.state == "active" }
+    func canActivate(_ s: DesktopSession) -> Bool { (s.owned || s.scopePID.map { held[$0] != nil } == true) && focus.state == "active" }
+    /// How long after its last input a borrowed app is kept from the front. ego lite asks for it when its animation ends.
+    private static let aftermath: TimeInterval = 3
 
     /// An app in the background takes the first click only to activate itself, has no key window and leaves
     /// menu shortcuts alone. Tell it that this window is active. The user keeps the front.
@@ -224,6 +226,12 @@ extension DesktopService {
         let layout = s.gate.layout
         var screenCheck = InputScreenCheck(now: now)
         try validate(cmd, s, t, layout: layout)
+        if !s.owned, cmd.op != "deactivate" {
+            if holds(t.pid, window: t.number) { held[t.pid]?.until = now + Self.aftermath }
+            else { await hold(t.pid, window: t.number, for: Self.aftermath) }
+            try validate(cmd, s, t, layout: layout)
+        }
+        defer { if !s.owned { held[t.pid]?.until = now + Self.aftermath } }
         if cmd.op == "activate" { return try await activate(s, t) }
         if cmd.op == "deactivate" {
             guard canActivate(s), FrontProcess.tell(t.pid, active: false, window: t.number) else { throw DesktopError("UNSUPPORTED_BACKGROUND") }

@@ -169,7 +169,7 @@ public final class VirtualScreen {
 
     private static let live = NSHashTable<VirtualScreen>.weakObjects()
     public static func owns(_ screen: NSScreen) -> Bool { live.allObjects.contains { $0.displayID == id(of: screen) } }
-    private static func id(of screen: NSScreen) -> CGDirectDisplayID? {
+    static func id(of screen: NSScreen) -> CGDirectDisplayID? {
         screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
     }
 

@@ -62,6 +62,10 @@ struct FocusGuardTests {
         }
         _ = add(.borrow(1, getpid(), birth))
         #expect(service.focusRules.isEmpty)
+        // Only while input reaches it.
+        service.held[getpid()] = HeldApp(birth: birth, window: 1, until: .infinity)
+        #expect(service.focusRules.processes == [getpid(): birth])
+        service.held = [:]
 
         let app = add(.launch(URL(fileURLWithPath: "/System/Applications/Calculator.app")))
         #expect(service.focusRules.isEmpty)

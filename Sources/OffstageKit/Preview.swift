@@ -61,6 +61,10 @@ public final class Preview: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         }
     }
 
+    /// 换取景的窗口，画面不断
+    @MainActor
+    public func update(_ source: PreviewSource) async { try? await stream?.updateContentFilter(source.filter) }
+
     /// 截一张当前画面垫着。采集那一路只在画面有变化时才来帧：画面不动、又正赶上刚开始录，可能一帧都等不到
     /// （2026-12-06 虚拟机里面板上的小画面一直黑过）。已经来过帧、或者已经停了，就不动。
     @MainActor @discardableResult
