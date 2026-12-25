@@ -140,7 +140,7 @@ public final class VirtualScreen {
 
     deinit {
         // Library clients may release a display without explicitly calling remove().
-        if display != nil { Task { @MainActor in Self.refreshFence() } }
+        if display != nil { Task { @MainActor [displayID] in Self.leaving.insert(displayID); Self.refreshFence() } }
     }
 
     public var scale: Double {
@@ -172,11 +172,13 @@ public final class VirtualScreen {
         DispatchQueue.global(qos: .userInitiated).async { gone.release() }
         Self.changed = .now
         Self.live.remove(self)
+        Self.leaving.insert(displayID)
         Self.refreshFence()
     }
 
     static func refreshFence() {
-        PointerFence.update(owned: Set(live.allObjects.map(\.displayID)))
+        leaving.formIntersection(origins().keys)
+        PointerFence.update(owned: leaving.union(live.allObjects.map(\.displayID)))
     }
 
     // MARK: 摆在哪
@@ -186,6 +188,8 @@ public final class VirtualScreen {
     // 虚拟屏挪到最靠外那块屏的一个角外面：只碰一个角、不共用边。挑哪个角、怎么不挤到别的屏见 DisplayLayout。
 
     private static let live = NSHashTable<VirtualScreen>.weakObjects()
+    /// 撤了但系统还没拿走的屏，要零点几秒到两秒。这时放开，指针会进去
+    private static var leaving: Set<CGDirectDisplayID> = []
     public static func owns(_ screen: NSScreen) -> Bool { live.allObjects.contains { $0.displayID == id(of: screen) } }
     static func id(of screen: NSScreen) -> CGDirectDisplayID? {
         screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID

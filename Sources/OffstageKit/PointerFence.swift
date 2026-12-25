@@ -23,6 +23,12 @@ struct PointerLayout: Equatable {
         }
         return result
     }
+
+    /// One point further in than `q`, away from `p`.
+    static func beside(_ q: CGPoint, from p: CGPoint) -> CGPoint {
+        func step(_ d: CGFloat) -> CGFloat { d > 0 ? 1 : d < 0 ? -1 : 0 }
+        return CGPoint(x: q.x + step(q.x - p.x), y: q.y + step(q.y - p.y))
+    }
 }
 
 /// One HID tap per process. The callback has its own run loop and reads
@@ -35,6 +41,10 @@ final class PointerFence: @unchecked Sendable {
     @MainActor private static var current: PointerFence?
     private let layout = OSAllocatedUnfairLock(initialState: PointerLayout())
     private var port: CFMachPort?
+    /// Where the last event was held back, and the point next to it.
+    private let held = OSAllocatedUnfairLock<(at: CGPoint, beside: CGPoint)?>(initialState: nil)
+    private let settling = DispatchQueue(label: "Offstage pointer", qos: .userInteractive)
+    private let source = CGEventSource(stateID: .combinedSessionState)
 
     @MainActor static func start(required: Bool) throws {
         if current == nil, CGPreflightPostEventAccess() { current = PointerFence() }
@@ -75,11 +85,19 @@ final class PointerFence: @unchecked Sendable {
                     if let port = fence.port, CFMachPortIsValid(port) { CGEvent.tapEnable(tap: port, enable: true) }
                 } else if type != .tapDisabledByUserInput {
                     let p = event.location
-                    if let q = fence.layout.withLock({ $0.correction(for: p) }) { event.location = q }
+                    let q = fence.layout.withLock { $0.correction(for: p) }
+                    let next = q.map { (at: $0, beside: PointerLayout.beside($0, from: p)) }
+                    let waiting = fence.held.withLock { held in defer { held = next }; return held != nil }
+                    if let q {
+                        event.location = q
+                        if !waiting { fence.settling.async { fence.settle() } }
+                    }
                 }
                 return Unmanaged.passUnretained(event)
             }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return nil }
         self.port = port
+        // Otherwise macOS ignores the mouse for a quarter of a second after the pointer is moved.
+        source?.localEventsSuppressionInterval = 0
         let thread = Thread { [self] in
             guard let port = self.port else { return }
             let source = CFMachPortCreateRunLoopSource(nil, port, 0)
@@ -90,5 +108,15 @@ final class PointerFence: @unchecked Sendable {
         thread.name = "Offstage pointer boundary"
         thread.qualityOfService = .userInteractive
         thread.start()
+    }
+
+    /// The event only says where the pointer is shown. macOS goes on counting from where the mouse had
+    /// taken it, and the user would have to pull all of that back before the pointer leaves the edge.
+    /// Not on the tap's thread: macOS may be waiting for it to answer the next event.
+    private func settle() {
+        guard let held = held.withLock({ held in defer { held = nil }; return held }) else { return }
+        // The pointer is already shown at `at`, and macOS does nothing when asked to move it there.
+        CGWarpMouseCursorPosition(held.beside)
+        CGWarpMouseCursorPosition(held.at)
     }
 }

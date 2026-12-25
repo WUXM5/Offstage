@@ -33,6 +33,15 @@ struct PointerFenceTests {
         #expect(PointerLayout(hidden: [2: task]).correction(for: task.origin) == nil)
     }
 
+    @Test func pullsBackThroughAPointOnTheVisibleSide() {
+        let above = CGRect(x: 100, y: -600, width: 800, height: 600), left = CGRect(x: -800, y: 0, width: 800, height: 600)
+        let layout = PointerLayout(visible: [main], hidden: [2: task, 3: above, 4: left])
+        for p in [CGPoint(x: 1600, y: 1400), CGPoint(x: 400, y: -20), CGPoint(x: -300, y: 0)] {
+            let q = layout.correction(for: p)!, beside = PointerLayout.beside(q, from: p)
+            #expect(beside != q && main.contains(beside))
+        }
+    }
+
     @Test func onlyMotionAndDragsSubscribeToTheHIDStream() {
         for e in [CGEventType.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged] {
             #expect(PointerFence.mask & (1 << e.rawValue) != 0)
