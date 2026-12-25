@@ -46,18 +46,18 @@ package enum WindowEvent {
     }
 }
 
-/// Up to macOS 26 an open menu goes by where the real pointer is. It takes any other click for one outside, closes, and nothing
-/// is chosen (26.6.2, 2026-12-25, 0 of 64). When the user moves the pointer, it forgets the item that the arrow keys reached,
-/// so Return closes it too (1 of 16). Accessibility can still choose.
+/// An open menu watches the real pointer. When the user moves it, the menu forgets the item that the arrow keys reached, so
+/// Return closes it and nothing is chosen (2026-12-25: 1 of 16 on macOS 26.6.2, 3 of 16 on 27.2). Up to macOS 26 it also takes
+/// a click sent to it for one outside, wherever that is (0 of 64). Accessibility can still choose.
 @MainActor
 enum OpenMenu {
     /// The item that the arrow keys reached, and the menu it is in.
     private static var reached: (menu: Int, item: AXUIElement)?
 
     static func takes(_ event: CGEvent, pid: pid_t, id: Int, at point: CGPoint?) -> Bool {
-        if #available(macOS 27, *) { return false }
         switch event.type {
         case .leftMouseDown, .leftMouseUp:
+            if #available(macOS 27, *) { return false }
             guard let point, Windows.surface(id)?.layer == level, let items = items(pid, at: point) else { return false }
             if event.type == .leftMouseUp, let item = items.first(where: { AX.frame($0)?.contains(point) == true }) { AX.press(item) }
             return true

@@ -15,8 +15,10 @@ final class DesktopCLI {
     static let help = L("""
     offstage desktop preflight --app /路径/App.app  检查严格启动支持，不接屏、不启动目标
     offstage desktop open --task 名称 (--app /路径/App.app | --window 窗口号 | --executable 绝对路径)
-        [--width 点 --height 点 | --screen 空闲屏] [--ttl 秒] [--follow] [--title 标题片段] [--strict]
-      --window 借用户已开着的窗口，关闭会话后放回原处。操作它时用户的前台和键盘不变，用户转去点这个应用会马上让开。
+        [--width 点 --height 点 | --screen 空闲屏] [--ttl 秒] [--follow | --no-follow] [--title 标题片段] [--strict]
+      --window 借用户已开着的窗口，关闭会话后放回原处。借用期间应用到不了前台，用户转去点它会马上让开。
+        操作后 3 秒内它新开的窗口也放到虚拟屏，结束时放回用户的屏。加 --no-follow 就留在用户的屏上。
+      在 offstage run 的命令里用，操作的是命令自己开的窗口和应用，和命令共用一块屏，尺寸不用写。
       --app --strict 仅允许支持的应用，可用 --adapter hidden|chrome 指定方式。普通启动可能抢焦点。
     offstage desktop reserve --task 批次 (--executable 路径 | --app 路径)... [--width 点 --height 点] [--ttl 秒] [--idle 30m|2h|always]
       reserve 可重复或混用两种路径，最多 16 个。共享屏幕，每次只授权一个新实例。
@@ -53,8 +55,10 @@ final class DesktopCLI {
     """, """
     offstage desktop preflight --app /path/App.app  Check strict launch support before connecting a display.
     offstage desktop open --task NAME (--app /path/App.app | --window ID | --executable PATH)
-        [--width W --height H | --screen ID] [--ttl SECONDS] [--follow] [--title SUBSTRING] [--strict]
-      --window borrows a window the user has open and puts it back on close. Input leaves the user's front and keyboard alone, and gives way at once when the user turns to that app.
+        [--width W --height H | --screen ID] [--ttl SECONDS] [--follow | --no-follow] [--title SUBSTRING] [--strict]
+      --window borrows a window the user has open and puts it back on close. Meanwhile the app cannot come to the front, and it gives way at once when the user turns to it.
+        Windows it opens within 3 seconds of an input come to the display too and go to the user's screen on close. --no-follow leaves them on the user's screen.
+      In a command of offstage run it takes the windows and apps that the command started, on the display of the run. Leave out the size.
       With --app use --strict for supported apps only. Optional --adapter hidden|chrome. Ordinary launch may take focus.
     offstage desktop reserve --task BATCH (--executable PATH | --app PATH)... [--width W --height H] [--ttl SECONDS] [--idle 30m|2h|always]
       Repeat or mix up to 16 paths. Each child gets a fresh grant for one registered target.

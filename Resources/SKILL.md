@@ -45,6 +45,8 @@ Put `offstage run` in front of the command you would run anyway. Every window th
 
 - Apps the command leaves open are quit when it ends, and named on stderr. To keep an app open and look at it, use a session.
 - `--app /path/App.app`, once per app, is needed when the command uses `open` to start an app that hides its environment. Those are the apps that come with macOS, Google Chrome and ego lite. Started directly by their binary they need nothing.
+- `offstage run --active …` tells the app in front on the display that it is active, for tests that check `isActive`, `isKeyWindow` or the focus. The user keeps the front and the keyboard.
+- Inside the command, `offstage desktop open` works on what the command started: `--window ID` with `bind`, `--executable` with `attach`, or `--app` with `launch`. The task shares the display of the run, so leave out the size. That way one `offstage run` covers a whole suite that also clicks and captures. `close` leaves the app to the command.
 - Exit code 125 means Offstage did not run the command, 127 that it was not found.
 - It cannot hold an app the user already has open and the command only brings to the front. It also does not cover XCUITest, which drives the real pointer. Use a VM for those.
 
@@ -120,7 +122,9 @@ offstage desktop bind "$SESSION"
 
 This works with any app the user has open, including parts of its own interface such as tabs, sidebars or the spaces in ego lite. Use `capture --save`, find the spot, and `click` it.
 
-The window leaves the user's screen and returns on close, so tell them first. The app belongs to the user, so the focus guard holds it back only while your input reaches it and for 3 seconds after. It must not be the front app. If the user turns to it, it gives way at once and the task pauses. Run `resume` once they are in another app. Its other windows stay where they are, windows it opens meanwhile appear on the user's screen, and a command that acts on the whole app, such as Command-Q or Command-H, reaches them too. A separate dialog of the app is the user's to answer, so the task pauses with `UNSAFE_DIALOG`. A sheet on the borrowed window works as below. `--screen s1` uses an idle standing display in place of `--width` and `--height`.
+The window leaves the user's screen and returns on close, so tell them first. It must not be the front app. While the task runs, the app cannot come to the front by itself. If the user turns to it, it gives way at once and the task pauses. Run `resume` once they are in another app. Its other windows stay where they are, and a command that acts on the whole app, such as Command-Q or Command-H, reaches them too.
+
+A window or dialog that the app opens within 3 seconds of your input comes to the display as well. It is listed in `windows` and goes to the user's screen on close. Add `--no-follow` to leave such windows on the user's screen. What the app opens at any other time is the user's. If that is a dialog, the task pauses with `UNSAFE_DIALOG`. A sheet on the borrowed window works as below. `--screen s1` uses an idle standing display in place of `--width` and `--height`.
 
 ## Find a free display
 
@@ -142,7 +146,7 @@ Every call after `open` or `acquire` takes the session id. Read `windows SESSION
 
 - **Look.** `capture --save` returns a clean PNG of the window. Add `--popups` to include its open menus and popovers. `controls` lists accessibility controls, and `capabilities` says which input works.
 - **Active window.** A click, a key or a menu command first makes the app treat the window as active, while the user keeps the front and the keyboard. `activate` does only that. `deactivate` tests what the app does when the user switches away.
-- **Dialogs.** A dialog of the task's app belongs to the task. A separate one is listed in `windows` with `dialog: true` and its own `target`. A sheet answers to the `target` of its window, and `controls` lists its buttons first. `press`, clicks, keys and `capture` work as in any window. In an open or save panel use `controls` and `press`, because clicks and keys do not reach its content.
+- **Dialogs.** A dialog of the task's app belongs to the task. A separate one is listed in `windows` with `dialog: true` and its own `target`. A sheet answers to the `target` of its window, and `controls` lists its buttons first. `press`, clicks, keys and `capture` work as in any window, and in open and save panels too.
 - **Pointer.** `move --x --y`, `click`, `down`, `up`, `drag --to-x --to-y`, `scroll --dx 0 --dy -60`. All of them take `--x --y` or use the current position. Coordinates are display points in the task area. Add `--capture ID` to use pixels of that PNG. The task has its own pointer. `click` takes `--count 2` and `--button right` or `middle`. `scroll` takes `--phase` and `--momentum` for trackpad gestures. A drag on the window's corner resizes it. In Chromium pages, `buttons` is 0 in the `mousemove` events of a drag, because Chromium asks macOS for the real mouse. If the page depends on it, drag through CDP.
 - **Keyboard.** `key --code N` sends a macOS key code, with `--modifiers cmd,shift` for a shortcut. `text --stdin` types UTF-8 without the clipboard. Command-C and Command-X still write to the user's clipboard, so avoid them.
 - **Menus.** After a click opens a pop-up or context menu, `controls` lists its items by title. `controls --menu-bar` lists the app's menu bar commands. Run one with `press --control ID`, click it at its place in a `capture --popups`, or use the arrow keys and Return.

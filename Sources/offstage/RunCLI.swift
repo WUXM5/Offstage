@@ -5,18 +5,22 @@ import OffstageKit
 /// `offstage run`: run a command, and keep every window it opens on a virtual display.
 enum RunCLI {
     static let help = L("""
-    offstage run [--task 名称] [-s laptop|宽x高 | --screen 空闲屏] [--app /路径/App.app]… [--] 命令 [参数…]
+    offstage run [--task 名称] [-s laptop|宽x高 | --screen 空闲屏] [--active] [--app /路径/App.app]… [--] 命令 [参数…]
       运行命令。命令和它启动的应用（包括用 open 启动的、反复重启的）窗口都开在虚拟屏上，到不了前台，也拿不到键盘。
       不用知道应用在哪，不用改测试。输出和退出码是命令自己的，Offstage 的提示写到标准错误。
       命令用 open 启动系统自带应用、Google Chrome 或 ego lite 时，加 --app 写上它。直接运行二进制不用写。
+      测试要查应用是不是在前台时加 --active，应用会以为自己在前台，用户的前台和键盘不变。
+      命令里可以用 offstage desktop 操作它自己开的窗口，和命令共用这块屏，见 offstage desktop help。
       没写 -s 和 --screen 时先用空闲的屏，没有再新开。命令结束后，它留下没关的应用会退出。
       Offstage 接不上时命令不会运行，退出码是 125。命令找不到是 127。
       管不到：用户已经开着的应用（open 会把它叫到前面）、要真鼠标或真前台的测试（XCUITest、系统拖放），后者请用虚拟机。
     """, """
-    offstage run [--task NAME] [-s laptop|WxH | --screen FREE_DISPLAY] [--app /path/App.app]… [--] COMMAND [ARGUMENTS…]
+    offstage run [--task NAME] [-s laptop|WxH | --screen FREE_DISPLAY] [--active] [--app /path/App.app]… [--] COMMAND [ARGUMENTS…]
       Run a command. Every window it opens goes to a virtual display, including apps it starts with open or restarts.
       They cannot take the front or the keyboard. You need no app path and no change to the tests.
       Add --app when the command uses open to start an app that ships with macOS, Google Chrome or ego lite. Running the binary needs nothing.
+      Add --active for tests that check whether the app is in front. The app takes itself for the active one, and the user keeps the front.
+      The command can use offstage desktop on the windows it opened. They share this display. See offstage desktop help.
       Output and exit code are the command's own. Offstage writes its notes to standard error.
       Without -s or --screen it takes a free display before connecting another. Apps the command leaves open are quit when it ends.
       If Offstage is unavailable the command does not run and the exit code is 125. A command that is not found gives 127.
