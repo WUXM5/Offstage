@@ -269,7 +269,7 @@ extension DesktopService {
     }
 
     /// How long after the agent's input a new window of a borrowed app still counts as its doing.
-    private static let aftermath: TimeInterval = 3
+    static let aftermath: TimeInterval = 3
 
     /// A window that a borrowed app opens in answer to the agent belongs to the task and comes to its display.
     /// What the app opens for the user stays where it is.

@@ -354,6 +354,8 @@ extension DesktopService {
                 if visible[id]?.pid == pid { found.insert(id) }
                 continue
             }
+            // It is still opening, and adopt takes it once its two windows are there.
+            if s.follow, now - s.lastInput < Self.aftermath { s.dirty = true; continue }
 
             // Structural diagnostics only. Titles, field values and session credentials stay private.
             let role = AX.role(el)
