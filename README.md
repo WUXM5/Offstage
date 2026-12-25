@@ -27,7 +27,7 @@ Requires macOS 15 or later, on Apple silicon or Intel. Testing has focused on Ap
 3. Open Offstage from Applications. The first window asks for Screen Recording and Accessibility. Turn on both in System Settings, then reopen the app when prompted.
 4. Optionally install the `offstage` command and the skill for your agents in the same window, then watch the demo. You can change both later in Settings.
 
-Release builds update themselves with [Sparkle](https://sparkle-project.org). An update waits for recordings to finish and virtual displays to close.
+Release builds update themselves with [Sparkle](https://sparkle-project.org). If a task is running when you choose to update, Offstage asks whether to end it now or update once it is done.
 
 **Upgrading from VDRec.** VDRec is now Offstage. Update in the app or install the DMG, and keep only one copy. Replace `vdrec` with `offstage` in scripts and reinstall the command and skill from **Settings → Agent**. There is no alias for the old command.
 
@@ -43,6 +43,14 @@ Click the menu bar icon, click a window, and click **Record**. Stop from the sam
 ## For AI agents
 
 Install the command and skills when you first open Offstage or in **Settings → Agent**. Offstage links `~/.local/bin/offstage` and copies its skill to `~/.claude/skills/offstage-virtual-screen-for-ui-checks` for Claude Code and `~/.agents/skills/offstage-virtual-screen-for-ui-checks` for Codex and pi. The skill was named `offstage` up to 0.8.0, and the app moves an installed copy to the new name. Start a new agent session to load the skill.
+
+Run UI tests without giving up your screen. Put `offstage run` in front of the command:
+
+```bash
+offstage run npm run test:ui
+```
+
+Every window the command opens goes to a virtual display, including apps it builds, starts with `open` or starts again and again. None of them can take the front or your keyboard. The tests need no change, and the output and exit code are the command's own. `offstage run --help` has the options and the few cases it doesn't cover.
 
 Record a window:
 
@@ -67,7 +75,7 @@ offstage desktop close "$SESSION"
 
 Each command prints one line of JSON. A failure has `"ok": false` and an `error`, and exits with code 1. If Offstage isn't running, the command opens it.
 
-<a id="start-a-supported-app-in-the-background"></a><a id="reuse-one-display-across-a-batch"></a>The [agent guide](Resources/SKILL.md) has the rest: starting a supported app in the background (`preflight`, `--strict`), following new windows, placing windows before they show, reusing one display across a batch, reporting progress, and recovery. `offstage --help` and `offstage desktop help` list every option. `offstage mcp` offers the session, window, input and capture tools over stdio once Offstage is running.
+<a id="start-a-supported-app-in-the-background"></a><a id="reuse-one-display-across-a-batch"></a>The [agent guide](Resources/SKILL.md) has the rest: starting a supported app in the background (`preflight`, `--strict`), following new windows, placing windows before they show, reusing one display across a batch, reporting progress, and recovery. `offstage --help`, `offstage run --help` and `offstage desktop help` list every option. `offstage mcp` offers the session, window, input and capture tools over stdio once Offstage is running.
 
 When a managed task starts, a notice with a live picture appears for six seconds. Click it for a small window you can drag and resize while you keep typing in your foreground app. Opening the menu manually takes keyboard focus until the menu closes. Turn off **Tell me when a task starts** in **Settings → Agent** to keep the desktop clear.
 
@@ -78,20 +86,21 @@ A glow around the picture means an agent is working. A solid outline means you h
 - **Virtual display.** The private CoreGraphics class `CGVirtualDisplay` creates a HiDPI display. Offstage moves the window there with the Accessibility API, and ScreenCaptureKit records only that window. The window stays on a real display the whole time, so the app keeps drawing at full frame rate. When you stop, the window goes back and the display is removed.
 - **Out of your way.** Offstage keeps its display just outside one corner of your screens, so it never sits between two monitors. It picks a corner with no hot corner action, because macOS ignores a hot corner that touches another display. A pointer guard helps keep mouse moves and drags on the visible screens.
 - **Steady coordinates.** A display in use stays where it is while others connect and disconnect. Displays are removed newest first. One with another attached after it stays connected as a spare until that one is gone.
-- **Managed desktops.** Each input event targets one process and is checked against the original window. The task has its own pointer and the system cursor does not move. There is no limit on how many displays run at once, but the more there are, the longer it takes to connect or remove one. When a task ends, its display stays connected for 10 minutes for the next one, so your screens rearrange less often. You can change that in **Settings → Agent**. Agents can list every display and pick a free one.
+- **Managed desktops.** Each input event targets one process and is checked against the original window. The task has its own pointer and the system cursor does not move. There is no fixed limit on how many displays run at once, but macOS can only keep up with so many. Offstage watches how busy the system is and stops connecting more before the desktop suffers. When a task ends, its display stays connected for 10 minutes for the next one, so your screens rearrange less often. You can change that in **Settings → Agent**. Agents can list every display and pick a free one.
 - **New windows stay with the task.** When the app opens another document, a popup or a second browser profile, the window goes to the task's display. Offstage pauses the task only if the app keeps moving a window away.
-- **Focus guard.** While a task runs, the apps it started can't come to the front or take your keyboard, even if they try. A small helper process applies the rule and removes it when the last task ends, when Offstage quits or crashes, and while the screen is locked. If macOS doesn't allow it, Offstage pauses the task when it sees focus move. Offstage can also tell such an app that its window is active, so shortcuts, menus and first clicks behave as usual while you keep the front. An app you already had open is held back the same way while you control its window on a virtual display, or for 3 seconds after an agent's input. Click its window, its Dock icon or press ⌘Tab, and it is yours at once.
+- **Focus guard.** While a task runs, the apps it started can't come to the front or take your keyboard, even if they try. A small helper process applies the rule and removes it when the last task ends, when Offstage quits or crashes, and while the screen is locked. Under `offstage run` it covers everything the command starts. If macOS doesn't allow it, Offstage pauses the task when it sees focus move. Offstage can also tell such an app that its window is active, so shortcuts, menus and first clicks behave as usual while you keep the front. An app you already had open is held back the same way while you control its window on a virtual display, or for 3 seconds after an agent's input. Click its window, its Dock icon or press ⌘Tab, and it is yours at once.
 - **Permissions stay with the app.** The `offstage` command talks to the app over a Unix socket that only your user can open. Terminals and agents don't need Screen Recording permission.
-- **Quitting.** Offstage first stops every recording, finishes the files, and puts every window back.
+- **Quitting.** If a task or a recording is running, Offstage asks first. Then it ends the tasks, finishes the recordings, and puts every window back.
 
 ## Limitations
 
 - A managed desktop shares your login session. Connecting a display or launching an app can move windows or flash the desktop. Use a separate VM for tests that need global input, real foreground focus or an isolated desktop.
-- Hover effects of native controls and system drag and drop follow the real pointer, so they don't work on a virtual display. Neither do minimizing and full screen. The system's open and save panels appear there but only take input on your own screen, so return the window first. Input methods such as Pinyin work when you control a display yourself, but an agent can't test them. The clipboard is shared with you.
+- Hover effects of native controls and system drag and drop follow the real pointer, so they don't work on a virtual display. Neither do minimizing and full screen. The system's open and save panels appear there but don't take clicks or typing, so return the window first. An agent can still press their buttons. Input methods such as Pinyin work when you control a display yourself, but an agent can't test them. The clipboard is shared with you.
+- `offstage run` can't hold back an app you already have open when the command only brings it forward, or tests that need the real pointer, such as XCUITest.
 - Until a task ends, the Dock and ⌘Tab can't bring an app it started to the front. An app you already had open keeps working normally, even if a task uses one of its windows.
 - With an action on all four hot corners, the bottom-right one stops working while a display is connected.
 - When the displays go to sleep, running tasks pause. Resume them after you wake the Mac.
-- Background input depends on the receiving app. Apps that need the real system pointer or foreground focus may behave differently. Offstage pauses when the app shows a dialog or sheet.
+- Background input depends on the receiving app. Apps that need the real system pointer or foreground focus may behave differently. An agent can answer the dialogs of an app it started. When an app you already had open shows a separate dialog, the task pauses and the dialog is yours to answer.
 - Offstage relies on private macOS interfaces (`CGVirtualDisplay`, and a few accessibility and window-server calls). They may stop working after a macOS update.
 - The display size stays fixed during a recording. Fixed-size windows can only move.
 - H.264 files at 2× are large. Choose HEVC for smaller files.

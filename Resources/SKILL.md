@@ -16,7 +16,8 @@ You don't need this skill when no window opens, as in headless runs, unit or bac
 | Situation | Path |
 |---|---|
 | The project already has an Offstage script or rule. Search the repo for `offstage` first | Follow it |
-| A test, preview or dev script starts the app | [Run the project's own app](#run-the-projects-own-app) |
+| A command starts the app: a test suite, a preview or dev script, the app's own binary | [Run a command](#run-a-command). This is the default |
+| You need to click, type or take screenshots in that app yourself | [Drive the project's own app](#drive-the-projects-own-app) |
 | Google Chrome 159+, Calculator or TextEdit, unmodified | [Open a supported app](#open-a-supported-app) |
 | The window is already open | [Borrow an open window](#borrow-an-open-window) |
 | The user wants a video | [Record](#record) |
@@ -26,16 +27,30 @@ A suite can mix these. Run the cases that fit on Offstage, send the rest to a VM
 
 ## Rules for every path
 
-1. **Read a script before you run it.** Build, render and preview scripts often start the app as their last step. Build without running, then start the app on the display yourself.
-2. **Window coordinates are the only proof.** A reserved display does not mean the window landed on it. Compare every window frame with `workspace.bounds` when the window appears and again during the run. Stop the app if one is outside. Do not say a test ran on the virtual display without those samples.
+1. **Read a script before you run it.** Build, render and preview scripts often start the app as their last step. Put `offstage run` in front of such a script.
+2. **Window coordinates are the only proof.** A connected display does not mean the window landed on it. In a session, compare every window frame with `workspace.bounds` when the window appears and again during the run. Stop the app if one is outside. Do not say a test ran on the virtual display without those samples.
 3. **Wait for the user to pause.** Connecting or removing a display can flash the screens and delay typing for a moment. Pass `--if-idle` to `reserve` and to closing a reservation. It refuses only when a display would connect or disconnect. On `USER_ACTIVE` nothing changed. Wait at least three seconds and try again.
 4. **Do not wait for the app to become frontmost.** While `status` reports `focusGuard: active`, apps started by the task cannot take the front or the keyboard. Drive the app through its test channel (CDP, Playwright, an in-process driver, accessibility) or through the session. Never use tools that move the system pointer.
 5. **Close what you opened,** also when the test fails.
 6. **Use a free display before you connect another.** See [Find a free display](#find-a-free-display).
 
-## Run the project's own app
+## Run a command
 
-This fits most UI suites. You start the process, so you decide where its window opens.
+```bash
+offstage run npm run test:ui
+offstage run --task "Settings tests" -s 1400x1000 -- ./scripts/e2e.sh --headed
+```
+
+Put `offstage run` in front of the command you would run anyway. Every window that the command or anything it starts opens goes to a virtual display, and none of them can take the user's front or keyboard. That holds for test runners, scripts that build an app and open it, `open`, several apps at once, and an app started again and again. You don't need the path of the binary, and the test needs no change. Output, input and exit code stay the command's own.
+
+- Apps the command leaves open are quit when it ends, and named on stderr. To keep an app open and look at it, use a session.
+- `--app /path/App.app`, once per app, is needed when the command uses `open` to start an app that hides its environment. Those are the apps that come with macOS, Google Chrome and ego lite. Started directly by their binary they need nothing.
+- Exit code 125 means Offstage did not run the command, 127 that it was not found.
+- It cannot hold an app the user already has open and the command only brings to the front. It also does not cover XCUITest, which drives the real pointer. Use a VM for those.
+
+## Drive the project's own app
+
+You start the process and control its window through a session.
 
 ```bash
 APP=/abs/path/to/the/real/binary   # the process that owns the window, not a wrapper script
@@ -68,7 +83,7 @@ osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); function run(a) { retur
 
 **Some tests quit the app themselves.** For a single case, skip `attach` and `prepare-exit`, let the test finish, then run `status SESSION` and `close SESSION`. The display cannot be reused after that, so close the reservation too.
 
-**If you cannot set the position at all,** `offstage desktop open --task NAME --app /path/App.app` and then `launch SESSION` starts a fresh instance with its windows on the display. macOS does not guarantee it, and the app may take focus while it starts, so tell the user before you do this, or use a VM.
+**If you cannot set the position at all,** `offstage desktop open --task NAME --app /path/App.app` and then `launch SESSION` starts a fresh instance with its windows on the display. `launch` takes `--arg VALUE` and `--env NAME=VALUE`, each as often as needed. macOS does not guarantee it, and the app may take focus while it starts, so tell the user before you do this, or use a VM.
 
 **Windows the app opens later** go to the task's display too, including a second document, a page popup or another browser profile. Open or acquire with `--follow` to control them, and read `windows` for their targets. If one appeared on the user's screen first, `status` lists it in `returnedWindows` with the time it took. A session covers one process and its child processes. When a test starts the program again as a separate process, give that process its own session.
 
@@ -92,7 +107,7 @@ offstage desktop launch "$SESSION" --url http://localhost:3000
 
 - If `supported` or `available` is false, stop. Do not drop `--strict` or start the executable by hand to get around it.
 - Chrome gets a fresh temporary profile that is deleted on close. `launch` and `new-window` also take `--x --y --width --height` together. `new-window` needs `--follow` at open time. Page popups and windows of a second profile open on the same display. Tests that need existing browser data belong in a VM.
-- Calculator and TextEdit must not be running, and only blank windows work. Avoid save sheets and open panels. Never discard the user's unsaved work.
+- Calculator and TextEdit must not be running, and only blank windows work. Never discard the user's unsaved work.
 - In a batch, pass `--app` to `reserve` and `acquire`, then use `launch` and `close` for each case.
 
 ## Borrow an open window
@@ -105,7 +120,7 @@ offstage desktop bind "$SESSION"
 
 This works with any app the user has open, including parts of its own interface such as tabs, sidebars or the spaces in ego lite. Use `capture --save`, find the spot, and `click` it.
 
-The window leaves the user's screen and returns on close, so tell them first. The app belongs to the user, so the focus guard holds it back only while your input reaches it and for 3 seconds after. It must not be the front app. If the user turns to it, it gives way at once and the task pauses. Run `resume` once they are in another app. Its other windows stay where they are, and a command that acts on the whole app, such as Command-Q or Command-H, reaches them too. `--screen s1` uses an idle standing display in place of `--width` and `--height`.
+The window leaves the user's screen and returns on close, so tell them first. The app belongs to the user, so the focus guard holds it back only while your input reaches it and for 3 seconds after. It must not be the front app. If the user turns to it, it gives way at once and the task pauses. Run `resume` once they are in another app. Its other windows stay where they are, windows it opens meanwhile appear on the user's screen, and a command that acts on the whole app, such as Command-Q or Command-H, reaches them too. A separate dialog of the app is the user's to answer, so the task pauses with `UNSAFE_DIALOG`. A sheet on the borrowed window works as below. `--screen s1` uses an idle standing display in place of `--width` and `--height`.
 
 ## Find a free display
 
@@ -126,16 +141,17 @@ The window leaves the user's screen and returns on close, so tell them first. Th
 Every call after `open` or `acquire` takes the session id. Read `windows SESSION` for the current `target` and pass it with `--target`.
 
 - **Look.** `capture --save` returns a clean PNG of the window. Add `--popups` to include its open menus and popovers. `controls` lists accessibility controls, and `capabilities` says which input works.
-- **Activate first.** An app in the background uses the first click only to become active, and may ignore the rest of it. `activate` makes the app treat the window as active while the user keeps the front and the keyboard. Send it once before you click, and again after `deactivate`, which tests what the app does when the user switches away. A borrowed window is activated by each input on its own.
-- **Pointer.** `move --x --y`, `click`, `down`, `up`, `drag --to-x --to-y`, `scroll --dx 0 --dy -60`. All of them take `--x --y` or use the current position. Coordinates are display points in the task area. Add `--capture ID` to use pixels of that PNG. The task has its own pointer. `click` takes `--count 2` and `--button right` or `middle`. `scroll` takes `--phase` and `--momentum` for trackpad gestures. A drag on the window's corner resizes it.
+- **Active window.** A click, a key or a menu command first makes the app treat the window as active, while the user keeps the front and the keyboard. `activate` does only that. `deactivate` tests what the app does when the user switches away.
+- **Dialogs.** A dialog of the task's app belongs to the task. A separate one is listed in `windows` with `dialog: true` and its own `target`. A sheet answers to the `target` of its window, and `controls` lists its buttons first. `press`, clicks, keys and `capture` work as in any window. In an open or save panel use `controls` and `press`, because clicks and keys do not reach its content.
+- **Pointer.** `move --x --y`, `click`, `down`, `up`, `drag --to-x --to-y`, `scroll --dx 0 --dy -60`. All of them take `--x --y` or use the current position. Coordinates are display points in the task area. Add `--capture ID` to use pixels of that PNG. The task has its own pointer. `click` takes `--count 2` and `--button right` or `middle`. `scroll` takes `--phase` and `--momentum` for trackpad gestures. A drag on the window's corner resizes it. In Chromium pages, `buttons` is 0 in the `mousemove` events of a drag, because Chromium asks macOS for the real mouse. If the page depends on it, drag through CDP.
 - **Keyboard.** `key --code N` sends a macOS key code, with `--modifiers cmd,shift` for a shortcut. `text --stdin` types UTF-8 without the clipboard. Command-C and Command-X still write to the user's clipboard, so avoid them.
-- **Menus.** After a click opens a pop-up or context menu, `controls` lists its items by title. `controls --menu-bar` lists the app's menu bar commands. Run one with `press --control ID`, or use the arrow keys and Return in an open menu. A click on a menu item does not work.
+- **Menus.** After a click opens a pop-up or context menu, `controls` lists its items by title. `controls --menu-bar` lists the app's menu bar commands. Run one with `press --control ID`, click it at its place in a `capture --popups`, or use the arrow keys and Return.
 - **Accessibility.** `press --control ID` and `set-value --control ID --stdin` follow a different path from real clicks, so report them separately.
 - **Confirm.** Give each action a unique `--request ID`. A posted event is not proof. Look at the result, or use `verify --id ID --control CONTROL --stdin` for a text field. If an outcome is unclear, read `action --id ID` before you send anything again.
 - **Observe again** after each action, after a layout change, and when a capture is older than 10 seconds.
 - **Live frames.** `subscribe`, `frame --after INDEX` and `unsubscribe` give JPEG previews. `record [--cursor]` and `stop-recording` save a video of the task. Neither suits pixel assertions.
 
-Offstage does not limit the number of displays. The more there are, the longer it takes to connect or remove one, and the user's typing can stall meanwhile. So use a free display first, and close each task when it ends. Requests that arrive together wait their turn, and running tasks continue while a display connects.
+Offstage does not limit the number of displays, but macOS can only keep up with so many. Each one that connects or disconnects while eight or more are there adds to its work, and that can end in a restart of the whole desktop. Offstage watches this and refuses with `DISPLAY_OVERLOAD` before it gets there. So use a free display first, keep to a few sizes, and close each task when it ends. Requests that arrive together wait their turn, and running tasks continue while a display connects.
 
 The default lease is 90 seconds. Send `heartbeat` during waits. When it runs out, input pauses and `status` reports `HEARTBEAT_EXPIRED`. The app stays open for another 10 minutes. Run `resume` and read `windows` to continue. After that Offstage closes the app.
 
@@ -154,8 +170,10 @@ If a window hides and returns, its old `target` is dead. Read `windows` again. A
 | `SYSTEM_DRAG` | The app started a system drag and drop, which follows the real pointer. The task keeps running. Deliver the content another way, or test it in a VM |
 | `SESSION_NOT_FOUND` | The session ended or Offstage restarted. Check `recovery`, then open a new one |
 | `DISPLAY_CHANGED` | The task's display is gone. Close the session and open a new one |
+| `DISPLAY_OVERLOAD` | macOS cannot keep up with the displays. Close your own that you are done with, run `offstage screen remove spare`, take a free one, or wait for one. Do not retry in a loop |
 | `DISPLAY_BUDGET` | macOS did not connect another display. Close the ones you no longer need, then retry |
-| `UNSAFE_DIALOG` | Check the app's dialog. Do not send input past it or open a second session |
+| `UNSAFE_DIALOG` | A borrowed app opened a dialog on the user's screen. Ask the user to answer it, then `resume` |
+| `ON_DISPLAY` | The window to borrow is on a virtual display already. Move it back first |
 | `STALE_TARGET`, `STALE_CAPTURE`, `WINDOW_UNAVAILABLE` | Read `windows` and capture again |
 | `CONTROL_REVOKED`, or the user paused or took over | Wait until they choose **Hand back** in the Offstage window, then read `status` |
 | `POINTER_GUARD_UNAVAILABLE`, `PERMISSION_REQUIRED` | Ask the user to check Screen Recording and Accessibility for Offstage. Do not retry in a loop |
@@ -180,7 +198,7 @@ offstage stop                                 # {"output": "/…/….mp4", "seco
 - Tell the user before you record a window they are looking at. It leaves their screen and returns afterwards. Do not record windows that show secrets unless they ask.
 - Only ego lite draws an agent pointer. In other apps the video shows none unless your tool draws it.
 
-**Several windows in one video.** Arrange them on a standing display before you start. A standing display is never removed on its own, so remove the one you created, and check `offstage desktop list` for a free one first:
+**Several windows in one video.** Arrange them on a standing display before you start. A standing display is never removed on its own, so remove the one you created, and check `offstage desktop list` for a free one first. `remove` returns the windows at once and keeps the display as a spare for the next `create` of that size. `offstage screen remove spare` disconnects all spares:
 
 ```bash
 offstage screen create -s laptop                                  # {"screen": {"id": "s1", "origin": [x, y], …}}
@@ -196,4 +214,4 @@ offstage screen remove s1                                         # returns the 
 
 ## More
 
-`offstage --help` and `offstage desktop help` list every option. `offstage desktop rpc` reads one JSON request from stdin, and `offstage mcp` offers the same operations over stdio with its own grants. Any process in this macOS account can use Offstage without a prompt, so touch only the apps the task is about. Do not print or share the grant files.
+`offstage --help`, `offstage run --help` and `offstage desktop help` list every option. `offstage desktop rpc` reads one JSON request from stdin, and `offstage mcp` offers the same operations over stdio with its own grants. Any process in this macOS account can use Offstage without a prompt, so touch only the apps the task is about. Do not print or share the grant files.
