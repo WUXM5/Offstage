@@ -101,8 +101,8 @@ public enum AX {
 
 /// 每 0.1 秒查一次条件，最多等 seconds 秒。
 public func waitUntil(_ seconds: Double, _ cond: () -> Bool) async -> Bool {
-    let end = Date().addingTimeInterval(seconds)
-    while Date() < end {
+    let end = ContinuousClock.now + .seconds(seconds)
+    while ContinuousClock.now < end {
         if cond() { return true }
         try? await Task.sleep(nanoseconds: 100_000_000)
     }

@@ -79,14 +79,15 @@ enum FrontProcess {
         var psn = serial, pid: pid_t = 0
         return pidOf?(&psn, &pid) == 0 && pid > 0 ? pid : nil
     }
-    static var current: pid_t? {
+    static var current: pid_t? { mac.front }
+    static var reported: pid_t? {
         var psn = ProcessSerialNumber()
         return front?(&psn) == 0 ? pid(psn) : nil
     }
     /// WindowServer decides. `NSRunningApplication.isActive` turns true for a moment when an app
     /// only asks for the front, even while WindowServer refuses it (reproduced 2026-12-24).
     static func holdsFront(_ pid: pid_t) -> Bool {
-        current.map { $0 == pid } ?? (NSRunningApplication(processIdentifier: pid)?.isActive == true)
+        current.map { $0 == pid } ?? (mac.app(pid)?.isActive == true)
     }
     private static let record = symbol("SLPSPostEventRecordTo",
         as: (@convention(c) (UnsafeMutablePointer<ProcessSerialNumber>, UnsafeMutablePointer<UInt8>) -> Int32).self)
@@ -126,7 +127,8 @@ enum FrontProcess {
     }
     /// A menu or a nonactivating panel can take the keyboard while the
     /// frontmost application stays the same.
-    static var keyboard: pid_t? {
+    static var keyboard: pid_t? { mac.keyboard }
+    static var reportedKeyboard: pid_t? {
         var psn = ProcessSerialNumber(), flag: Int32 = 0
         return keyFocus?(&psn, &flag) == 0 ? pid(psn) : nil
     }
@@ -322,7 +324,7 @@ package final class FocusGuard {
     private var answered = false
     var state: String { failed ? "unavailable" : rules.isEmpty ? "off" : "active" }
 
-    private static var tool: URL? {
+    static var tool: URL? {
         let bundle = Bundle.main.bundleURL
         let url = bundle.pathExtension == "app" ? bundle.appendingPathComponent("Contents/Helpers/offstage")
             : Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("offstage")
@@ -334,7 +336,7 @@ package final class FocusGuard {
         guard next != rules || !replies.isEmpty || failed else { return }
         rules = next
         if failed {
-            guard !next.isEmpty, retry.count < 3, ProcessInfo.processInfo.systemUptime >= retry.at else { return }
+            guard !next.isEmpty, retry.count < 3, mac.uptime >= retry.at else { return }
             failed = false
         }
         if warden == nil {
@@ -371,7 +373,7 @@ package final class FocusGuard {
     }
 
     private func launch() -> Bool {
-        guard FrontProcess.available, let tool = Self.tool else { return false }
+        guard FrontProcess.available, let tool = mac.focusTool else { return false }
         let process = Process(), stdin = Pipe(), stdout = Pipe()
         process.executableURL = tool
         process.arguments = ["focus-guard"]
@@ -411,7 +413,7 @@ package final class FocusGuard {
         focusLog.error("Focus guard unavailable: \(reason, privacy: .public)")
         failed = true
         self.reason = reason
-        retry = (retry.count + 1, ProcessInfo.processInfo.systemUptime + 10)
+        retry = (retry.count + 1, mac.uptime + 10)
         try? input?.close()
         input = nil
         if let warden {

@@ -69,7 +69,7 @@ extension DesktopService {
     private func reached(_ point: CGPoint?) {
         let hit = point.flatMap(Windows.at), pids = Set(held.keys)
         if let hit {
-            let dock = NSRunningApplication(processIdentifier: hit.pid)?.bundleIdentifier == "com.apple.dock"
+            let dock = mac.app(hit.pid)?.bundleIdentifier == "com.apple.dock"
             guard dock || pids.contains(hit.pid) else { return }
         }
         let apps = held

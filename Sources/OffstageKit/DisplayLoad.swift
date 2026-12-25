@@ -56,13 +56,13 @@ enum DisplayLoad {
     /// Whether another display can be connected without adding to a pile. Connecting several in a row keeps ColorSync
     /// busy for a moment, so give it time.
     static func hasRoom(within seconds: Double = 20) async -> Bool {
-        var last = await read()
+        var last = await mac.displayLoad()
         guard last.busy || last.critical else { return true }
         let end = ContinuousClock.now + .seconds(seconds)
         while ContinuousClock.now < end {
             // WindowServer asks every 5 s, so a shorter look can miss all of it.
             try? await Task.sleep(for: .seconds(5))
-            let next = await read()
+            let next = await mac.displayLoad()
             if !next.critical, next.used - last.used < 1.25 { return true }
             last = next
         }

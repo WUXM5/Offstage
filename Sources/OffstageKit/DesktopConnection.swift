@@ -54,7 +54,7 @@ extension DesktopService {
             stage = "isolation"
             try validateConnection(cmd, s)
             stage = "registration"
-            if let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+            if let app = mac.app(pid), !app.isTerminated,
                let file = app.executableURL?.resolvingSymlinksInPath() {
                 stage = "executable"
                 guard file.path == url.path else { throw DesktopError("INSTANCE_MISMATCH") }
@@ -123,7 +123,7 @@ extension DesktopService {
             try store.save(s.journal)
             await syncFocus()
             try await browser.ready { try self.validateConnection(cmd, s) }
-            guard let running = NSRunningApplication(processIdentifier: browser.pid), ProcessBirth(browser.pid) == browser.birth
+            guard let running = mac.app(browser.pid), ProcessBirth(browser.pid) == browser.birth
             else { throw DesktopError("BACKGROUND_LAUNCH_FAILED") }
             app = running
         } else {

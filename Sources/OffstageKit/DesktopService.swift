@@ -31,12 +31,11 @@ package final class DesktopService {
     var displaysMoving: Bool { moves > 0 }
     private var stopping = false
     private var maintenance: Task<Void, Never>?
-    private var observer: NSObjectProtocol?
-    private var arrivals: NSKeyValueObservation?
+    private var appWatch: AnyObject?
     private var running = Set<pid_t>()
     private var openIDs = Set<String>()
     package var onChange: (() -> Void)?
-    var now: Double { ProcessInfo.processInfo.systemUptime }
+    var now: Double { mac.uptime }
     package var busy: Bool { allocating || recorder.desktopsInUse }
     /// An agent may think for minutes or lose its connection. Its app stays
     /// open that long after the lease ends, so that the agent can resume.
@@ -153,39 +152,31 @@ package final class DesktopService {
 
     private func watch() {
         guard maintenance == nil, !stopping else { return }
-        observer = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil, queue: .main) { [weak self] notification in
-            guard let pid = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier else { return }
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                // While the guard holds, this can be an app that asked for the front and was refused.
-                guard self.focus.state != "active" || FrontProcess.holdsFront(pid), let identity = ProcessBirth(pid) else { return }
-                for s in self.sessions.values where s.gate.phase == .running || s.gate.phase == .manual {
-                    if s.scopePID == pid || s.pendingPID == pid || s.ownsHelper(pid) {
-                        s.noteActivation(pid)
-                        self.interrupt(s, reason: "ISOLATION_BREACH", human: s.gate.human)
-                    } else if s.scopePID == nil, !s.existing.contains(pid), identity.started >= s.opened.timeIntervalSince1970 {
-                        // A peer can activate and return to the background before attach.
-                        s.activated.insert(identity)
-                    }
+        appWatch = mac.watchApps(activated: { [weak self] pid in
+            guard let self else { return }
+            // While the guard holds, this can be an app that asked for the front and was refused.
+            guard self.focus.state != "active" || FrontProcess.holdsFront(pid), let identity = ProcessBirth(pid) else { return }
+            for s in self.sessions.values where s.gate.phase == .running || s.gate.phase == .manual {
+                if s.scopePID == pid || s.pendingPID == pid || s.ownsHelper(pid) {
+                    s.noteActivation(pid)
+                    self.interrupt(s, reason: "ISOLATION_BREACH", human: s.gate.human)
+                } else if s.scopePID == nil, !s.existing.contains(pid), identity.started >= s.opened.timeIntervalSince1970 {
+                    // A peer can activate and return to the background before attach.
+                    s.activated.insert(identity)
                 }
             }
-        }
-        // An app registers before it draws its first window.
-        arrivals = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let now = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
-                let new = now.subtracting(self.running)
-                self.running = now
-                guard !self.displaysMoving, !new.isEmpty else { return }
-                for s in self.sessions.values where s.endedAt == nil {
-                    // Learn about a helper before its first window.
-                    for pid in new { _ = s.ownsHelper(pid) }
-                    self.confine(s)
-                }
+        }, changed: { [weak self] in
+            guard let self else { return }
+            let now = Set(mac.apps.map(\.processIdentifier))
+            let new = now.subtracting(self.running)
+            self.running = now
+            guard !self.displaysMoving, !new.isEmpty else { return }
+            for s in self.sessions.values where s.endedAt == nil {
+                // Learn about a helper before its first window.
+                for pid in new { _ = s.ownsHelper(pid) }
+                self.confine(s)
             }
-        }
+        })
         maintenance = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(175))
@@ -200,9 +191,7 @@ package final class DesktopService {
     private func rest() {
         maintenance?.cancel()
         maintenance = nil
-        if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
-        observer = nil
-        arrivals = nil
+        appWatch = nil
     }
 
     func interrupt(_ s: DesktopSession, reason: String, human: Bool = false, manual: Bool = false) {
@@ -316,7 +305,7 @@ package final class DesktopService {
                 if s.app != nil && (!AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess()) {
                     throw DesktopError("PERMISSION_REQUIRED")
                 }
-                if let p = CGEvent(source: nil)?.location, CGDisplayBounds(s.display).contains(p) {
+                if let p = mac.pointer, CGDisplayBounds(s.display).contains(p) {
                     s.incident = ["type": "pointerEnteredDisplay"]
                     throw DesktopError("ISOLATION_BREACH")
                 }
@@ -553,7 +542,7 @@ package final class DesktopService {
         }
         guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { throw DesktopError("PERMISSION_REQUIRED") }
         try cmd.validate(now: Date().timeIntervalSince1970)
-        let existing = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
+        let existing = Set(mac.apps.map(\.processIdentifier))
         let opened = Date()
         let stays = loan != nil || recorder.hasSpare(width: width, height: height)
         try requireIdleIfRequested(cmd, displayStays: stays)

@@ -292,7 +292,7 @@ final class DesktopSession {
     var unsettled: TimeInterval?
     static let settling: TimeInterval = 3
     func stillSettling() -> Bool {
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = mac.uptime
         let since = unsettled ?? now
         unsettled = since
         dirty = true
@@ -379,7 +379,7 @@ final class DesktopSession {
               CGDisplayIsActive(display) != 0, CGDisplayIsMain(display) == 0,
               CGDisplayIsInMirrorSet(display) == 0, CGDisplayBounds(display).contains(initialArea),
               topology == Self.physical() else { throw DesktopError("DISPLAY_CHANGED") }
-        guard PointerFence.protects(display) else { throw DesktopError("POINTER_GUARD_UNAVAILABLE") }
+        guard mac.fences(display) else { throw DesktopError("POINTER_GUARD_UNAVAILABLE") }
     }
     /// Where a window of the task may be. A display is a little larger than its area, so a window
     /// slightly taller than the size asked for is still fully on it.

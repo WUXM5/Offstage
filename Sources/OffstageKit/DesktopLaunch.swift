@@ -41,7 +41,7 @@ enum DesktopAdapter: String {
 
     @MainActor
     func available(_ url: URL) -> Bool {
-        self != .hidden || !NSWorkspace.shared.runningApplications.contains {
+        self != .hidden || !mac.apps.contains {
             $0.bundleURL?.resolvingSymlinksInPath().path == url.path && !$0.isTerminated
         }
     }

@@ -196,11 +196,11 @@ extension DesktopService {
         guard base.workspace?.scale == 2,
               VirtualScreen.origins().keys.allSatisfy({ $0 == base.display || !VirtualScreen.adjoins(bounds, CGDisplayBounds($0)) })
         else { throw DesktopError("DISPLAY_CHANGED") }
-        guard let point = CGEvent(source: nil)?.location, !bounds.contains(point),
+        guard let point = mac.pointer, !bounds.contains(point),
               let windows = Windows.visibleWindowSnapshot(),
               !windows.values.contains(where: { bounds.intersects($0.frame) }) else { throw DesktopError("OCCUPIED") }
 
-        let existing = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
+        let existing = Set(mac.apps.map(\.processIdentifier))
         let s = DesktopSession(id: UUID(), name: name, screen: base.screen, display: base.display,
             area: base.initialArea, borrowed: false, scope: selected.scope, follow: try cmd.args.flag("follow"),
             title: nil, existing: existing, ttl: base.ttl, opened: Date(), now: now, reservation: base.id)

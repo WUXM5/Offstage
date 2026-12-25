@@ -132,7 +132,7 @@ public final class Recorder {
     /// 一块虚拟屏和摆在上面的窗口
     private final class Stage {
         private(set) var id: String
-        let display: VirtualScreen
+        let display: any ConnectedDisplay
         /// 画面上面留多高，至少是虚拟屏菜单栏的高度
         let top: CGFloat
         let size: CGSize
@@ -158,7 +158,7 @@ public final class Recorder {
             return CGRect(x: b.minX, y: b.minY + top, width: size.width, height: size.height)
         }
 
-        init(id: String, display: VirtualScreen, top: CGFloat, size: CGSize, temporary: Bool) {
+        init(id: String, display: any ConnectedDisplay, top: CGFloat, size: CGSize, temporary: Bool) {
             self.id = id
             self.display = display
             self.top = top
@@ -496,7 +496,7 @@ public final class Recorder {
                 let frame = try await put(found[0].window, on: st, at: nil, opened: found[0].opened)
                 let name = AX.title(found[0].window)
                 let pid = Windows.pid(of: found[0].window)
-                let shown = name.isEmpty ? (NSRunningApplication(processIdentifier: pid)?.localizedName ?? "window") : name
+                let shown = name.isEmpty ? (mac.app(pid)?.localizedName ?? "window") : name
                 return try await record(st, window: found[0].window, rect: frame, name: shown, o)
             }
             let cells = Self.tile(found.count, in: st.area.size)
@@ -663,9 +663,9 @@ public final class Recorder {
                 }
             }
             if loan != nil || candidate != nil {
-                try PointerFence.start(required: true)
+                try mac.startFence(required: true)
                 VirtualScreen.refreshFence()
-                guard PointerFence.protects(stage.display.displayID) else { throw DesktopError("POINTER_GUARD_UNAVAILABLE") }
+                guard mac.fences(stage.display.displayID) else { throw DesktopError("POINTER_GUARD_UNAVAILABLE") }
             }
             stage.agent = owner
             stage.parkedSince = nil
@@ -799,7 +799,7 @@ public final class Recorder {
         var changed = false
         // 应用也能自行移回实体屏。仅在窗口服务器和辅助功能都确认移出后解除归属，
         // 不让随后的一键分屏把已移走的窗口拉回来。最小化和暂时无响应的窗口仍保留。
-        if !CGEventSource.buttonState(.combinedSessionState, button: .left) {
+        if !mac.leftButtonDown {
             let physical = NSScreen.screens.filter { !VirtualScreen.owns($0) }.map(\.frame)
             for stage in stages where !stage.temporary {
                 let bounds = stage.display.bounds
@@ -817,7 +817,7 @@ public final class Recorder {
             let center = CGPoint(x: entry.frame.midX, y: entry.frame.midY)
             guard agentProcesses[entry.pid] == nil,
                   let stage = stages.first(where: { $0.standing && $0.area.contains(center) }),
-                  NSRunningApplication(processIdentifier: entry.pid)?.activationPolicy == .regular else { continue }
+                  mac.app(entry.pid)?.activationPolicy == .regular else { continue }
             let app = AXUIElementCreateApplication(entry.pid)
             AXUIElementSetMessagingTimeout(app, 0.25)
             guard let windows = AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self),
@@ -840,7 +840,7 @@ public final class Recorder {
             guard let f = AX.frame(p.window) else { return nil }
             let pid = Windows.pid(of: p.window)
             let name = AX.title(p.window)
-            return DesktopWindow(id: p.id, pid: pid, title: name.isEmpty ? (NSRunningApplication(processIdentifier: pid)?.localizedName ?? "") : name,
+            return DesktopWindow(id: p.id, pid: pid, title: name.isEmpty ? (mac.app(pid)?.localizedName ?? "") : name,
                                  frame: f.offsetBy(dx: -area.minX, dy: -area.minY), resizable: AX.settable(p.window, kAXSizeAttribute))
         }
         if windows.count == stage.placed.count { stage.arranger.reconcile(windows) }
@@ -903,10 +903,10 @@ public final class Recorder {
     private func watchLoad() {
         guard loadWatch == nil else { return }
         loadWatch = Task { [weak self] in
-            var last = await DisplayLoad.read(), wasBusy = false
+            var last = await mac.displayLoad(), wasBusy = false
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(20))
-                let load = await DisplayLoad.read()
+                let load = await mac.displayLoad()
                 guard let self else { return }
                 // 接一块屏也要忙一下，连着两次都忙才算
                 let busy = load.used - last.used > 2, next = (busy && wasBusy || load.critical, load.critical)
@@ -930,7 +930,7 @@ public final class Recorder {
         watchLoad()
         // 虚拟屏比画面高 80 点，留给它自己的菜单栏。小于 800 × 600 的屏 macOS 不给 2 倍画面。再小（640 × 400 以下）就不当桌面用，
         // 还会记住这块屏的身份，下次在同一个位置接正常大小的也上不了线（2026-12-24 虚拟机实测）
-        let display = try await VirtualScreen(width: max(width, 800), height: max(height + 80, 600), isolatedTrial: isolatedTrial, agent: agent != nil)
+        let display = try await mac.connect(width: max(width, 800), height: max(height + 80, 600), isolatedTrial: isolatedTrial, agent: agent != nil)
         let bar = await display.menuBarHeight()
         // 应用自己开的窗口，系统贴着虚拟屏朝主屏的那条边放。虚拟屏在主屏上方时画面要贴底，窗口才落在画面里
         let above = display.bounds.maxY <= CGDisplayBounds(CGMainDisplayID()).minY
@@ -949,7 +949,7 @@ public final class Recorder {
         lateWatch?.cancel()
         return DisplacedWindows(Windows.visibleWindows().filter { id, window in
             isUsers(window.pid, ending: owner) && !ids.contains(id) && !areas.contains { $0.intersects(window.frame) } &&
-            NSRunningApplication(processIdentifier: window.pid)?.activationPolicy == .regular
+            mac.app(window.pid)?.activationPolicy == .regular
         }, owner: owner)
     }
 
@@ -984,10 +984,10 @@ public final class Recorder {
         guard var now = Windows.visibleWindowSnapshot() else { return }
         // 调用方已经拿到虚拟屏，这时到了屏上的窗口可能是它自己摆的
         if late { now = now.filter { window in !stages.contains { $0.display.bounds.intersects(window.value.frame) } } }
-        func pressed() -> Bool { CGEventSource.buttonState(.combinedSessionState, button: .left) }
-        let used = Duration.seconds(CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: late ? .leftMouseDown : .leftMouseDragged))
+        func pressed() -> Bool { mac.leftButtonDown }
+        let used = Duration.seconds(mac.secondsSince(late ? .leftMouseDown : .leftMouseDragged))
             < ContinuousClock.now - windows.start
-        for (id, frame) in windows.check(now, pointer: used ? CGEvent(source: nil)?.location : nil) {
+        for (id, frame) in windows.check(now, pointer: used ? mac.pointer : nil) {
             // 逐扇再核对：查找要花时间，其间用户可能开始拖，窗口也可能又动了
             guard !pressed(), let seen = now[id], isUsers(seen.pid, ending: windows.owner), let window = try? Windows.find(WindowQuery(id: id)),
                   AX.value(window, "AXFullScreen", as: Bool.self) != true,

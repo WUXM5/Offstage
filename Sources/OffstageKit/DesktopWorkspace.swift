@@ -16,5 +16,5 @@ extension OffstageWorkspace {
 }
 
 extension DesktopSession {
-    var workspace: OffstageWorkspace? { .current(display: display, area: initialArea) }
+    var workspace: OffstageWorkspace? { mac.workspace(display, area: initialArea) }
 }

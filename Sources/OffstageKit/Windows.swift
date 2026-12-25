@@ -52,7 +52,8 @@ public struct WindowQuery: Sendable, Equatable {
 
 /// 所有应用的窗口：列出来、按条件找。只读别的进程，可以在后台线程调。
 public enum Windows {
-    public static func id(of window: AXUIElement) -> Int {
+    public static func id(of window: AXUIElement) -> Int { mac.number(of: window) }
+    static func number(of window: AXUIElement) -> Int {
         var id: CGWindowID = 0
         return windowID?(window, &id) == .success ? Int(id) : 0
     }
@@ -71,23 +72,26 @@ public enum Windows {
     /// 窗口在某个桌面上：看得见的、收在程序坞里的、在别的桌面或全屏空间里的都是。
     /// 应用自己藏起来不显示的窗口不在任何桌面上（ego lite 给每个空间都留着这样一份，2026-12-06 实测）。
     static func onSomeDesktop(_ id: Int) -> Bool {
-        guard let mainConnection, let spacesForWindows else { return false }
         // 7：当前的和别的桌面都算
-        let spaces = spacesForWindows(mainConnection(), 7, [id] as CFArray)?.takeRetainedValue() as? [Int]
-        return spaces?.isEmpty == false
+        mac.spaces(7, of: id)?.isEmpty == false
     }
 
     /// 窗口在现在看得见的桌面上。私有接口没了就都当在。
     static func onCurrentDesktop(_ id: Int) -> Bool {
-        guard let mainConnection, let spacesForWindows else { return true }
+        guard mainConnection != nil, spacesForWindows != nil else { return true }
         // 5：只算各块屏幕上正显示着的桌面
-        let spaces = spacesForWindows(mainConnection(), 5, [id] as CFArray)?.takeRetainedValue() as? [Int]
-        return spaces?.isEmpty == false
+        return mac.spaces(5, of: id)?.isEmpty == false
+    }
+
+    static func spaces(_ mask: Int32, of id: Int) -> [Int]? {
+        guard let mainConnection, let spacesForWindows else { return nil }
+        return spacesForWindows(mainConnection(), mask, [id] as CFArray)?.takeRetainedValue() as? [Int]
     }
 
     /// 和程序坞图标菜单里的「分配给」一样：这个进程之后新开的窗口直接出现在这块屏上，nil 取消。
     /// 只管这一个进程，不写用户的设置。进程还没连上窗口服务时不起作用，返回值也不说（2026-12-23 虚拟机 27.2 实测）。
-    static func assign(_ pid: pid_t, to display: CGDirectDisplayID?) {
+    static func assign(_ pid: pid_t, to display: CGDirectDisplayID?) { mac.assign(pid, to: display) }
+    static func assignSpace(_ pid: pid_t, of display: CGDirectDisplayID?) {
         guard let mainConnection, let assignProcess else { return }
         var space: UInt64 = 0
         if let display {
@@ -157,7 +161,7 @@ public enum Windows {
     /// 有程序坞图标的应用，不含 Offstage 自己
     static func apps() -> [NSRunningApplication] {
         let me = ProcessInfo.processInfo.processIdentifier
-        return NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != me }
+        return mac.apps.filter { $0.activationPolicy == .regular && $0.processIdentifier != me }
     }
 
     struct VisibleWindow {
@@ -207,7 +211,7 @@ public enum Windows {
     /// Since macOS 26 a dialog shows as a second window around it, with room for its shadow. Only that one is on screen,
     /// while Accessibility and events only know the dialog itself (27.2, 2026-12-25). This finds the dialog of such a window.
     @MainActor static func content(of id: Int, _ row: VisibleWindow) -> Surface? {
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = mac.uptime
         var known = glass[id] ?? Glass()
         // While a window animates in, its frame does not fit yet. The list of all windows takes some 30 ms, so look a few times only.
         if known.number == nil, known.tries < 6, now - known.checked > 0.4 {
@@ -311,7 +315,7 @@ public enum Windows {
     /// process termination, or response to a document save sheet is involved.
     package static func closeWindow(_ item: WindowInfo) throws {
         guard AXIsProcessTrusted(), item.pid > 0, item.pid != getpid(),
-              let app = NSRunningApplication(processIdentifier:item.pid),
+              let app = mac.app(item.pid),
               app.bundleIdentifier == item.bundleId,
               let window = try? find(WindowQuery(id:item.id)),
               pid(of:window) == item.pid, id(of:window) == item.id else {
@@ -342,7 +346,7 @@ public enum Windows {
         if let pid = q.pid {
             pool = pool.filter { $0.processIdentifier == pid }
             // 没有程序坞图标的进程不在 apps() 里，点名进程号时也认
-            if pool.isEmpty, pid != ProcessInfo.processInfo.processIdentifier, let app = NSRunningApplication(processIdentifier: pid) { pool = [app] }
+            if pool.isEmpty, pid != ProcessInfo.processInfo.processIdentifier, let app = mac.app(pid) { pool = [app] }
         }
         if let name = q.app {
             let exact = pool.filter {

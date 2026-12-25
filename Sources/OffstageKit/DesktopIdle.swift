@@ -31,20 +31,12 @@ enum DesktopIdle: Equatable {
         }
     }
 
-    // Idle checks only use elapsed times and button state. They do not
-    // observe events, read keys or require an input monitor.
-    static var recentInput: Bool {
-        let events: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .mouseMoved, .scrollWheel,
-            .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp, .rightMouseDragged,
-            .otherMouseDown, .otherMouseUp, .otherMouseDragged]
-        return events.contains { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) < 3 } ||
-            [.left, .right, .center].contains { CGEventSource.buttonState(.hidSystemState, button: $0) }
-    }
+    static var recentInput: Bool { mac.recentInput }
 }
 
 @MainActor
 struct DesktopTransition {
-    private let started = ProcessInfo.processInfo.systemUptime
+    private let started = mac.uptime
     private let physical = DesktopSession.physical()
     private let displays = VirtualScreen.origins()
     private let windows = Windows.visibleWindowSnapshot()
@@ -52,7 +44,7 @@ struct DesktopTransition {
     func measure(_ operation: String) -> DesktopValue {
         var data: DesktopFields = [
             "operation": .string(operation),
-            "elapsedMs": .int(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)),
+            "elapsedMs": .int(Int((mac.uptime - started) * 1000)),
             "topologyChanged": .bool(displays != VirtualScreen.origins()),
             "physicalLayoutChanged": .bool(physical != DesktopSession.physical()),
             "movedWindows": .null

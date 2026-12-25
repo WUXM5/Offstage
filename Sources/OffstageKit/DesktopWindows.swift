@@ -35,7 +35,7 @@ extension DesktopService {
         var owned = false
         switch (s.scope, cmd.op) {
         case let (.borrow(number, pid, identity), "bind"):
-            guard let live = NSRunningApplication(processIdentifier: pid), ProcessBirth(pid) == identity
+            guard let live = mac.app(pid), ProcessBirth(pid) == identity
             else { throw DesktopError("STALE_TARGET") }
             app = live
             born = identity
@@ -395,9 +395,9 @@ extension DesktopService {
                 left = running()
                 return !left.values.contains { Date().timeIntervalSince1970 - $0.started < 2 }
             }
-            left = left.filter { NSRunningApplication(processIdentifier: $0.key) != nil }
+            left = left.filter { mac.app($0.key) != nil }
         }
-        let names = left.keys.compactMap { NSRunningApplication(processIdentifier: $0)?.localizedName }
+        let names = left.keys.compactMap { mac.app($0)?.localizedName }
         await end(left)
         return names.map(DesktopValue.string)
     }
@@ -409,7 +409,7 @@ extension DesktopService {
             left = left.filter { ProcessBirth($0.key) == $0.value }
             return left.isEmpty
         }
-        for pid in left.keys where NSRunningApplication(processIdentifier: pid)?.terminate() != true { kill(pid, SIGTERM) }
+        for pid in left.keys where mac.app(pid)?.terminate() != true { kill(pid, SIGTERM) }
         if !(await waitUntil(3) { gone() }) {
             for pid in left.keys { kill(pid, SIGKILL) }
             _ = await waitUntil(2) { gone() }

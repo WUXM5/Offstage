@@ -115,7 +115,7 @@ final class ChromeSession {
     private func call(_ method: String, params: DesktopFields = [:], check: () throws -> Void) async throws -> DesktopFields {
         try check()
         try send(method, params: params)
-        let deadline = ProcessInfo.processInfo.systemUptime + 6
+        let deadline = mac.uptime + 6
         var chunk = [UInt8](repeating: 0, count: 8192)
         repeat {
             try check()
@@ -132,7 +132,7 @@ final class ChromeSession {
             if n > 0 && buffer.count + n <= 1_048_576 { buffer.append(contentsOf: chunk.prefix(n)) }
             else if n < 0 && (errno == EWOULDBLOCK || errno == EINTR) { try await Task.sleep(for: .milliseconds(25)) }
             else { throw DesktopError("BROWSER_PIPE_FAILED") }
-        } while ProcessInfo.processInfo.systemUptime < deadline
+        } while mac.uptime < deadline
         throw DesktopError("BROWSER_PIPE_FAILED")
     }
 

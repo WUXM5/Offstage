@@ -48,7 +48,7 @@ struct FocusGuardTests {
         try command.run()
         let line = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
         let child = try #require(pid_t(line.trimmingCharacters(in: .whitespacesAndNewlines)))
-        defer { command.terminate(); kill(child, SIGKILL) }
+        defer { command.terminate(); Darwin.kill(child, SIGKILL) }
         let root = command.processIdentifier
         let rules = FocusRules(processes: [root: try #require(ProcessBirth(root))], runs: [id])
         #expect(!rules.isEmpty && rules.holds(child) && !rules.holds(getpid()))

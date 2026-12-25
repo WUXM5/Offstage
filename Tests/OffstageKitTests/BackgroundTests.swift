@@ -84,7 +84,7 @@ struct BackgroundTests {
         let session = try ChromeSession(executable: URL(fileURLWithPath: "/usr/bin/yes"),
                                         profile: FileManager.default.temporaryDirectory,
                                         frame: CGRect(x: 0, y: 0, width: 800, height: 600))
-        kill(session.pid, SIGKILL)
+        Darwin.kill(session.pid, SIGKILL)
     }
 
     @Test func browserConstraintsAndRouting() throws {

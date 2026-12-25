@@ -134,7 +134,7 @@ package final class VirtualInput {
                              tasks: @escaping @MainActor () -> Set<Int> = { [] }) throws {
         let display = try recorder.managedDisplay(screen)
         guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else { throw Refusal.unsupported }
-        guard pid > 0, window > 0, let process = NSRunningApplication(processIdentifier: pid),
+        guard pid > 0, window > 0, let process = mac.app(pid),
               let started = ProcessBirth(pid),
               let handle = try? element ?? Windows.find(WindowQuery(id: window)), Windows.pid(of: handle) == pid,
               let frame = AX.frame(handle) else { throw Refusal.staleTarget }

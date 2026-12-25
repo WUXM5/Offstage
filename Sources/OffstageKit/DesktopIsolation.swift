@@ -4,7 +4,7 @@ extension DesktopSession {
     func noteActivation(_ pid: pid_t, type: String = "activation") {
         incident = ["type": .string(type), "pid": .int(pid),
                     "helper": .bool(pid != (scopePID ?? pendingPID ?? pid))]
-        incident?["application"] = NSRunningApplication(processIdentifier: pid)?.localizedName.map(DesktopValue.string)
+        incident?["application"] = mac.app(pid)?.localizedName.map(DesktopValue.string)
     }
 
     var dedicated: Bool {
@@ -80,7 +80,7 @@ extension DesktopSession {
     /// one that stayed outside.
     @discardableResult
     func gather(_ rows: [Int: Windows.VisibleWindow], owns: (pid_t) -> Bool) -> (Int, Windows.VisibleWindow)? {
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = mac.uptime
         var outside = Set<Int>()
         var escaped: (Int, Windows.VisibleWindow)?
         for (id, row) in rows where !holds(row.frame, layer: row.layer) && owns(row.pid) {
@@ -131,7 +131,7 @@ extension DesktopSession {
     /// WindowServer ignores a process that has not connected yet, so repeat it
     /// for a while.
     func confine(_ pid: pid_t) {
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = mac.uptime
         let since = confined[pid] ?? now
         confined[pid] = since
         if now - since < 5 { Windows.assign(pid, to: display) }
@@ -243,7 +243,7 @@ extension DesktopService {
             s.confine(pid)
             for child in s.children.keys { s.confine(child) }
         } else if let mine = newcomers(s) {
-            for app in NSWorkspace.shared.runningApplications where mine(app.processIdentifier) { s.confine(app.processIdentifier) }
+            for app in mac.apps where mine(app.processIdentifier) { s.confine(app.processIdentifier) }
         }
     }
 
