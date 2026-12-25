@@ -135,8 +135,8 @@ package struct DesktopError: LocalizedError, Equatable {
         case "DISPLAY_BUDGET": return L("macOS 没有接上新的虚拟屏，可能是接得太多了。先关掉用完的再试。", "macOS did not connect another virtual display. Too many may be connected. Close the ones you no longer need and retry.")
         case "ON_DISPLAY": return L("这扇窗已经在一块虚拟屏上。先把它移回自己的屏幕（offstage screen remove，或在 Offstage 主窗口里移出），再借。",
                                     "This window is on a virtual display already. Move it back first, with offstage screen remove or in the Offstage window, and then borrow it.")
-        case "DISPLAY_OVERLOAD": return L("接着的屏太多，macOS 处理不过来，再接可能让整个桌面重启，所以没有接。先关掉用完的屏，或用已有的空闲屏。过几分钟还这样，请保存文稿，注销后重新登录。",
-                                          "macOS cannot keep up with this many displays, and one more could restart the whole desktop, so none was connected. Close displays you are done with, or use a free one. If this stays for minutes, save your work, log out and log in again.")
+        case "DISPLAY_OVERLOAD": return L("macOS 处理不过来，再接一块屏可能让整个桌面重启，所以没有接。先用已有的空闲屏。要恢复，在终端运行 offstage screen clean，按提示清掉旧屏的记录。有显示器接在 HDMI 口时，也可以先断开全部虚拟屏，再把它拔掉约 10 秒。",
+                                          "macOS cannot keep up, and one more display could restart the whole desktop, so none was connected. Use a free one. To recover, run offstage screen clean in Terminal and clear the old displays as it says. If a monitor is on the HDMI port, you can also disconnect every virtual display and then unplug that monitor for about 10 seconds.")
         case "ISOLATION_BREACH": return L("任务应用抢到了前台或键盘，或鼠标进了虚拟屏，已暂停。", "Paused. The task's app took the front or the keyboard, or the pointer entered its display.")
         case "CLEANUP_PENDING": return L("仍有待处理的资源，请检查恢复记录。", "Some resources still need attention. Check recovery records.")
         case "DISPLAY_CHANGED": return L("屏幕配置已变，输入已暂停。", "Display configuration changed. Input is paused.")

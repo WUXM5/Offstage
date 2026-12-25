@@ -13,9 +13,14 @@ enum DisplayLoad {
         var used = 0.0
         /// WindowServer runs 20 to 40 threads. Each request that waits holds one, and there are about 90 to hold.
         var threads = 0
-        var busy: Bool { color >= 25 }
+        var busy: Bool { color >= DisplayLoad.limit * 100 }
         var critical: Bool { threads >= 80 }
+        /// Whether ColorSync was that busy all the time since `last`.
+        func busy(since last: Reading, seconds: Double) -> Bool { used - last.used >= DisplayLoad.limit * seconds }
     }
+    /// Share of one core. Requests pile up from about 60 %. Below that they cost CPU, but none has to wait: with a display
+    /// on HDMI, five others already make it 25 %, and WindowServer has as many threads as without them.
+    static let limit = 0.4
 
     /// Lines of `ps -axo pid=,%cpu=,cputime=,ucomm=`. ps may read processes of the system, other programs may not.
     static func parse(_ list: String) -> (reading: Reading, server: Int?) {
@@ -63,7 +68,7 @@ enum DisplayLoad {
             // WindowServer asks every 5 s, so a shorter look can miss all of it.
             try? await Task.sleep(for: .seconds(5))
             let next = await mac.displayLoad()
-            if !next.critical, next.used - last.used < 1.25 { return true }
+            if !next.critical, !next.busy(since: last, seconds: 5) { return true }
             last = next
         }
         return false

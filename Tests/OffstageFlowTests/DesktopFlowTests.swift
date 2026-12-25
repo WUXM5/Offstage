@@ -335,6 +335,65 @@ struct DesktopFlowTests {
         }
     }
 
+    // MARK: Many displays
+
+    /// With a display on HDMI ColorSync has more to do, but nothing piles up. In 0.10.0 this already looked like too many
+    /// displays. Besides the warning, no display was kept for the next task, so more of them connected and disconnected.
+    @Test func workForColorSyncIsNoReasonToWarn() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            desk.recorder.spareLife = .seconds(600)
+            (mac.colorShare, mac.threads) = (0.27, 35)
+            for name in ["first", "second"] {
+                let task = try await desk.rpc("open", ["task": .string(name)].merging(area) { a, _ in a })
+                await mac.pass(60)
+                #expect(!desk.recorder.strained)
+                #expect(try await desk.rpc("close", on: task)["displayParked"] == true)
+                await mac.pass(60)
+            }
+            #expect(mac.connections == 1)
+            desk.recorder.spareLife = .zero
+        }
+    }
+
+    /// Only a display that connects or disconnects adds requests. With three real displays, one on HDMI, they stay even
+    /// after every virtual one is gone. 0.10.0 disconnected its displays then, and the next task connected one again.
+    @Test func displaysStayConnectedWhileMacOSIsBehind() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            desk.recorder.spareLife = .seconds(600)
+            let task = try await desk.rpc("open", ["task": "first", "ttl": 600].merging(area) { a, _ in a })
+            (mac.colorShare, mac.threads) = (0.6, 40)
+            await mac.pass(80)
+            #expect(desk.recorder.strained)
+            #expect(try await desk.rpc("close", on: task)["displayParked"] == true)
+            await mac.pass(60)
+            let next = try await desk.rpc("open", ["task": "second"].merging(area) { a, _ in a })
+            #expect(mac.connections == 1)
+            #expect(try await desk.rpc("close", on: next)["closed"] == true)
+            (mac.colorShare, mac.threads) = (0, 32)
+            desk.recorder.spareLife = .zero
+        }
+    }
+
+    @Test func displaysStopBeforeMacOSFallsBehind() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "first", "ttl": 600].merging(area) { a, _ in a })
+            for (share, threads) in [(0.6, 40), (0.1, 85)] {
+                (mac.colorShare, mac.threads) = (share, threads)
+                await mac.pass(80)
+                #expect(desk.recorder.strained)
+                try await desk.rpc("open", ["task": "second"].merging(area) { a, _ in a }, fails: "DISPLAY_OVERLOAD")
+                (mac.colorShare, mac.threads) = (0, 32)
+                await mac.pass(60)
+                #expect(!desk.recorder.strained)
+            }
+            #expect(mac.connections == 1)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
     // MARK: Two bugs that only a VM had shown
 
     /// Until 7a0b5c6 the task paused with STALE_TARGET.

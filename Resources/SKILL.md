@@ -170,7 +170,7 @@ If a window hides and returns, its old `target` is dead. Read `windows` again. A
 | `SYSTEM_DRAG` | The app started a system drag and drop, which follows the real pointer. The task keeps running. Deliver the content another way, or test it in a VM |
 | `SESSION_NOT_FOUND` | The session ended or Offstage restarted. Check `recovery`, then open a new one |
 | `DISPLAY_CHANGED` | The task's display is gone. Close the session and open a new one |
-| `DISPLAY_OVERLOAD` | macOS cannot keep up with the displays. Close your own that you are done with, run `offstage screen remove spare`, take a free one, or wait for one. Do not retry in a loop. If it keeps coming back, ask the user to run `offstage screen clean`, which says how to clear the displays macOS still remembers |
+| `DISPLAY_OVERLOAD` | macOS cannot keep up with the displays. Take a free one, or close a task you are done with and use its display. Do not disconnect displays to make room, since every change adds work, and do not retry in a loop. If it keeps coming back, ask the user to run `offstage screen clean`, which says how to clear the displays macOS still remembers. With a monitor on HDMI, disconnecting every virtual display and unplugging the monitor for 10 seconds also helps |
 | `DISPLAY_BUDGET` | macOS did not connect another display. Close the ones you no longer need, then retry |
 | `UNSAFE_DIALOG` | A borrowed app opened a dialog on the user's screen. Ask the user to answer it, then `resume` |
 | `ON_DISPLAY` | The window to borrow is on a virtual display already. Move it back first |
@@ -198,7 +198,7 @@ offstage stop                                 # {"output": "/…/….mp4", "seco
 - Tell the user before you record a window they are looking at. It leaves their screen and returns afterwards. Do not record windows that show secrets unless they ask.
 - Only ego lite draws an agent pointer. In other apps the video shows none unless your tool draws it.
 
-**Several windows in one video.** Arrange them on a standing display before you start. A standing display is never removed on its own, so remove the one you created, and check `offstage desktop list` for a free one first. `remove` returns the windows at once and keeps the display as a spare for the next `create` of that size. `offstage screen remove spare` disconnects all spares:
+**Several windows in one video.** Arrange them on a standing display before you start. A standing display is never removed on its own, so remove the one you created, and check `offstage desktop list` for a free one first. `remove` returns the windows at once and keeps the display as a spare for the next `create` of that size (`connected` in the reply says whether it is still attached). `offstage screen remove spare` disconnects all spares:
 
 ```bash
 offstage screen create -s laptop                                  # {"screen": {"id": "s1", "origin": [x, y], …}}

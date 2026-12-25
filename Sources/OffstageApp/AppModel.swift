@@ -649,7 +649,9 @@ final class AppModel: ObservableObject {
                     guard let id = req.screen else { throw OffstageError(L("要写虚拟屏的 id", "Give the screen id")) }
                     if id == "spare" { try await recorder.removeSpares() }
                     else {
-                        switch try await recorder.removeScreen(id, keep: true) {
+                        let removal = try await recorder.removeScreen(id, keep: true)
+                        r.connected = removal != .gone
+                        switch removal {
                         case .gone: break
                         case .spare: r.note = L("窗口已放回。这块屏留着备用，同尺寸的 screen create 会直接用它，没人用会自动撤。现在就撤用 offstage screen remove spare。",
                                                 "The windows are back. The display is kept for the next screen create of the same size and removed when nobody uses it. To remove it now, run offstage screen remove spare.")

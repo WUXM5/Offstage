@@ -86,6 +86,8 @@ public struct ControlResponse: Codable, Sendable {
     public var screens: [ScreenInfo]?
     /// screen create / place 操作的那块虚拟屏
     public var screen: ScreenInfo?
+    /// screen remove 之后这块屏是不是还接着（留着备用，或在等后面的屏）
+    public var connected: Bool?
     /// 做成了，但有一点要知道
     public var note: String?
 

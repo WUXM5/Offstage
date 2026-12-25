@@ -381,7 +381,14 @@ final class FakeMac: Mac, @unchecked Sendable {
                                  visible: CGRect(x: 0, y: 0, width: screen.width, height: screen.height - Self.menuBar),
                                  area: area, scale: 2, pixels: CGSize(width: bounds.width * 2, height: bounds.height * 2))
     }
-    func displayLoad() async -> DisplayLoad.Reading { .init() }
+    /// How busy ColorSync is, as a share of one core.
+    var colorShare = 0.0 { willSet { (colorUsed, colorSince) = (displayLoadNow.used, uptime) } }
+    private var colorUsed = 0.0, colorSince = 10_000.0
+    var threads = 32
+    private var displayLoadNow: DisplayLoad.Reading {
+        .init(color: colorShare * 100, used: colorUsed + colorShare * (uptime - colorSince), threads: threads)
+    }
+    func displayLoad() async -> DisplayLoad.Reading { displayLoadNow }
     /// Each display touches the one before it at a corner, as `DisplayLayout` places them.
     @MainActor func connect(width: Int, height: Int, isolatedTrial: Bool, agent: Bool) async throws -> any ConnectedDisplay {
         try await sleep(.milliseconds(900))

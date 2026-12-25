@@ -295,11 +295,11 @@ struct Strained: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 12))
-            Text(L("虚拟屏太多，系统处理不过来。先移除几块。", "Too many displays for macOS to keep up with. Remove some."))
+            Text(L("系统处理不过来，先别再接虚拟屏。", "macOS cannot keep up. Add no more displays for now."))
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(.system(size: 12)).foregroundStyle(Theme.amber).padding(.leading, 12).padding(.trailing, 10).padding(.vertical, 9).background(Theme.amberTint)
-        .help(L("再接可能让整个桌面重启", "More could restart the whole desktop")).accessibilityIdentifier("displays.strained")
+        .help(L("再接可能让整个桌面重启。在终端运行 offstage screen clean 可以清掉旧屏的记录，让系统轻松些。", "More could restart the whole desktop. Run offstage screen clean in Terminal to clear old displays and give macOS less to do.")).accessibilityIdentifier("displays.strained")
     }
 }
 

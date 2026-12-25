@@ -698,7 +698,7 @@ public final class Recorder {
     public private(set) var spare: SpareDisplays?
     var desktopsInUse: Bool { stages.contains { $0.agent != nil && !$0.parked } }
     // Removing one display can still move the windows of other tasks.
-    private var currentLife: Duration? { strained ? .zero : spareLife == .zero && desktopsInUse ? .seconds(600) : spareLife }
+    private var currentLife: Duration? { spareLife == .zero && desktopsInUse ? .seconds(600) : spareLife }
     /// 还留多久，nil 是一直留着。前面有等着撤的，这块空出来就跟它一起撤
     private func timeLeft(_ stage: Stage) -> Duration? {
         guard let since = stage.parkedSince else { return nil }
@@ -895,7 +895,7 @@ public final class Recorder {
         return s
     }
 
-    /// 系统配颜色跟不上了：空屏不再多留，一空出来就撤
+    /// 系统配颜色快跟不上了。空屏照常留着给下一项用：多撤一块、多接一块，系统的活都只会更多
     public private(set) var strained = false
     /// 已经积压到桌面随时可能重启
     public private(set) var overloaded = false
@@ -909,7 +909,7 @@ public final class Recorder {
                 let load = await mac.displayLoad()
                 guard let self else { return }
                 // 接一块屏也要忙一下，连着两次都忙才算
-                let busy = load.used - last.used > 2, next = (busy && wasBusy || load.critical, load.critical)
+                let busy = load.busy(since: last, seconds: 20), next = (busy && wasBusy || load.critical, load.critical)
                 (last, wasBusy) = (load, busy)
                 if next != (strained, overloaded) { (strained, overloaded) = next; onChange?() }
                 if stages.isEmpty, !strained { loadWatch = nil; return }
