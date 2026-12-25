@@ -140,7 +140,7 @@ enum RunCLI {
     private static func finish(_ session: String) {
         do {
             let out = try DesktopCLI(memoryOnly: false).call(["op": "close", "session": .string(session)])
-            if ["closing", "closed"].contains(out["state"]), out["ok"] != true { throw DesktopError("SESSION_NOT_FOUND") }
+            if out["ok"] != true, ["closing", "closed"].contains(out["state"]) || out["code"] == "SHUTTING_DOWN" { throw DesktopError("SESSION_NOT_FOUND") }
             if out["ok"] != true { return say(out["error"]?.text ?? "") }
             let apps = (out["quit"]?.items ?? []).compactMap(\.text)
             if !apps.isEmpty { say(L("命令结束后还开着，已退出：", "Still open after the command ended, now quit: ") + apps.joined(separator: ", ")) }
