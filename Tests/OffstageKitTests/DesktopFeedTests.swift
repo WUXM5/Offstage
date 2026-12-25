@@ -32,7 +32,7 @@ struct DesktopFeedTests {
             try feed.prepare(size:CGSize(width:320,height:240))
             feed.position(CGPoint(x:0.25,y:0.25))
             feed.renderFrame(buffer)
-            let latest = try #require(try feed.latest())
+            let latest = try #require(try await feed.latest())
             let source = try #require(CGImageSourceCreateWithData(latest.jpeg as CFData,nil))
             let image = try #require(CGImageSourceCreateImageAtIndex(source,0,nil))
             let tip = try color(image,x:84,y:70)
@@ -58,7 +58,7 @@ struct DesktopFeedTests {
             feed.renderFrame(buffer)
             try await Task.sleep(for:.milliseconds(33))
         }
-        #expect(try feed.latest()?.index == 12)
+        #expect(try await feed.latest()?.index == 12)
         let complete = await feed.stop().value
         let again = await feed.stop().value
         #expect(complete && again)
@@ -72,5 +72,27 @@ struct DesktopFeedTests {
         #expect(first.width == 320 && first.height == 240)
         let tip = try color(first,x:68,y:70)
         #expect(tip[2] > tip[0])
+    }
+
+    @Test func movieLastsWhileNothingMoves() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at:url) }
+        let feed = DesktopFeed(pointer:false,movie:url)
+        try feed.prepare(size:CGSize(width:320,height:240))
+        feed.renderFrame(try solidFrame())
+        try await Task.sleep(for:.milliseconds(600))
+        #expect(await feed.stop().value)
+        let asset = AVURLAsset(url:url)
+        #expect(try await asset.load(.duration).seconds >= 0.6)
+        // ffmpeg goes by the last frame.
+        let reader = try AVAssetReader(asset:asset)
+        let output = AVAssetReaderTrackOutput(track:try #require(try await asset.loadTracks(withMediaType:.video).first),outputSettings:nil)
+        reader.add(output)
+        reader.startReading()
+        var last = 0.0
+        while let sample = output.copyNextSampleBuffer() {
+            if sample.numSamples > 0 { last = max(last,sample.presentationTimeStamp.seconds) }
+        }
+        #expect(last >= 0.5)
     }
 }

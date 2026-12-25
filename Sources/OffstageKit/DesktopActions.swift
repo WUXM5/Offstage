@@ -43,7 +43,7 @@ extension DesktopService {
             guard let stream = s.stream, s.streamTarget == target.ref else { throw DesktopError("NO_STREAM") }
             s.streamLastRead = now
             var result: DesktopFields = ["stream":.string(stream.id)]
-            if let last = try stream.latest(), last.index > (cmd.args["after"]?.integer ?? 0) {
+            if let last = try await stream.latest(after: cmd.args["after"]?.integer ?? 0) {
                 result["index"] = .int(last.index)
                 result["ageMs"] = .int(Int((now - last.created) * 1000))
                 result["image"] = .string(last.jpeg.base64EncodedString())
@@ -70,7 +70,7 @@ extension DesktopService {
             }
             try validate(cmd, s, target, layout: layout)
             let image = try await SCScreenshotManager.captureImage(contentFilter: source, configuration: config)
-            let data = try await Task.detached { try WindowCapture.encode(image, jpeg: false) }.value
+            let data = try await Task.detached { try WindowCapture.png(image) }.value
             try validate(cmd, s, target, layout: layout)
             guard image.width == Int(size.width), image.height == Int(size.height) else { throw DesktopError("CAPTURE_FAILED") }
             let ticket = ImageTicket(target: target.ref, layout: layout, generation: s.gate.generation,
