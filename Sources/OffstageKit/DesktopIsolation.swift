@@ -8,8 +8,10 @@ extension DesktopSession {
     }
 
     var dedicated: Bool {
-        if case .peer = scope { return true }
-        return adapter != .ordinary
+        switch scope {
+        case .peer, .run: true
+        case .borrow, .launch: adapter != .ordinary
+        }
     }
 
     /// Offstage or a cooperating launcher started the app for this task.
@@ -116,7 +118,7 @@ extension DesktopSession {
     var program: URL? {
         guard scopePID == nil, pendingPID == nil else { return nil }
         switch scope {
-        case .borrow: return nil
+        case .borrow, .run: return nil
         case .peer(let url): return url
         case .launch(let url): return launching ? Bundle(url: url)?.executableURL?.resolvingSymlinksInPath() : nil
         }
@@ -219,6 +221,7 @@ extension DesktopService {
     /// Until attach, only the program and its start time are known. Another
     /// waiting task with the same program could own the process just as well.
     private func newcomers(_ s: DesktopSession) -> ((pid_t) -> Bool)? {
+        if case .run = s.scope { return s.runs }
         guard let program = s.program else { return nil }
         let others = sessions.values.filter { $0.endedAt == nil && $0 !== s }
         guard !others.contains(where: { $0.program == program }) else { return nil }
@@ -226,7 +229,7 @@ extension DesktopService {
         rules.programs = [.init(path: program.path, since: s.opened.timeIntervalSince1970)]
         return { pid in
             !s.existing.contains(pid) && rules.holds(pid) &&
-                !others.contains { $0.scopePID == pid || $0.pendingPID == pid || $0.children[pid] != nil }
+                !others.contains { $0.scopePID == pid || $0.pendingPID == pid || $0.children[pid] != nil || $0.runs(pid) }
         }
     }
 

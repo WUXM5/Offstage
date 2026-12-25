@@ -38,6 +38,25 @@ struct FocusGuardTests {
         #expect(copy == rules)
     }
 
+    @Test func aRunIncludesWhateverItsCommandStarts() throws {
+        // macOS hides the environment of both programs, so only the command itself can tell.
+        let id = UUID().uuidString, command = Process(), output = Pipe()
+        command.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        command.arguments = ["-e", "$| = 1; my $p = fork(); exec('/bin/sleep', '20') unless $p; print \"$p\\n\"; sleep 20"]
+        command.environment = [RunMark.variable: id]
+        command.standardOutput = output
+        try command.run()
+        let line = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+        let child = try #require(pid_t(line.trimmingCharacters(in: .whitespacesAndNewlines)))
+        defer { command.terminate(); kill(child, SIGKILL) }
+        let root = command.processIdentifier
+        let rules = FocusRules(processes: [root: try #require(ProcessBirth(root))], runs: [id])
+        #expect(!rules.isEmpty && rules.holds(child) && !rules.holds(getpid()))
+        #expect(!FocusRules(runs: ["another"]).holds(child))
+        #expect(Set(RunMark.processes(id, command: root)) == [root, child])
+        #expect(try JSONDecoder().decode(FocusRules.self, from: JSONEncoder().encode(rules)) == rules)
+    }
+
     @Test func ledgerKeepsEveryEntryAndIgnoresAPartialLine() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }

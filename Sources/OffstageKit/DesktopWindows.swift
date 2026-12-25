@@ -341,7 +341,36 @@ extension DesktopService {
         if !item.minimized { _ = await waitUntil(1) { Windows.visibleWindows()[item.window]?.frame == item.original } }
     }
 
-    func close(_ s: DesktopSession) async throws -> DesktopFields {
+    /// Quit what a run left open, so that it does not land on the user's screen. If the command itself
+    /// is still running, it goes too.
+    private func quit(_ s: DesktopSession, finished: Bool) async -> [DesktopValue] {
+        // Taken before the first one quits, because its children can only be recognized through it.
+        func running() -> [pid_t: ProcessBirth] {
+            Dictionary(uniqueKeysWithValues: RunMark.processes(s.rules).compactMap { pid in ProcessBirth(pid).map { (pid, $0) } })
+        }
+        var left = running()
+        if finished {
+            // The last app may have started a moment ago and not be known as one yet.
+            _ = await waitUntil(2) {
+                left = running()
+                return !left.values.contains { Date().timeIntervalSince1970 - $0.started < 2 }
+            }
+            left = left.filter { NSRunningApplication(processIdentifier: $0.key) != nil }
+        }
+        let names = left.keys.compactMap { NSRunningApplication(processIdentifier: $0)?.localizedName }
+        func gone() -> Bool {
+            left = left.filter { ProcessBirth($0.key) == $0.value }
+            return left.isEmpty
+        }
+        for pid in left.keys where NSRunningApplication(processIdentifier: pid)?.terminate() != true { kill(pid, SIGTERM) }
+        if !(await waitUntil(3) { gone() }) {
+            for pid in left.keys { kill(pid, SIGKILL) }
+            _ = await waitUntil(2) { gone() }
+        }
+        return names.map(DesktopValue.string)
+    }
+
+    func close(_ s: DesktopSession, finished: Bool = false) async throws -> DesktopFields {
         if s.endedAt != nil { return ["closed": true] }
         guard await waitUntil(20, { !self.holding }) else { throw DesktopError("OCCUPIED") }
         guard s.gate.phase != .closing && s.endedAt == nil else { throw DesktopError("OCCUPIED") }
@@ -360,6 +389,7 @@ extension DesktopService {
         do {
             try store.save(s.journal)
             if s.finishingFeed != nil { result = try await finishFeed(s) }
+            if case .run = s.scope { result["quit"] = await .array(quit(s, finished: finished)) }
             if case .peer = s.scope, s.pendingPID != nil { try detach(s) }
             if let browser = s.browser {
                 browser.requestClose()
@@ -378,7 +408,7 @@ extension DesktopService {
                     s.journal.launched = nil
                     s.journal.birth = nil
                 case .peer: throw DesktopError("STILL_RUNNING")
-                case .borrow: break
+                case .borrow, .run: break
                 }
             }
             if s.app != nil && (s.app?.isTerminated == true || s.scopePID.flatMap(ProcessBirth.init) != s.process) { try detach(s) }

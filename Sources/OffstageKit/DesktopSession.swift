@@ -302,6 +302,20 @@ final class DesktopSession {
         case borrow(Int, pid_t, ProcessBirth)
         case launch(URL)
         case peer(URL)
+        /// A command and everything it starts, however many processes. See RunMark.
+        case run
+    }
+    /// How to recognize the processes of a run, and those found so far. A process stays in the run after its parent quit.
+    var rules = FocusRules()
+    private var strangers = Set<ProcessBirth>()
+    func runs(_ pid: pid_t) -> Bool {
+        guard case .run = scope, let birth = ProcessBirth(pid) else { return false }
+        if rules.processes[pid] == birth { return true }
+        if strangers.contains(birth) { return false }
+        if rules.holds(pid) { rules.processes[pid] = birth; return true }
+        // A launch goes through other programs first.
+        if Date().timeIntervalSince1970 - birth.started > 5 { strangers.insert(birth) }
+        return false
     }
     init(id: UUID, name: String, screen: String, display: UInt32, area: CGRect, borrowed: Bool, scope: Scope,
          follow: Bool, title: String?, existing: Set<pid_t>, ttl: Double, opened: Date, now: Double, reservation: UUID? = nil) {

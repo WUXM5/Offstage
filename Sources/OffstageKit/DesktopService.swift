@@ -258,6 +258,17 @@ package final class DesktopService {
                 s.gate.endExternal(token, failed: true)
                 interrupt(s, reason: "EXTERNAL_EXITED")
             }
+            if case .run = s.scope {
+                // Its client reports every few seconds, so it was killed. Nobody waits for the command any more.
+                if now > s.deadline { if !holding { Task { @MainActor in _ = try? await self.close(s) } }; continue }
+                if displaysMoving { continue }
+                confine(s)
+                do {
+                    try s.displayCheck(recorder)
+                    if let rows { gatherEarly(s, rows) }
+                } catch { stopped(s, error) }
+                continue
+            }
             if now > s.deadline && !s.gate.human && !holding {
                 if s.gate.phase == .running { interrupt(s, reason: "HEARTBEAT_EXPIRED") }
                 // Without an app there is nothing to come back to.
@@ -446,12 +457,22 @@ package final class DesktopService {
         let strict = try args.flag("strict")
         var adapter = DesktopAdapter.ordinary
         let reserved = cmd.op == "reserve" ? try ReservedTarget.resolve(args) : []
-        guard !reserved.isEmpty || ["window", "app", "executable"].filter({ args[$0] != nil }).count == 1
+        let run = try args.flag("run")
+        guard !reserved.isEmpty || run && args["window"] == nil && args["executable"] == nil ||
+            !run && ["window", "app", "executable"].filter({ args[$0] != nil }).count == 1
         else { throw DesktopError("INVALID_SCOPE") }
+        // Apps that the command starts with open and whose environment macOS hides.
+        let named = try !run ? [] : (args["app"].map { $0.items ?? [$0] } ?? []).map { item -> String in
+            guard let path = item.text, path.hasPrefix("/"), let file = Bundle(url: URL(fileURLWithPath: path))?.executableURL
+            else { throw DesktopError("INVALID_SCOPE") }
+            return file.resolvingSymlinksInPath().path
+        }
         let scope: DesktopSession.Scope
         if let first = reserved.first {
             scope = first.scope
             adapter = first.adapter
+        } else if run {
+            scope = .run
         } else if args["window"] != nil {
             let number = try args.int("window", 1...Int(UInt32.max))
             guard let w = try? Windows.find(WindowQuery(id: number)), let birth = ProcessBirth(Windows.pid(of: w)) else { throw DesktopError("STALE_TARGET") }
@@ -481,8 +502,14 @@ package final class DesktopService {
             default: throw DesktopError("UNSUPPORTED_BACKGROUND")
             }
         }
-        let loan = try args["screen"] == nil ? nil : args.string("screen")
-        let size = VirtualScreen.laptopSize() ?? CGSize(width: 1920, height: 1080)
+        var loan = try args["screen"] == nil ? nil : args.string("screen")
+        var size = VirtualScreen.laptopSize() ?? CGSize(width: 1920, height: 1080)
+        // A run does not ask for a particular display. Take a free one before connecting another.
+        if run, loan == nil, args["width"] == nil, args["height"] == nil, let free = recorder.displayStates.first(where: {
+            $0.vacant && $0.size.width >= size.width && $0.size.height >= size.height
+        }) {
+            if free.parked { size = free.size } else { loan = free.id }
+        }
         var width = args["width"] == nil ? Int(size.width) : try args.int("width", 320...4096)
         var height = args["height"] == nil ? Int(size.height) : try args.int("height", 240...2560)
         if let loan {
@@ -528,6 +555,10 @@ package final class DesktopService {
                 scope: scope, follow: follow, title: args["title"]?.text, existing: existing, ttl: Double(ttl), opened: opened, now: now)
             s.executable = executable
             s.adapter = adapter
+            if run {
+                s.rules.runs = [id.uuidString]
+                s.rules.programs = Set(named.map { .init(path: $0, since: opened.timeIntervalSince1970) })
+            }
             s.transition = lastTransition
             try s.displayCheck(recorder)
             guard let workspace = s.workspace, !workspace.usable.isEmpty else { throw DesktopError("DISPLAY_CHANGED") }
@@ -553,6 +584,22 @@ package final class DesktopService {
 
     func dispatch(_ cmd: DesktopRequest, session s: DesktopSession) async throws -> DesktopFields {
         let args = cmd.args
+        if case .run = s.scope {
+            switch cmd.op {
+            case "heartbeat":
+                s.deadline = now + s.ttl
+                return [:]
+            case "attach":
+                // The command, before its first instruction. macOS may hide its environment.
+                let pid = pid_t(try args.int("pid", 2...Int(Int32.max)))
+                guard let birth = ProcessBirth(pid), birth.started >= s.opened.timeIntervalSince1970 else { throw DesktopError("STALE_TARGET") }
+                s.rules.processes[pid] = birth
+                return [:]
+            case "close": return try await close(s, finished: true)
+            case "status", "progress": break
+            default: throw DesktopError("INVALID_SCOPE")
+            }
+        }
         switch cmd.op {
         case "status": return [:]
         case "position":

@@ -15,7 +15,9 @@ struct FocusRules: Codable, Equatable {
     }
     var processes: [pid_t: ProcessBirth] = [:]
     var programs = Set<Program>()
-    var isEmpty: Bool { processes.isEmpty && programs.isEmpty }
+    /// Session ids of `offstage run`.
+    var runs = Set<String>()
+    var isEmpty: Bool { processes.isEmpty && programs.isEmpty && runs.isEmpty }
 
     /// Helpers inherit the restriction from the process that spawned them.
     func holds(_ candidate: pid_t) -> Bool {
@@ -25,6 +27,7 @@ struct FocusRules: Codable, Equatable {
             guard let birth = ProcessBirth(pid) else { return false }
             if processes[pid] == birth { return true }
             if programs.contains(where: { birth.started >= $0.since && $0.path == Self.path(pid) }) { return true }
+            if !runs.isEmpty, let mark = RunMark.of(pid), runs.contains(mark) { return true }
             var info = proc_bsdinfo()
             let size = Int32(MemoryLayout<proc_bsdinfo>.size)
             guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
@@ -434,6 +437,14 @@ extension DesktopService {
         for (pid, item) in held { rules.processes[pid] = item.birth }
         for s in sessions.values where s.endedAt == nil && !s.vacated && s.gate.phase != .attention {
             guard s.owned else { continue }
+            if case .run = s.scope {
+                rules.runs.formUnion(s.rules.runs)
+                rules.programs.formUnion(s.rules.programs)
+                for (pid, birth) in s.rules.processes {
+                    if ProcessBirth(pid) == birth { rules.processes[pid] = birth } else { s.rules.processes[pid] = nil }
+                }
+                continue
+            }
             if let pid = s.scopePID ?? s.pendingPID, let birth = s.process { rules.processes[pid] = birth }
             else if let program = s.program { rules.programs.insert(.init(path: program.path, since: s.opened.timeIntervalSince1970)) }
         }

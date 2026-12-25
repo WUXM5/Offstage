@@ -66,7 +66,7 @@ package struct DesktopRequest: Codable, Sendable {
         guard deadline.isFinite, deadline > now, deadline <= now + 300 else { throw DesktopError("DEADLINE") }
         guard let allowed = Self.arguments[op] else { throw DesktopError("INVALID_OPERATION") }
         guard args.keys.allSatisfy(allowed.contains) else { throw DesktopError("INVALID_ARGUMENT") }
-        if op != "reserve", args["app"]?.items != nil || args["executable"]?.items != nil {
+        if op != "reserve", args["run"] != true, args["app"]?.items != nil || args["executable"]?.items != nil {
             throw DesktopError("INVALID_SCOPE")
         }
         if ["move","click","drag","down","up","scroll"].contains(op) {
@@ -78,7 +78,7 @@ package struct DesktopRequest: Codable, Sendable {
     // Prevent misspelled flags from turning an explicit click into a click at the previous pointer.
     package static let arguments: [String: Set<String>] = [
         "preflight":["app","adapter"],
-        "open":["task","window","app","executable","screen","follow","title","strict","width","height","ttl","adapter"],
+        "open":["task","window","app","executable","run","screen","follow","title","strict","width","height","ttl","adapter"],
         "reserve":["task","executable","app","width","height","ttl","idle","ifIdle"],
         "acquire":["task","executable","app","follow"], "keep-alive":["idle"],
         "status":[],"position":[],"list":[],"recovery":[],"recover":["acknowledge"],"action":["id"],
