@@ -98,6 +98,8 @@ func cleanDisplays() -> Never {
     do {
         var done = ControlResponse(ok: true)
         if geteuid() == 0 {
+            // App 里的「清理」只给有效身份，系统查的是真实身份，不换就每块屏再问一次密码
+            setuid(0)
             let n = try DisplayRegistry.clean(), left = try DisplayRegistry.gone().displays.count
             guard left == 0 else { fail(L("清掉了 \(n) 块，还有 \(left) 块清不掉", "Cleared \(n). \(left) could not be cleared")) }
             done.note = L("清掉了 \(n) 块旧虚拟屏", "Old virtual displays cleared: \(n)")

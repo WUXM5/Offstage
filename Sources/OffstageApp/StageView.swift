@@ -210,7 +210,7 @@ private struct Rail: View {
                 }
                 .onChange(of: state.current, initial: true) { if let id = state.current { reader.scrollTo(id) } }
             }
-            if m.strained { Strained().clipShape(RoundedRectangle(cornerRadius: 9)).padding(.horizontal, 14).padding(.top, 6) }
+            DisplayNotice(narrow: true).clipShape(RoundedRectangle(cornerRadius: 9)).padding(.horizontal, 14).padding(.top, 6)
             if let spare = m.spare { SpareRow(spare: spare, gap: Theme.rail).padding(.leading, 24).padding(.trailing, 20).padding(.top, 6) }
             Menu {
                 ForEach(AppModel.screenSizes, id: \.self) { size in
@@ -233,6 +233,11 @@ private struct Rail: View {
         }
         .background(Theme.rail)
         .overlay(alignment: .trailing) { Theme.line.frame(width: 1) }
+        // 撤掉的屏过一两秒才算旧的
+        .task(id: m.desktopIDs) {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { await OldDisplays.shared.refresh() }
+        }
     }
 }
 
@@ -287,19 +292,6 @@ struct ScreenCard: View {
         case .dim: return dot("pause.fill", Theme.text, Theme.fill2, task?.stateLabel ?? "")
         default: return task.flatMap { $0.waiting ? dot("clock", Theme.text2, Theme.fill2, $0.stateLabel) : nil }
         }
-    }
-}
-
-/// 接的屏太多，系统给屏配颜色跟不上（见 DisplayLoad）。侧栏和菜单栏面板用同一行。
-struct Strained: View {
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 12))
-            Text(L("系统处理不过来，先别再接虚拟屏。", "macOS cannot keep up. Add no more displays for now."))
-                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .font(.system(size: 12)).foregroundStyle(Theme.amber).padding(.leading, 12).padding(.trailing, 10).padding(.vertical, 9).background(Theme.amberTint)
-        .help(L("再接可能让整个桌面重启。在终端运行 offstage screen clean 可以清掉旧屏的记录，让系统轻松些。", "More could restart the whole desktop. Run offstage screen clean in Terminal to clear old displays and give macOS less to do.")).accessibilityIdentifier("displays.strained")
     }
 }
 

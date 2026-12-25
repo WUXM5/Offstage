@@ -51,7 +51,7 @@ struct MenuView: View {
 
     @ViewBuilder private var content: some View {
         let ids = m.desktopIDs, picked = !m.selected.isEmpty
-        if m.strained { Strained() }
+        DisplayNotice()
         if let notice = m.notice { Failure(text: notice) }
         if let update {
             Line(title: L("\(update) 已下载", "\(update) is ready"), detail: "") {
@@ -87,6 +87,7 @@ struct MenuView: View {
         update = AppUpdater.shared.readyVersion
         m.refreshPermissions()
         m.loadRecents()
+        await OldDisplays.shared.refresh()
         await m.refreshTargets()
     }
 }

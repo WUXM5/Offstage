@@ -174,7 +174,7 @@ If a window hides and returns, its old `target` is dead. Read `windows` again. A
 | `SYSTEM_DRAG` | The app started a system drag and drop, which follows the real pointer. The task keeps running. Deliver the content another way, or test it in a VM |
 | `SESSION_NOT_FOUND` | The session ended or Offstage restarted. Check `recovery`, then open a new one |
 | `DISPLAY_CHANGED` | The task's display is gone. Close the session and open a new one |
-| `DISPLAY_OVERLOAD` | macOS cannot keep up with the displays. Take a free one, or close a task you are done with and use its display. Do not disconnect displays to make room, since every change adds work, and do not retry in a loop. If it keeps coming back, ask the user to run `offstage screen clean`, which says how to clear the displays macOS still remembers. With a monitor on HDMI, disconnecting every virtual display and unplugging the monitor for 10 seconds also helps |
+| `DISPLAY_OVERLOAD` | macOS cannot keep up with the displays. Take a free one, or close a task you are done with and use its display. Do not disconnect displays to make room, since every change adds work, and do not retry in a loop. If it keeps coming back, ask the user to click **Clear** in the Offstage panel, or run `offstage screen clean`, which says how to clear the displays macOS still remembers. With a monitor on HDMI, disconnecting every virtual display and unplugging the monitor for 10 seconds also helps |
 | `DISPLAY_BUDGET` | macOS did not connect another display. Close the ones you no longer need, then retry |
 | `UNSAFE_DIALOG` | A borrowed app opened a dialog on the user's screen. Ask the user to answer it, then `resume` |
 | `ON_DISPLAY` | The window to borrow is on a virtual display already. Move it back first |

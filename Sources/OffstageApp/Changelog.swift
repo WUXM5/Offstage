@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.10.2", month: 12, day: 26, items: [
+            .init(title: L("鼠标不会再不见", "Your pointer no longer gets lost"),
+                  detail: L("接着虚拟屏时，鼠标推到屏幕角落后会卡在那里，看着像消失了，要往回拉很远才出来。现在一拉就回来。",
+                            "With a virtual display connected, pushing the pointer into the corner could leave it stuck there, almost out of sight, until you pulled it back a long way. Now it comes back at once.")),
+            .init(title: L("Agent 借用窗口时不抢前台", "Borrowed apps stay out of your way"),
+                  detail: L("你把开着的窗口交给 Agent 后，整个过程它都不会跳到前台，它新开的窗口也留在虚拟屏上。你点一下这个应用，它就马上让给你。菜单和存储、打开文件的面板，Agent 也能用了。",
+                            "Hand an agent a window you have open and the app stays in the background until it's done, new windows included. Click the app and it's yours at once. Agents can now use menus and the open and save panels too.")),
+            .init(title: L("一键清理旧虚拟屏", "Clear old displays in one click"),
+                  detail: L("系统会记着每一块用过的虚拟屏，记多了接屏会变慢。攒到 30 块时会提醒你，点「清理」、输一次密码就好。",
+                            "macOS remembers every virtual display it has seen, and connecting slows down as they pile up. Offstage tells you at 30. Click Clear and enter your password once.")),
+        ]),
         ReleaseNote(version: "0.10.1", month: 12, day: 25, items: [
             .init(title: L("更轻，画面更清楚", "Lighter, with a clearer picture"),
                   detail: L("看 Agent 干活时，画面里动的东西不再有重影，电脑的负担也小了。录任务录像时，Offstage 占用的处理器只有原来的三成左右。",
