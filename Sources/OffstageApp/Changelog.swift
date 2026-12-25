@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.10.0", month: 12, day: 25, items: [
+            .init(title: L("Agent 跑测试不再打扰你", "Tests no longer interrupt you"),
+                  detail: L("Agent 用一条命令跑测试，打开的窗口都留在虚拟屏上，不抢你的前台和键盘。面板里能看到它在跑什么，也能随时结束。应用弹出的对话框，Agent 也能自己处理。",
+                            "An agent runs its tests with one command, and the windows they open stay on a virtual display, away from your front and keyboard. The panel shows what runs and lets you end it. Agents can answer an app's dialogs too.")),
+            .init(title: L("有任务时也能退出和更新", "Quit and update while tasks run"),
+                  detail: L("会先问你一句。确认后，任务打开的应用会关掉，没保存的内容不会保留。更新也可以等任务结束再装。",
+                            "Offstage asks first. If you go ahead, the apps of the tasks close and unsaved work in them is lost. An update can also wait until the tasks end.")),
+            .init(title: L("接很多块屏更稳", "Steadier with many displays"),
+                  detail: L("反复接上、撤掉很多块虚拟屏时，系统可能会重启桌面。现在会重复使用撤下的屏，系统忙不过来时先不接新的。有的应用移到虚拟屏后会崩溃，也修好了。",
+                            "Connecting and removing many virtual displays could make macOS restart the desktop. Offstage now reuses displays, and connects no more while the system is behind. Some apps crashed after moving to a virtual display. That's fixed too.")),
+        ]),
         ReleaseNote(version: "0.9.0", month: 12, day: 24, items: [
             .init(title: L("「操作」像远程桌面一样能用", "Control works like a remote desktop"),
                   detail: L("点「操作」后，能在画面里点击、滚动、打字、用快捷键和拼音，应用不会跳到你的主屏，Cmd + Return 也不会再跑到主屏的窗口里。短按 Esc 归应用，长按才退出。",
