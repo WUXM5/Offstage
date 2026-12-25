@@ -27,6 +27,7 @@ offstage：在独立虚拟桌面上运行后台任务、管理窗口和录屏
   offstage screen background s1 背景                       换背景
   offstage screen remove s1                               移除，上面的窗口放回原处。写 spare 就撤掉所有留着备用的空屏
   offstage screen list
+  offstage screen clean                                   看 macOS 还记着多少块已经撤掉的虚拟屏。前面加 sudo 就清掉它们，记得越多，接屏越慢
 
 背景可以是 #RRGGBB、一张图片（铺满画面，多出的裁掉）或 default（和主屏一样，默认）。只影响这块虚拟屏，不改系统壁纸。
 
@@ -65,6 +66,7 @@ Standing displays (create without recording, keep after stop, remove to return w
   offstage screen background s1 BG                        change its background
   offstage screen remove s1                               remove it and put its windows back. spare removes all displays kept for the next task
   offstage screen list
+  offstage screen clean                                   count the removed virtual screens macOS still remembers. With sudo, clear them: the more there are, the slower a display connects
 
 BG is #RRGGBB, an image (it fills the screen and is cropped) or default (same as the main display, the default). It applies to that virtual screen only and leaves the system wallpaper alone.
 
@@ -91,6 +93,25 @@ func fail(_ msg: String) -> Never {
     exit(1)
 }
 
+/// 清掉 macOS 记着的旧虚拟屏。root 直接能清，别的用户调用时系统会弹密码框
+func cleanDisplays() -> Never {
+    do {
+        var done = ControlResponse(ok: true)
+        if geteuid() == 0 {
+            let n = try DisplayRegistry.clean(), left = try DisplayRegistry.gone().displays.count
+            guard left == 0 else { fail(L("清掉了 \(n) 块，还有 \(left) 块清不掉", "Cleared \(n). \(left) could not be cleared")) }
+            done.note = L("清掉了 \(n) 块旧虚拟屏", "Old virtual displays cleared: \(n)")
+        } else {
+            let n = try DisplayRegistry.gone().displays.count
+            done.note = n == 0 ? L("没有要清的旧虚拟屏", "No old virtual displays to clear")
+                : L("macOS 还记着 \(n) 块旧虚拟屏。要清掉它们，请运行 sudo ", "macOS still remembers old virtual displays: \(n). To clear them, run sudo ")
+                    + "\(Bundle.main.executableURL!.resolvingSymlinksInPath().path) screen clean"
+        }
+        print(json(done))
+        exit(0)
+    } catch { fail(error.localizedDescription) }
+}
+
 let args = Array(CommandLine.arguments.dropFirst())
 if args.first == "desktop" || args.first == "mcp" {
     DesktopCLI(memoryOnly: args.first == "mcp").run(Array(args.dropFirst()))
@@ -98,6 +119,7 @@ if args.first == "desktop" || args.first == "mcp" {
 if args.first == "run" { RunCLI.run(Array(args.dropFirst())) }
 // Started by the app while a task is running. See FocusGuard.
 if args.first == "focus-guard" { MainActor.assumeIsolated { FocusWarden.run() } }
+if args == ["screen", "clean"] { cleanDisplays() }
 guard let cmd = args.first, ["start", "stop", "status", "list", "screen"].contains(cmd) else {
     print(usage)
     exit(["-h", "--help", "help"].contains(args.first ?? "") ? 0 : 2)
@@ -108,7 +130,7 @@ var req = ControlRequest(cmd: cmd)
 var i = 1
 if cmd == "screen" {
     guard args.count > 1, ["create", "place", "background", "remove", "list"].contains(args[1]) else {
-        fail(L("offstage screen 后面要跟 create、place、background、remove 或 list", "offstage screen needs create, place, background, remove or list"))
+        fail(L("offstage screen 后面要跟 create、place、background、remove、list 或 clean", "offstage screen needs create, place, background, remove, list or clean"))
     }
     req.action = args[1]
     i = 2
