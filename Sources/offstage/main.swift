@@ -5,6 +5,7 @@ import OffstageKit
 let usage = L("""
 offstage：在独立虚拟桌面上运行后台任务、管理窗口和录屏
 
+  offstage run [选项] [--] 命令…    运行一条命令，它打开的窗口都放到虚拟屏，不抢前台。跑界面测试用它，详见 offstage run --help
   offstage desktop help           后台启动预检、跨应用复用常驻屏、鼠标边界保护、输入、取图和恢复
   offstage mcp                    仅通过标准输入输出提供桌面工具
   offstage list [--app 名字]      可以录的窗口；ego lite 在运行时还有它的任务空间
@@ -24,7 +25,7 @@ offstage：在独立虚拟桌面上运行后台任务、管理窗口和录屏
   offstage screen create [-s laptop|宽x高] [--background 背景]  建一块常驻的虚拟屏，返回 id 和画面左上角的全局坐标
   offstage screen place s1 <哪个窗口> [--frame x,y,宽,高]   把窗口摆上去（相对画面左上角，点）；不写 --frame 就占满
   offstage screen background s1 背景                       换背景
-  offstage screen remove s1                               移除，上面的窗口放回原处
+  offstage screen remove s1                               移除，上面的窗口放回原处。写 spare 就撤掉所有留着备用的空屏
   offstage screen list
 
 背景可以是 #RRGGBB、一张图片（铺满画面，多出的裁掉）或 default（和主屏一样，默认）。只影响这块虚拟屏，不改系统壁纸。
@@ -42,6 +43,7 @@ offstage：在独立虚拟桌面上运行后台任务、管理窗口和录屏
 """, """
 offstage: run background tasks, manage windows and record on a dedicated virtual desktop
 
+  offstage run [options] [--] COMMAND…  run a command with every window it opens on a virtual display, away from the front. For UI tests. See offstage run --help
   offstage desktop help           launch preflight, cross-app display reuse, pointer protection, input, capture and recovery
   offstage mcp                    serve desktop tools over stdio
   offstage list [--app NAME]      windows that can be recorded; ego lite task spaces too when ego lite is running
@@ -61,7 +63,7 @@ Standing displays (create without recording, keep after stop, remove to return w
   offstage screen create [-s laptop|WxH] [--background BG] make a standing virtual screen; prints its id and the global position of its top-left corner
   offstage screen place s1 <a window> [--frame x,y,w,h]   put a window on it (points, from the top-left corner); fills the screen without --frame
   offstage screen background s1 BG                        change its background
-  offstage screen remove s1                               remove it and put its windows back
+  offstage screen remove s1                               remove it and put its windows back. spare removes all displays kept for the next task
   offstage screen list
 
 BG is #RRGGBB, an image (it fills the screen and is cropped) or default (same as the main display, the default). It applies to that virtual screen only and leaves the system wallpaper alone.

@@ -166,12 +166,12 @@ public final class Recorder {
             self.temporary = temporary
         }
 
-        /// 录制屏或常驻屏用完了但还撤不了：当空屏留着，能给下个任务用
-        func leave(as id: String) {
+        /// 录制屏或常驻屏用完了：当空屏留着，能给下个任务用。leaving 是本来就要撤，等接在它后面的屏用完
+        func leave(as id: String, leaving: Bool) {
             self.id = id
             temporary = false
             creator = nil
-            leaving = true
+            self.leaving = leaving
             parkedSince = .now
         }
     }
@@ -218,6 +218,18 @@ public final class Recorder {
     /// 已经在某块虚拟屏上（在录或摆着）的窗口编号
     public var busyWindows: Set<Int> { Set(stages.flatMap { $0.placed.map(\.id) }) }
 
+    /// 画面在某块虚拟屏上的窗口，不管是谁开的：offstage run 的命令开的窗口没有登记
+    public var shownWindows: Set<Int> {
+        let areas = stages.map(\.display.bounds)
+        guard !areas.isEmpty else { return [] }
+        let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return Set(rows.compactMap { row in
+            guard let data = row[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: data),
+                  areas.contains(where: { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) }) else { return nil }
+            return row[kCGWindowNumber as String] as? Int
+        })
+    }
+
     private func info(_ s: Stage) -> ScreenInfo {
         ScreenInfo(id: s.id, size: "\(Int(s.area.width))x\(Int(s.area.height))", origin: [Int(s.area.minX), Int(s.area.minY)],
                    windows: s.placed.map(\.id), recording: sessions.first { $0.stage === s }?.info.id, background: s.display.backdrop?.text)
@@ -240,9 +252,17 @@ public final class Recorder {
     /// 建一块常驻的虚拟屏。
     public func createScreen(width: Int, height: Int, by creator: ScreenCreator = .user, backdrop: Backdrop? = nil) async throws -> ScreenInfo {
         try await exclusive(displays: true) {
-            let stage = try await self.makeStage(width: width, height: height, temporary: false)
+            // 接一次屏，系统就多一份配颜色的活（见 DisplayLoad），所以有留着的先用
+            let stage: Stage
+            if let spare = self.vacantDesktop(width: width, height: height) {
+                stage = spare
+                stage.agent = nil
+                stage.parkedSince = nil
+                stage.leaving = false
+                stage.emptySince = .now
+            } else { stage = try await self.makeStage(width: width, height: height, temporary: false) }
             stage.creator = creator
-            do { try await stage.display.setBackdrop(backdrop) } catch { await self.remove(stage); throw error }
+            do { try await stage.display.setBackdrop(backdrop) } catch { await self.retire(stage); throw error }
             return self.info(stage)
         }
     }
@@ -363,17 +383,35 @@ public final class Recorder {
         }
     }
 
-    /// 移除常驻虚拟屏，上面的窗口放回原处。
-    public func removeScreen(_ id: String) async throws {
+    public enum Removal: Sendable {
+        case gone
+        /// 先留着给下一次用，和任务用完的空屏一样
+        case spare
+        /// 要等后面接着的屏用完才能撤
+        case waiting
+    }
+    /// 移除常驻虚拟屏，上面的窗口放回原处。keep：先当空屏留着。反复接撤会拖垮系统（见 DisplayLoad），脚本和 agent 常这么做。
+    @discardableResult
+    public func removeScreen(_ id: String, keep: Bool = false) async throws -> Removal {
         try await exclusive(displays: true) {
+            if let spare = self.stages.first(where: { $0.id == id && $0.parked }) {
+                spare.leaving = true
+                try await self.disconnect(self.stages.drop { $0 !== spare }.filter(\.parked))
+                return self.stages.contains { $0 === spare } ? .waiting : .gone
+            }
             let stage = try self.screen(id)
             if let s = self.sessions.first(where: { $0.stage === stage }) {
                 throw OffstageError(L("虚拟屏 \(id) 正在录（\(s.info.id)），先停止录制", "Screen \(id) is being recorded (\(s.info.id)); stop that recording first"))
+            }
+            if keep, self.currentLife != .zero {
+                await self.retire(stage, keep: true)
+                return .spare
             }
             // 后面只剩空屏时一起撤，不然这块要等它们到期
             let behind = self.stages.drop { $0 !== stage }.dropFirst()
             if behind.allSatisfy(\.parked) { try await self.disconnect(Array(behind)) }
             await self.retire(stage)
+            return self.stages.contains { $0 === stage } ? .waiting : .gone
         }
     }
 
@@ -658,7 +696,7 @@ public final class Recorder {
     public private(set) var spare: SpareDisplays?
     var desktopsInUse: Bool { stages.contains { $0.agent != nil && !$0.parked } }
     // Removing one display can still move the windows of other tasks.
-    private var currentLife: Duration? { spareLife == .zero && desktopsInUse ? .seconds(600) : spareLife }
+    private var currentLife: Duration? { strained ? .zero : spareLife == .zero && desktopsInUse ? .seconds(600) : spareLife }
     /// 还留多久，nil 是一直留着。前面有等着撤的，这块空出来就跟它一起撤
     private func timeLeft(_ stage: Stage) -> Duration? {
         guard let since = stage.parkedSince else { return nil }
@@ -855,8 +893,36 @@ public final class Recorder {
         return s
     }
 
+    /// 系统配颜色跟不上了：空屏不再多留，一空出来就撤
+    public private(set) var strained = false
+    /// 已经积压到桌面随时可能重启
+    public private(set) var overloaded = false
+    private var loadWatch: Task<Void, Never>?
+    private func watchLoad() {
+        guard loadWatch == nil else { return }
+        loadWatch = Task { [weak self] in
+            var last = await DisplayLoad.read(), wasBusy = false
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(20))
+                let load = await DisplayLoad.read()
+                guard let self else { return }
+                // 接一块屏也要忙一下，连着两次都忙才算
+                let busy = load.used - last.used > 2, next = (busy && wasBusy || load.critical, load.critical)
+                (last, wasBusy) = (load, busy)
+                if next != (strained, overloaded) { (strained, overloaded) = next; onChange?() }
+                if stages.isEmpty, !strained { loadWatch = nil; return }
+            }
+        }
+    }
+
     private func makeStage(width: Int, height: Int, temporary: Bool, isolatedTrial: Bool = false, agent: UUID? = nil) async throws -> Stage {
         let others = isolatedTrial ? DisplacedWindows([:]) : trackWindows()
+        if !(await DisplayLoad.hasRoom(within: 0)) {
+            // 空着的先撤。屏少了，颜色服务才赶得上
+            try await disconnect(stages.filter(\.parked))
+            guard await DisplayLoad.hasRoom() else { throw DesktopError("DISPLAY_OVERLOAD") }
+        }
+        watchLoad()
         // 虚拟屏比画面高 80 点，留给它自己的菜单栏。小于 800 × 600 的屏 macOS 不给 2 倍画面。再小（640 × 400 以下）就不当桌面用，
         // 还会记住这块屏的身份，下次在同一个位置接正常大小的也上不了线（2026-12-24 虚拟机实测）
         let display = try await VirtualScreen(width: max(width, 800), height: max(height + 80, 600), isolatedTrial: isolatedTrial, agent: agent != nil)
@@ -1041,13 +1107,13 @@ public final class Recorder {
     }
 
     /// 录完、或移除常驻屏。后面还接着别的屏时先不撤，当空屏留着，窗口照样放回原处。
-    private func retire(_ stage: Stage) async {
-        guard removable([stage]).isEmpty else { return await remove(stage) }
+    private func retire(_ stage: Stage, keep: Bool = false) async {
+        guard keep || removable([stage]).isEmpty else { return await remove(stage) }
         for p in stage.placed { await restore(p) }
         evacuate(stage)
         stage.placed = []
         if stage.temporary { lastScreen += 1 }
-        stage.leave(as: stage.temporary ? "s\(lastScreen)" : stage.id)
+        stage.leave(as: stage.temporary ? "s\(lastScreen)" : stage.id, leaving: !keep)
         try? await stage.display.setBackdrop(nil)
         onChange?()
     }

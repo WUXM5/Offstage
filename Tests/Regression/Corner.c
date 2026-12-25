@@ -56,7 +56,7 @@ int main(int argc, char **argv) {
         || strncmp(model, "VirtualMac", 10) || !CGPreflightPostEventAccess()) return 3;
     CGDirectDisplayID main = CGMainDisplayID(), id = (CGDirectDisplayID)strtoul(argv[1], NULL, 10);
     if (!CGDisplayIsActive(id) || CGDisplayIsMain(id) || CGDisplayVendorNumber(id) != 0x7664
-        || CGDisplayModelNumber(id) != 0x7265 || CGDisplaySerialNumber(id) >> 16 != 0x5647) return 4;
+        || CGDisplayModelNumber(id) != 0x7265 || CGDisplaySerialNumber(id) >> 16 != 0x5649) return 4;
     CGRect screen = CGDisplayBounds(main);
     int w = CGRectGetMaxX(screen), h = CGRectGetMaxY(screen);
     hidden = CGDisplayBounds(id);

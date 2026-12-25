@@ -27,6 +27,7 @@ public final class VirtualScreen {
         // 相隔 0.6 秒最长卡 0.6–1.2 秒，相隔 1 秒卡 0.5–0.65 秒）。用户自己点的录制不等。
         if agent, let last = Self.changed { try await Task.sleep(until: last + .seconds(1)) }
         let before = Self.origins()
+        Self.remember()
         let number = (1...).first { n in !Self.live.allObjects.contains { $0.agent == agent && $0.number == n } }!
         self.number = number
         self.agent = agent
@@ -36,12 +37,11 @@ public final class VirtualScreen {
         }) { throw OffstageError("Another Offstage display is in use") }
         let size = CGSize(width: w, height: h), layout = Self.layout(before)
         let spot = layout.spot(for: size, hot: DisplayLayout.hotCorners) ?? .zero
-        let used = Set(before.keys.map { CGDisplaySerialNumber($0) })
         // The OS can restore a user's hidden windows on a familiar display.
         // Never borrow the identity of a normal recording screen for an isolated test.
-        // 0.8.2 以前用 0x5645、0x5646 开头，其中可能有被小屏弄坏的（见 Recorder.makeStage），所以换了开头。
-        let identity = (agent ? 0x56470000 : 0x56480000) + layout.identity(at: spot)
-        let serial = isolatedTrial ? 0x56445030 : (identity...).first { !used.contains($0) }!
+        // 0.9.0 以前用 0x5645 到 0x5648 开头，那些组合的摆法没有记下来，所以换了开头。
+        let serial = isolatedTrial ? 0x56445030 : Self.memory.serial(from: agent ? 0x56490000 : 0x564A0000, online: Self.named(),
+                                                                     frame: CGRect(origin: spot, size: size), name: Self.name)
         let group = Self.group(before.keys, adding: [0x7664, serial, UInt32(w), UInt32(h)])
         let start = Self.arranged.contains(group) ? nil : layout.arrival(for: size, main: CGDisplayBounds(CGMainDisplayID()))
         let d = CGVirtualDisplayDescriptor()
@@ -113,6 +113,7 @@ public final class VirtualScreen {
             throw DesktopError("POINTER_GUARD_UNAVAILABLE")
         }
         Self.arranged.insert(Self.group(Self.origins().keys))
+        Self.remember()
     }
 
     // 屏幕上线、改排列时，窗口服务要等每个登记了显示器回调的应用回话，最多等 0.25 秒，其间整台机器收不到按键。
@@ -213,6 +214,24 @@ public final class VirtualScreen {
         return layout
     }
 
+    private static let memoryKey = "displays.memory"
+    private static var memory = UserDefaults.standard.data(forKey: memoryKey).flatMap { try? JSONDecoder().decode(DisplayMemory.self, from: $0) } ?? DisplayMemory()
+    private static func name(_ serial: UInt32) -> String { "offstage \(serial)" }
+    /// 系统用 UUID 认屏
+    private static func named() -> [String: CGRect] {
+        Dictionary(origins().keys.map { id in
+            let uuid = CGDisplayCreateUUIDFromDisplayID(id).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String }
+            return (CGDisplayVendorNumber(id) == 0x7664 ? name(CGDisplaySerialNumber(id)) : uuid ?? "\(id)", CGDisplayBounds(id))
+        }) { a, _ in a }
+    }
+    /// 有虚拟屏在时，记下现在的摆法
+    private static func remember() {
+        let old = memory, online = named()
+        guard online.keys.contains(where: { $0.hasPrefix("offstage") }) else { return }
+        memory.note(online)
+        if memory != old, let data = try? JSONEncoder().encode(memory) { UserDefaults.standard.set(data, forKey: memoryKey) }
+    }
+
     private static func group(_ ids: some Sequence<CGDirectDisplayID>, adding new: [UInt32]? = nil) -> [[UInt32]] {
         (ids.map { id in
             let size = CGDisplayBounds(id).size
@@ -267,6 +286,7 @@ public final class VirtualScreen {
                     await s.moveAside(restoring: others, size: mine.size)
                 }
             }
+            if !placing { remember() }
         }
     }
 

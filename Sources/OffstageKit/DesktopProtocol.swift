@@ -82,7 +82,7 @@ package struct DesktopRequest: Codable, Sendable {
         "reserve":["task","executable","app","width","height","ttl","idle","ifIdle"],
         "acquire":["task","executable","app","follow"], "keep-alive":["idle"],
         "status":[],"position":[],"list":[],"recovery":[],"recover":["acknowledge"],"action":["id"],
-        "launch":["url","x","y","width","height"],"new-window":["url","x","y","width","height"],
+        "launch":["url","x","y","width","height","arg","env"],"new-window":["url","x","y","width","height"],
         "bind":[],"attach":["pid","window","wait"],"detach":[],"prepare-exit":[],"progress":["completed","total"],"heartbeat":[],"close":["ifIdle"],
         "suspend-window":["target"],"rebind":["window","previous"],
         "windows":[],"pause":[],"resume":[],"take-over":[],"give-back":[],
@@ -119,7 +119,8 @@ package struct DesktopError: LocalizedError, Equatable {
     package var errorDescription: String? {
         switch code {
         case "NOT_AUTHORIZED": return L("会话凭证无效或缺失。", "The session credential is missing or invalid.")
-        case "UNSAFE_DIALOG": return L("检测到对话框，已暂停自动操作。请先检查目标应用。", "Automation paused for a dialog. Check the target app before continuing.")
+        case "UNSAFE_DIALOG": return L("应用弹出了对话框，要由用户处理。已暂停。", "The app opened a dialog that the user has to answer. Control is paused.")
+        case "PLACEMENT_FAILED": return L("这扇窗一直在移动或变大小，没法确定位置。等它停下来再试。", "This window keeps moving or resizing. Try again when it has settled.")
         case "PERMISSION_REQUIRED": return L("请先确认屏幕录制和辅助功能权限。", "Check Screen Recording and Accessibility permissions first.")
         case "POINTER_GUARD_UNAVAILABLE": return L("无法阻止鼠标进入虚拟屏，请检查辅助功能权限并重新开启任务。", "Cannot protect the virtual display from the system pointer. Check Accessibility access and reopen the task.")
         case "USER_ACTIVE": return L("用户最近在使用键鼠，未更改常驻屏。请等用户空闲后重试。", "Recent input detected. The reservation is unchanged. Retry when the user is idle.")
@@ -132,6 +133,10 @@ package struct DesktopError: LocalizedError, Equatable {
         case "FOCUS_MISMATCH": return L("键盘焦点与目标窗口不一致。", "The target window does not have keyboard focus.")
         case "NOT_POSITIONED": return L("请先移动虚拟指针。", "Position the virtual pointer first.")
         case "DISPLAY_BUDGET": return L("macOS 没有接上新的虚拟屏，可能是接得太多了。先关掉用完的再试。", "macOS did not connect another virtual display. Too many may be connected. Close the ones you no longer need and retry.")
+        case "ON_DISPLAY": return L("这扇窗已经在一块虚拟屏上。先把它移回自己的屏幕（offstage screen remove，或在 Offstage 主窗口里移出），再借。",
+                                    "This window is on a virtual display already. Move it back first, with offstage screen remove or in the Offstage window, and then borrow it.")
+        case "DISPLAY_OVERLOAD": return L("接着的屏太多，macOS 处理不过来，再接可能让整个桌面重启，所以没有接。先关掉用完的屏，或用已有的空闲屏。过几分钟还这样，请保存文稿，注销后重新登录。",
+                                          "macOS cannot keep up with this many displays, and one more could restart the whole desktop, so none was connected. Close displays you are done with, or use a free one. If this stays for minutes, save your work, log out and log in again.")
         case "ISOLATION_BREACH": return L("任务应用抢到了前台或键盘，或鼠标进了虚拟屏，已暂停。", "Paused. The task's app took the front or the keyboard, or the pointer entered its display.")
         case "CLEANUP_PENDING": return L("仍有待处理的资源，请检查恢复记录。", "Some resources still need attention. Check recovery records.")
         case "DISPLAY_CHANGED": return L("屏幕配置已变，输入已暂停。", "Display configuration changed. Input is paused.")
@@ -159,6 +164,14 @@ package extension Dictionary where Key == String, Value == DesktopValue {
     func string(_ key: String, limit: Int = 1024) throws -> String {
         guard let value = self[key]?.text, !value.isEmpty, value.utf8.count <= limit, !value.contains("\0") else { throw DesktopError("INVALID_ARGUMENT") }
         return value
+    }
+    /// One text or several.
+    func strings(_ key: String, limit: Int = 4096) throws -> [String] {
+        guard let value = self[key] else { return [] }
+        let items = (value.items ?? [value]).compactMap(\.text)
+        guard items.count == value.items?.count ?? 1, items.count <= 256,
+              items.allSatisfy({ $0.utf8.count <= limit && !$0.contains("\0") }) else { throw DesktopError("INVALID_ARGUMENT") }
+        return items
     }
     func int(_ key: String, _ range: ClosedRange<Int>) throws -> Int {
         guard let value = self[key]?.integer, range.contains(value) else { throw DesktopError("INVALID_ARGUMENT") }

@@ -86,6 +86,8 @@ public struct ControlResponse: Codable, Sendable {
     public var screens: [ScreenInfo]?
     /// screen create / place 操作的那块虚拟屏
     public var screen: ScreenInfo?
+    /// 做成了，但有一点要知道
+    public var note: String?
 
     public init(ok: Bool, error: String? = nil) {
         self.ok = ok

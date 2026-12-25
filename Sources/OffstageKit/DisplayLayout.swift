@@ -1,6 +1,36 @@
 import CoreGraphics
 import Foundation
 
+/// 每块虚拟屏用哪个身份。
+/// 系统按「有哪几块屏」记摆法，再凑成同一组时把每块屏都挪回上次的位置，正在用的也不例外（2026-12-23 虚拟机实测）。
+/// 系统还记着见过的每一块屏，记得越多，给每块屏配颜色越慢：11 块屏一轮，记着 76 块时 62 毫秒，16 块时 31 毫秒。超过 50 毫秒
+/// 窗口服务就每 5 秒重试一次，越积越多，能拖垮整个桌面（2026-12-25 虚拟机实测）。所以身份能重用就重用，只避开会挪回别处的。
+struct DisplayMemory: Codable, Equatable {
+    /// 出现过的每一组屏，和它最后的摆法
+    private var sets: [String: String] = [:]
+
+    private static func hash(_ parts: [String]) -> String {
+        String(parts.sorted().joined(separator: "|").utf8.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }, radix: 36)
+    }
+    private static func entry(_ online: [String: CGRect]) -> (set: String, arrangement: String) {
+        (hash(Array(online.keys)), hash(online.map { "\($0.key) \(Int($0.value.minX)) \(Int($0.value.minY)) \(Int($0.value.width)) \(Int($0.value.height))" }))
+    }
+
+    /// online 里不含新屏。name 是一个序列号在 online 里的叫法。
+    func serial(from base: UInt32, online: [String: CGRect], frame: CGRect, name: (UInt32) -> String) -> UInt32 {
+        (base...).first { serial in
+            guard online[name(serial)] == nil else { return false }
+            let next = Self.entry(online.merging([name(serial): frame]) { _, new in new })
+            return sets[next.set].map { $0 == next.arrangement } ?? true
+        }!
+    }
+
+    mutating func note(_ online: [String: CGRect]) {
+        let now = Self.entry(online)
+        sets[now.set] = now.arrangement
+    }
+}
+
 /// 一组显示器怎么摆。只算坐标，不碰系统。
 struct DisplayLayout {
     var physical: [CGRect]
@@ -34,17 +64,6 @@ struct DisplayLayout {
         return outermost(corner).map {
             CGPoint(x: corner.right ? $0.maxX : $0.minX - size.width, y: corner.bottom ? $0.maxY : $0.minY - size.height)
         }
-    }
-
-    /// 这块屏的身份。系统按「有哪几块屏」记摆法，再凑成同一组时把每块屏都挪回上次的位置，正在用的也不例外
-    /// （2026-12-23 虚拟机实测）。身份由实体屏的摆法和这块屏的位置算出来，挪回去的就总是现在的位置。
-    /// 只取 1024 个值，系统里的记录不会越积越多。
-    func identity(at spot: CGPoint) -> UInt32 {
-        let frames = physical.map { [$0.minX, $0.minY, $0.width, $0.height] }.sorted { $0.lexicographicallyPrecedes($1) }
-        let hash = (frames.joined() + [spot.x, spot.y, 0]).reduce(UInt32(2_166_136_261)) {
-            ($0 ^ UInt32(truncatingIfNeeded: Int($1))) &* 16_777_619
-        }
-        return hash >> 22
     }
 
     /// 新屏先用多大上线，nil 是直接用最终大小。
