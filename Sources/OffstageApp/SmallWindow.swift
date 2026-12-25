@@ -140,7 +140,6 @@ struct SmallWindow: View {
     private var edge: Color {
         if targeted { return .white }
         switch m.light(id) {
-        case .lit: return Theme.glow
         case .warn: return Theme.amberFill
         default: return .white.opacity(0.22)
         }

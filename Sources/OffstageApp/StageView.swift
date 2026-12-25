@@ -279,11 +279,13 @@ struct ScreenCard: View {
             AnyView(Image(systemName: symbol).font(.system(size: 9, weight: .semibold)).foregroundStyle(ink)
                 .frame(width: 18, height: 18).background(ground, in: Circle()).help(label).accessibilityLabel(label))
         }
+        let task = m.managed(id)
         switch m.light(id) {
+        case .lit: return dot("cursorarrow", .white, Color(nsColor: NSColor(hex: 0x5C96FF)), task?.command == true ? L("命令在运行", "Command running") : L("Agent 在操作", "Agent working"))
         case .mine: return dot("cursorarrow", Theme.onMain, Theme.main, L("你在操作", "You have control"))
         case .warn: return dot("exclamationmark", Theme.ink, Theme.amberFill, L("等你处理", "Needs you"))
-        case .dim: return dot("pause.fill", Theme.text, Theme.fill2, m.managed(id)?.stateLabel ?? "")
-        default: return m.managed(id).flatMap { $0.waiting ? dot("clock", Theme.text2, Theme.fill2, $0.stateLabel) : nil }
+        case .dim: return dot("pause.fill", Theme.text, Theme.fill2, task?.stateLabel ?? "")
+        default: return task.flatMap { $0.waiting ? dot("clock", Theme.text2, Theme.fill2, $0.stateLabel) : nil }
         }
     }
 }

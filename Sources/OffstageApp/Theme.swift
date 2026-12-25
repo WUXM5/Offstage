@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 import OffstageKit
 
-/// 界面的颜色和到处用的小零件，照 2026-12-22 选定的 v19 稿。只有一种强调：光。Agent 在操作的屏发光，
-/// 你在操作的屏是实线框。红色只给录制，琥珀色只给待处理。
+/// 界面的颜色和到处用的小零件，照 2026-12-22 选定的 v19 稿。画面外的框只在要留意时变：
+/// 你在操作的屏是实线框，等你处理的是琥珀色。红色只给录制，蓝色只给 Agent。
 enum Theme {
     static func dyn(_ light: UInt32, _ dark: UInt32, _ lightAlpha: CGFloat = 1, _ darkAlpha: CGFloat = 1) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
@@ -293,9 +293,9 @@ struct Poster: View {
     }
 }
 
-// MARK: 光
+// MARK: 画面的边
 
-/// 一块屏现在由谁操作，画面外面就是什么样的光。
+/// 一块屏现在由谁操作。lit 是 Agent，画面外不变，看卡片上的圆标。
 enum Light { case none, lit, mine, warn, dim }
 
 struct Framed: ViewModifier {
@@ -312,18 +312,13 @@ struct Framed: ViewModifier {
             .overlay { Color.black.opacity(light == .dim ? 0.36 : 0).allowsHitTesting(false) }
             .clipShape(shape)
             .overlay { ring.allowsHitTesting(false) }
-            .background {
-                shape.fill(Theme.bezel)
-                    .shadow(color: light == .lit ? Theme.glow.opacity(small ? 0.6 : 0.5) : .clear, radius: small ? 6 : 11)
-                    .shadow(color: light == .lit && !small ? Theme.glow.opacity(0.26) : .clear, radius: 32)
-            }
+            .background { shape.fill(Theme.bezel) }
             .animation(.easeOut(duration: 0.3), value: light)
     }
 
     @ViewBuilder private var ring: some View {
         switch light {
-        case .none, .dim: outline(Theme.line, 1, out: 1)
-        case .lit: outline(Theme.glow, 1.5, out: 1.5)
+        case .none, .dim, .lit: outline(Theme.line, 1, out: 1)
         case .warn: outline(Theme.amberFill, 2.5, out: 2.5)
         case .mine:
             ZStack {

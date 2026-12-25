@@ -79,7 +79,7 @@ Each command prints one line of JSON. A failure has `"ok": false` and an `error`
 
 When a managed task starts, a notice with a live picture appears for six seconds. Click it for a small window you can drag and resize while you keep typing in your foreground app. Opening the menu manually takes keyboard focus until the menu closes. Turn off **Tell me when a task starts** in **Settings → Agent** to keep the desktop clear.
 
-A glow around the picture means an agent is working. A solid outline means you have control. A dimmed picture is paused, and amber means the task needs you. If an app stays open because of an unsaved document, **Handle it** brings its window to your screen, and the task finishes once you save or close it.
+A blue pointer beside a screen's name means an agent is working. A solid outline means you have control. A dimmed picture is paused, and amber means the task needs you. If an app stays open because of an unsaved document, **Handle it** brings its window to your screen, and the task finishes once you save or close it.
 
 ## How it works
 

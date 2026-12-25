@@ -53,7 +53,7 @@ extension DesktopOverview {
 
     /// 应用没退干净，得由人去存或关。
     var needsPerson: Bool { phase == "attention" && ["STILL_RUNNING", "APP_STILL_OPEN"].contains(reason) }
-    /// 画面外面的光
+    /// 由谁操作
     var light: Light {
         switch phase {
         case "running": .lit
@@ -66,7 +66,7 @@ extension DesktopOverview {
 }
 
 extension AppModel {
-    /// 每块屏的画面用什么光
+    /// 每块屏现在由谁操作
     func light(_ id: String) -> Light {
         if let task = managed(id) { return task.light }
         if id == AgentActivity.sample { return .lit }
