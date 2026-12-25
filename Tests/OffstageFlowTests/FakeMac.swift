@@ -66,7 +66,7 @@ final class FakeMac: Mac, @unchecked Sendable {
             (displayID, self.mac, self.isolatedTrial) = (id, mac, isolatedTrial)
         }
         func setBackdrop(_ backdrop: Backdrop?) async throws { self.backdrop = backdrop }
-        func menuBarHeight() async -> CGFloat { FakeMac.menuBar }
+        func menuBarHeight() async -> CGFloat { mac.menuBar }
         func remove() { mac.disconnect(displayID) }
     }
 
@@ -77,7 +77,8 @@ final class FakeMac: Mac, @unchecked Sendable {
         }
     }
 
-    static let main: CGDirectDisplayID = 501, menuBar: CGFloat = 30
+    static let main: CGDirectDisplayID = 501
+    var menuBar: CGFloat = 30
     // Code under test remembers windows and processes by number, so no two tests share one.
     private nonisolated(unsafe) static var lastPID: pid_t = 900_000
     private nonisolated(unsafe) static var lastWindow = 0
@@ -383,7 +384,7 @@ final class FakeMac: Mac, @unchecked Sendable {
         // AppKit counts from the bottom.
         let screen = CGRect(origin: .zero, size: bounds.size)
         return OffstageWorkspace(display: display, bounds: bounds, screen: screen,
-                                 visible: CGRect(x: 0, y: 0, width: screen.width, height: screen.height - Self.menuBar),
+                                 visible: CGRect(x: 0, y: 0, width: screen.width, height: screen.height - menuBar),
                                  area: area, scale: 2, pixels: CGSize(width: bounds.width * 2, height: bounds.height * 2))
     }
     /// How busy ColorSync is, as a share of one core.

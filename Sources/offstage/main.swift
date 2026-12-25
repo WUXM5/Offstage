@@ -37,6 +37,7 @@ offstage：在独立虚拟桌面上运行后台任务、管理窗口和录屏
 如需手动在后台启动，请用 open -g /Applications/Offstage.app --args --offstage-background，省略隐藏参数 -j。
 不写 -o 时存到 Offstage 设置里的文件夹（默认 ~/Movies/Offstage）。
 -s 是窗口大小（点）。-s laptop 和这台 Mac 的笔记本屏幕一样大，合盖时也按笔记本屏幕算，没有内建屏的 Mac 用 1920x1080。
+screen create 的 -s 有 laptop、1920x1080、2560x1440 三档。自定义的大小现成的放得下时不接屏，会说明该用哪一档。
 固定大小的窗口按它自己的大小录。没写的选项用 Offstage 设置里的。
 --scale 2 时视频像素是窗口点数的 2 倍，--scale 1 是 1 倍。--codec hevc 或 --scale 1 都能让文件小很多，两个一起用不会更小。
 --audio 把被录应用的声音录进去（录虚拟屏的整块画面时是整台电脑的声音）。
@@ -76,6 +77,7 @@ Every command prints one line of JSON; when ok is false the exit code is 1. Offs
 To start the app in the background, use open -g /Applications/Offstage.app --args --offstage-background and omit the -j flag.
 Without -o the file goes to the folder set in Offstage (by default ~/Movies/Offstage).
 -s is the window size in points. -s laptop is the size of this Mac's built-in screen, also with the lid closed; a Mac without one gets 1920x1080.
+For screen create, -s comes as laptop, 1920x1080 and 2560x1440. If one of them holds a custom size, no display connects and the answer says which one to use.
 A window that cannot be resized is recorded at its own size. Options you leave out come from Offstage's settings.
 With --scale 2 the video has twice the window's points in pixels, with --scale 1 the same number. Either --codec hevc or --scale 1 makes files much smaller; using both does not shrink them further.
 --audio records the sound of the recorded app (of the whole Mac when recording a whole virtual screen).

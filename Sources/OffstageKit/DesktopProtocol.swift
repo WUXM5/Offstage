@@ -115,8 +115,12 @@ package struct DesktopRequest: Codable, Sendable {
 
 package struct DesktopError: LocalizedError, Equatable {
     package let code: String
-    package init(_ code: String) { self.code = code }
+    /// What to say when the code alone does not tell enough.
+    private let text: String?
+    package init(_ code: String, _ text: String? = nil) { self.code = code; self.text = text }
+    package static func == (a: Self, b: Self) -> Bool { a.code == b.code }
     package var errorDescription: String? {
+        if let text { return text }
         switch code {
         case "NOT_AUTHORIZED": return L("会话凭证无效或缺失。", "The session credential is missing or invalid.")
         case "UNSAFE_DIALOG": return L("应用弹出了对话框，要由用户处理。已暂停。", "The app opened a dialog that the user has to answer. Control is paused.")

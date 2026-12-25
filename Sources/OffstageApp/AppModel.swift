@@ -100,7 +100,9 @@ final class AppModel: ObservableObject {
     static let shared = AppModel()
     static let sizes = ["laptop", "1280x720", "1920x1080", "2560x1440"]
     /// 新建一块屏时的几档
-    static var screenSizes: [String] { (laptopSize == nil ? [] : ["laptop"]) + ["1920x1080", "2560x1440"] }
+    static var screenSizes: [String] {
+        DisplayPreset.all.map { let size = "\(Int($0.width))x\(Int($0.height))"; return size == laptopSize ? "laptop" : size }
+    }
     static func sizeLabel(_ size: String) -> String {
         (size == "laptop" ? laptopSize ?? "1920x1080" : size).replacingOccurrences(of: "x", with: " × ")
     }
@@ -628,6 +630,7 @@ final class AppModel: ObservableObject {
                 switch req.action {
                 case "create":
                     let (w, h) = try Self.parseSize(req.size ?? size)
+                    if req.size != nil { try DisplayPreset.check(CGSize(width: w, height: h)) }
                     r.screen = try await recorder.createScreen(width: w, height: h, by: .agent, backdrop: try req.background.flatMap(Backdrop.parse))
                 case "background":
                     guard let id = req.screen, let background = req.background else {
@@ -668,7 +671,9 @@ final class AppModel: ObservableObject {
             }
             return r
         } catch {
-            return ControlResponse(ok: false, error: error.localizedDescription)
+            var r = ControlResponse(ok: false, error: error.localizedDescription)
+            r.code = (error as? DesktopError)?.code
+            return r
         }
     }
 }

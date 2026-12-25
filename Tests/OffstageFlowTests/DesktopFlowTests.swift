@@ -51,8 +51,8 @@ struct DesktopFlowTests {
             #expect(batch["idleRemaining"] == .null)
             let place = try #require(batch["workspace"]?.fields), bounds = place["bounds"]?.fields
             #expect(place["area"] == batch["area"])
-            #expect(bounds?["height"] == 1160)
-            #expect(place["area"]?.fields?["y"]?.double == bounds?["y"]?.double.map { $0 + FakeMac.menuBar })
+            #expect(bounds?["height"] == 1110)
+            #expect(place["area"]?.fields?["y"]?.double == bounds?["y"]?.double.map { $0 + mac.menuBar })
             for (idle, seconds) in [("30m", 1800.0), ("2h", 7200)] {
                 let current = try await desk.rpc("keep-alive", on: batch, ["idle": .string(idle)])
                 #expect(abs(try #require(current["idleRemaining"]?.double) - seconds) < 2)
@@ -263,7 +263,7 @@ struct DesktopFlowTests {
             #expect(batch["display"] == first["display"])
             #expect(batch["transition"]?.fields?["topologyChanged"] == false)
             #expect(try await desk.rpc("close", on: batch, ["ifIdle": true])["closed"] == true)
-            try await desk.rpc("reserve", ["task": "other size", "executable": .string(tool), "width": 1000, "height": 700, "ifIdle": true],
+            try await desk.rpc("reserve", ["task": "other size", "executable": .string(tool), "width": 2560, "height": 1440, "ifIdle": true],
                                fails: "USER_ACTIVE")
             await mac.pass(9)
             #expect(try await parked() == 1, "removed while the user types")
@@ -386,13 +386,78 @@ struct DesktopFlowTests {
         }
     }
 
+    // MARK: Display sizes
+
+    @Test func aSizeThatAPresetHoldsIsNotConnected() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let sizes = try await desk.rpc("list")["sizes"]?.items?.compactMap(\.fields)
+            #expect(sizes == [["width": 1512, "height": 982, "default": true], ["width": 1920, "height": 1080], ["width": 2560, "height": 1440]])
+            // Each answer names the smallest one that holds it.
+            for (width, height, preset) in [(600, 800, "1512 × 982"), (1400, 1000, "1920 × 1080"), (1000, 1200, "2560 × 1440")] {
+                for op in ["open", "reserve"] {
+                    let request = DesktopRequest(op, args: ["task": "custom", "executable": .string(tool), "width": .int(width), "height": .int(height)])
+                    let reply = try await mac.finish { await desk.service.handle(request) }
+                    #expect(reply.code == "USE_PRESET")
+                    #expect(reply.error?.contains(preset) == true)
+                }
+            }
+            #expect(mac.connections == 0)
+            // Nothing holds this one.
+            let large = try await desk.rpc("open", ["task": "large", "executable": .string(tool), "width": 3000, "height": 1600])
+            #expect(try desk.area(large).size == CGSize(width: 3000, height: 1600))
+            #expect(mac.connections == 1)
+            #expect(try await desk.rpc("close", on: large)["closed"] == true)
+        }
+    }
+
+    @Test func aTaskWithoutASizeTakesTheSmallestFreeDisplay() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            desk.recorder.spareLife = .seconds(600)
+            func open(_ op: String, _ size: DesktopFields = [:]) async throws -> DesktopFields {
+                try await desk.rpc(op, ["task": "any", "executable": .string(tool)].merging(size) { a, _ in a })
+            }
+            let large = try await open("open", ["width": 2560, "height": 1440]), middle = try await open("open", ["width": 1920, "height": 1080])
+            for task in [large, middle] { #expect(try await desk.rpc("close", on: task)["closed"] == true) }
+            let first = try await open("open"), second = try await open("reserve")
+            #expect(first["display"] == middle["display"])
+            #expect(second["display"] == large["display"])
+            #expect(mac.connections == 2)
+            // None is free now, and a size that was asked for is what it gets.
+            let third = try await open("open")
+            #expect(try desk.area(third).size == CGSize(width: 1512, height: 982))
+            #expect(try await desk.rpc("close", on: first)["closed"] == true)
+            let exact = try await open("open", ["width": 1512, "height": 982])
+            #expect(exact["display"] != middle["display"])
+            #expect(mac.connections == 4)
+        }
+    }
+
+    /// The display is taller than the area by its menu bar, so a maximized window is as large as the area.
+    @Test(arguments: [24.0, 30, 37]) func aMaximizedWindowFillsTheArea(menuBar: Double) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            mac.menuBar = menuBar
+            for size in [CGSize(width: 1920, height: 1080), CGSize(width: 2560, height: 1440)] {
+                let task = try await desk.rpc("open", ["task": "bar", "executable": .string(tool), "width": .int(Int(size.width)), "height": .int(Int(size.height))])
+                let place = try #require(task["workspace"]?.fields), work = try #require(place["workArea"]?.fields)
+                #expect(try desk.area(task).size == size)
+                // The first display finds out how tall a lower menu bar is.
+                if menuBar >= 30 || size.width > 1920 { #expect(work["height"] == .number(size.height)) }
+            }
+            #expect(mac.connections == (menuBar > 30 ? 3 : 2))
+            #expect(mac.screens.count == 3)
+        }
+    }
+
     // MARK: Requests that cannot work
 
     @Test func aWindowOnAVirtualDisplayIsNotBorrowed() async throws {
         try await FakeDesk.run { desk in
             let mac = desk.mac
-            let screen = try await mac.finish { try await desk.recorder.createScreen(width: 1024, height: 768) }
-            let bounds = try #require(mac.screens.values.first { $0.width == 1024 })
+            let screen = try await mac.finish { try await desk.recorder.createScreen(width: 1920, height: 1080) }
+            let bounds = try #require(mac.screens.values.first { $0.width == 1920 })
             // The app put it there by itself.
             let window = mac.open(mac.launch(tool), CGRect(x: bounds.minX + 100, y: bounds.minY + 100, width: 400, height: 300))
             for place in [["screen": .string(screen.id)], [:]] as [DesktopFields] {

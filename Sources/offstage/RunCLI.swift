@@ -11,7 +11,7 @@ enum RunCLI {
       命令用 open 启动系统自带应用、Google Chrome 或 ego lite 时，加 --app 写上它。直接运行二进制不用写。
       测试要查应用是不是在前台时加 --active，应用会以为自己在前台，用户的前台和键盘不变。
       命令里可以用 offstage desktop 操作它自己开的窗口，和命令共用这块屏，见 offstage desktop help。
-      没写 -s 和 --screen 时先用空闲的屏，没有再新开。命令结束后，它留下没关的应用会退出。
+      没写 -s 和 --screen 时先用空闲的屏，没有再新开。-s 有 laptop、1920x1080、2560x1440 三档，自定义的大小现成的放得下时不会运行，会说明该用哪一档。命令结束后，它留下没关的应用会退出。
       Offstage 接不上时命令不会运行，退出码是 125。命令找不到是 127。
       管不到：用户已经开着的应用（open 会把它叫到前面）、要真鼠标或真前台的测试（XCUITest、系统拖放），后者请用虚拟机。
     """, """
@@ -22,7 +22,8 @@ enum RunCLI {
       Add --active for tests that check whether the app is in front. The app takes itself for the active one, and the user keeps the front.
       The command can use offstage desktop on the windows it opened. They share this display. See offstage desktop help.
       Output and exit code are the command's own. Offstage writes its notes to standard error.
-      Without -s or --screen it takes a free display before connecting another. Apps the command leaves open are quit when it ends.
+      Without -s or --screen it takes a free display before connecting another. -s comes as laptop, 1920x1080 and 2560x1440.
+      If one of them holds a custom size, the command does not run and the note says which one to use. Apps the command leaves open are quit when it ends.
       If Offstage is unavailable the command does not run and the exit code is 125. A command that is not found gives 127.
       Not covered: an app the user already has open, which open brings forward, and tests that need the real pointer
       or the real front (XCUITest, system drag and drop). Use a VM for those.

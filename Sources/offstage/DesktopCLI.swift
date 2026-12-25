@@ -34,8 +34,10 @@ final class DesktopCLI {
       任务启动的应用不会到前台，也拿不到键盘，status 的 focusGuard 为 active 时生效。
       应用自己新开的窗口（弹窗、另一个 Profile、第二个文稿）会放到任务的虚拟屏，加 --follow 才能操作。放不进来才暂停。
       一个会话只管一个进程和它的子进程。虚拟屏数量不设上限，同时申请会排队。开得越多，接入和撤走越慢。
+      不写尺寸时先用空闲的屏，没有再接一块和笔记本屏一样大的。更大的有 1920 × 1080 和 2560 × 1440，list 的 sizes 会列出来。
+      尺寸也可以自定义。现成的放得下时不接屏，返回 USE_PRESET，说明该用哪一档。
       list 列出每块屏：state 为 free 的空着，open 是用上它的参数。有空闲的先用，再考虑新开。
-      任务结束后屏默认留 10 分钟，同尺寸的下个任务直接用。超过 --ttl 没有消息会暂停，应用再留 10 分钟，可用 resume 继续。
+      任务结束后屏默认留 10 分钟，给下个任务用。超过 --ttl 没有消息会暂停，应用再留 10 分钟，可用 resume 继续。
       suspend-window --target 引用，rebind --window 窗口号 [--previous 旧窗口号]，恢复后读取新引用。
       协作进程可用 begin-action --target 引用 [--may-hide] 和 end-action --id 请求ID。
       move --x X --y Y 按屏内点数定位。click、down、up、drag、scroll 也可带 --x --y，省略时用当前位置。截图像素需加 --capture 截图ID。
@@ -74,8 +76,10 @@ final class DesktopCLI {
       Apps a task starts can't take the front or the keyboard while status reports focusGuard active.
       Windows the app opens itself (a popup, another profile, a second document) go to the task's display. Use --follow to control them. Control pauses only if one won't stay there.
       A session covers one process and its children. There is no limit on displays, but the more there are, the longer it takes to connect or remove one. Requests that arrive together wait their turn.
+      Without a size a task takes a free display, or else connects one as large as the laptop screen. There are also 1920 × 1080 and 2560 × 1440. sizes in list has them all.
+      A custom size works too. If a preset holds it, no display connects, and USE_PRESET says which one to use.
       list shows every display. A free one has state free, and open holds the arguments that take it. Use one before opening another.
-      A display stays for 10 minutes after its task by default, for the next task of the same size. After --ttl without a command the task pauses. Its app stays open for 10 more minutes, and resume continues.
+      A display stays for 10 minutes after its task by default, for the next task. After --ttl without a command the task pauses. Its app stays open for 10 more minutes, and resume continues.
       suspend-window --target REF, rebind --window ID [--previous OLD_ID]. Read a fresh reference after a return.
       For external peer actions use begin-action --target REF [--may-hide] and end-action --id REQUEST_ID.
       move --x X --y Y uses display points. click, down, up, drag and scroll take --x --y too, or reuse the position. Add --capture ID for image pixels.

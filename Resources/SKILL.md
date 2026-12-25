@@ -124,21 +124,23 @@ This works with any app the user has open, including parts of its own interface 
 
 The window leaves the user's screen and returns on close, so tell them first. It must not be the front app. While the task runs, the app cannot come to the front by itself. If the user turns to it, it gives way at once and the task pauses. Run `resume` once they are in another app. Its other windows stay where they are, and a command that acts on the whole app, such as Command-Q or Command-H, reaches them too.
 
-A window or dialog that the app opens within 3 seconds of your input comes to the display as well. It is listed in `windows` and goes to the user's screen on close. Add `--no-follow` to leave such windows on the user's screen. What the app opens at any other time is the user's. If that is a dialog, the task pauses with `UNSAFE_DIALOG`. A sheet on the borrowed window works as below. `--screen s1` uses an idle standing display in place of `--width` and `--height`.
+A window or dialog that the app opens within 3 seconds of your input comes to the display as well. It is listed in `windows` and goes to the user's screen on close. Add `--no-follow` to leave such windows on the user's screen. What the app opens at any other time is the user's. If that is a dialog, the task pauses with `UNSAFE_DIALOG`. A sheet on the borrowed window works as below. `--screen s1` uses an idle standing display.
 
 ## Find a free display
 
 `offstage desktop list` returns every connected display in `displays`:
 
 ```json
-{"screen": "s4", "kind": "spare", "state": "free", "width": 1400, "height": 1000, "freeFor": 35, "removedIn": 565, "open": {"width": 1400, "height": 1000}}
+{"screen": "s4", "kind": "spare", "state": "free", "width": 1920, "height": 1080, "freeFor": 35, "removedIn": 565, "open": {"width": 1920, "height": 1080}}
 {"screen": "s2", "kind": "standing", "state": "free", "width": 1512, "height": 982, "createdBy": "agent", "freeFor": 840, "open": {"screen": "s2"}}
 ```
 
 - `state` is `free`, `busy` or `reserved`. Only a `free` display has `open`, the arguments for `desktop open` that take it.
-- A `spare` is left from a finished task. `reserve` can take it too, with the same width and height. Nobody else is waiting for it. Without `removedIn` it has no set end, either because the user keeps spares or because a display attached after it is still needed.
+- A `spare` is left from a finished task, and nobody else is waiting for it. Without a size, `open`, `reserve` and `run` take one on their own. Without `removedIn` it has no set end, either because the user keeps spares or because a display attached after it is still needed.
 - A `standing` display stays until someone removes it. Take one with `createdBy: agent` when it fits and has been free for a minute or more. Another agent may be about to use a newer one. Leave those with `createdBy: user` unless the user tells you to use them. `reserve` and `--strict` cannot use standing displays.
 - If nothing free fits, open a new one.
+
+**Leave the size out.** The default display is as large as the laptop screen. If that is too small, take a larger preset from `sizes` in the same reply. Use a custom size only when you need one, with `--width W --height H` for `open` and `reserve`, or `-s WxH` for `run` and `screen create`. When a preset holds it, no display connects and `USE_PRESET` names the one to use. A window can have any size on its display.
 
 ## Input and capture
 
@@ -155,11 +157,11 @@ Every call after `open` or `acquire` takes the session id. Read `windows SESSION
 - **Observe again** after each action, after a layout change, and when a capture is older than 10 seconds.
 - **Live frames.** `subscribe`, `frame --after INDEX` and `unsubscribe` give JPEG previews. `record [--cursor]` and `stop-recording` save a video of the task. Neither suits pixel assertions.
 
-Offstage does not limit the number of displays, but macOS can only keep up with so many. Each one that connects or disconnects while eight or more are there adds to its work, and that can end in a restart of the whole desktop. Offstage watches this and refuses with `DISPLAY_OVERLOAD` before it gets there. So use a free display first, keep to a few sizes, and close each task when it ends. Requests that arrive together wait their turn, and running tasks continue while a display connects.
+Offstage does not limit the number of displays, but macOS can only keep up with so many. Each one that connects or disconnects while eight or more are there adds to its work, and that can end in a restart of the whole desktop. Offstage watches this and refuses with `DISPLAY_OVERLOAD` before it gets there. So use a free display first, and close each task when it ends. Requests that arrive together wait their turn, and running tasks continue while a display connects.
 
 The default lease is 90 seconds. Send `heartbeat` during waits. When it runs out, input pauses and `status` reports `HEARTBEAT_EXPIRED`. The app stays open for another 10 minutes. Run `resume` and read `windows` to continue. After that Offstage closes the app.
 
-After `close` the display stays connected for 10 minutes, unless the user chose otherwise, and the next task of the same size takes it. So close each task when it ends, and leave the size out unless the test needs one. A new size needs another display, and each time one connects, the user's whole Mac stalls for a moment, usually a quarter of a second and sometimes a full one.
+After `close` the display stays connected for 10 minutes, unless the user chose otherwise, and the next task takes it. So close each task when it ends. Each time another display connects, the user's whole Mac stalls for a moment, usually a quarter of a second and sometimes a full one.
 
 If a window hides and returns, its old `target` is dead. Read `windows` again. Around a planned hide use `suspend-window` and then `rebind --window ID`, with `--previous OLD_ID` if the app made a new window. Wrap actions sent through another channel that may hide the window in `begin-action --target REF --may-hide` and `end-action --id REQUEST_ID`.
 
@@ -175,6 +177,7 @@ If a window hides and returns, its old `target` is dead. Read `windows` again. A
 | `SESSION_NOT_FOUND` | The session ended or Offstage restarted. Check `recovery`, then open a new one |
 | `DISPLAY_CHANGED` | The task's display is gone. Close the session and open a new one |
 | `DISPLAY_OVERLOAD` | macOS cannot keep up with the displays. Take a free one, or close a task you are done with and use its display. Do not disconnect displays to make room, since every change adds work, and do not retry in a loop. If it keeps coming back, ask the user to click **Clear** in the Offstage panel, or run `offstage screen clean`, which says how to clear the displays macOS still remembers. With a monitor on HDMI, disconnecting every virtual display and unplugging the monitor for 10 seconds also helps |
+| `USE_PRESET` | No display was connected. Use the size named in the error |
 | `DISPLAY_BUDGET` | macOS did not connect another display. Close the ones you no longer need, then retry |
 | `UNSAFE_DIALOG` | A borrowed app opened a dialog on the user's screen. Ask the user to answer it, then `resume` |
 | `ON_DISPLAY` | The window to borrow is on a virtual display already. Move it back first |
@@ -195,7 +198,7 @@ offstage start --window-id 34460 -s laptop    # or --app NAME [--title TEXT], --
 offstage stop                                 # {"output": "/…/….mp4", "seconds": 42.1, …}
 ```
 
-- Pass `-s laptop` unless the user names a size such as `-s 1280x720`. It matches the Mac's built-in screen. Do not look up display sizes yourself.
+- Pass `-s laptop` unless the user names a size for the video, which goes in as `-s WxH`. It matches the Mac's built-in screen. Do not look up display sizes yourself.
 - `-o FILE`, `-t SECONDS`, `--audio`, `--cursor` and `-r FPS` are optional. For a small file use `--codec hevc` or `--scale 1`. Both together save nothing more. Options you leave out come from the user's settings.
 - If several windows match, the command lists them and records nothing. Pick one with `--window-id`.
 - With several recordings running, stop yours with `--id r2`. Stop only what you started.

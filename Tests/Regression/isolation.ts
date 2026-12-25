@@ -92,10 +92,10 @@ async function lifecycle() {
 	assert.equal(batch.idleRemaining, null);
 	assert.equal(w.scale, 2);
 	assert.deepEqual(w.area, batch.area);
-	assert.equal(w.bounds.height, area.height + 80);
+	// Maximized, a window is as large as the area.
+	assert.deepEqual([w.workArea.width, w.workArea.height], [area.width, area.height]);
 	assert.equal(w.workArea.height, w.bounds.height - w.insets.top - w.insets.bottom);
-	// Above the primary display the area sits at the bottom edge instead.
-	assert.equal(w.area.y, w.bounds.y < 0 ? w.bounds.y + 80 : w.bounds.y + w.insets.top);
+	assert.equal(w.area.y, w.bounds.y + w.insets.top);
 	log("workspace", { workspace: w, transition: batch.transition });
 	for (const [idle, seconds] of [["30m", 1800], ["2h", 7200]] as const) {
 		const current = rpc("keep-alive", id, { idle });
@@ -309,7 +309,7 @@ async function displays(service: Probe) {
 		await probe("removeStanding", () => service.ask("removeLoan"));
 		slowest = 0;
 		const queued = await probe("four at once", () => Promise.all([1, 2, 3, 4].map(n =>
-			later("open", { args: { task: "queued " + n, executable: tool, width: 1024, height: 768 } })))) as Reply[];
+			later("open", { args: { task: "queued " + n, executable: tool, width: 2560, height: 1440 } })))) as Reply[];
 		// The task gets a turn between two displays.
 		assert(slowest < 5000, "waited " + slowest);
 		for (const s of [second, ...queued]) assert(rpc("close", s.session).closed);
@@ -317,13 +317,13 @@ async function displays(service: Probe) {
 		// A long page action of the peer does not hold up others.
 		const target = rpc("windows", id).windows[0].target;
 		const action = rpc("begin-action", id, { target });
-		const third = rpc("open", undefined, { task: "third", executable: tool, width: 900, height: 700 });
+		const third = rpc("open", undefined, { task: "third", executable: tool, width: 2700, height: 1500 });
 		rpc("end-action", id, { id: action.receipt.id });
 		assert(rpc("close", third.session).closed);
 		assert.equal(rpc("status", id).interruptions, 0);
 		// An app that does not answer for a while after a display change.
 		await peer.ask("slowDisplays");
-		await probe("slow app", () => later("open", { args: { task: "fourth", executable: tool, width: 1100, height: 700 } }));
+		await probe("slow app", () => later("open", { args: { task: "fourth", executable: tool, width: 2800, height: 1500 } }));
 		const fourth = rpc("list").sessions.find(s => (s as Reply).task === "fourth") as Reply;
 		await probe("slow app, removal", () => service.ask("loan").then(() => service.ask("removeLoan")));
 		assert(rpc("close", fourth.session).closed);
@@ -370,7 +370,7 @@ async function spares(service: Probe) {
 	assert.equal(batch.display, first.display);
 	assert.equal(batch.transition.topologyChanged, false);
 	assert(rpc("close", batch.session, { ifIdle: true }).closed);
-	rpc("reserve", undefined, { task: "other size", executable: tool, width: 1000, height: 700, ifIdle: true }, "USER_ACTIVE");
+	rpc("reserve", undefined, { task: "other size", executable: tool, width: 2560, height: 1440, ifIdle: true }, "USER_ACTIVE");
 	await delay(9000);
 	assert.equal(count(), 1, "removed while the user types");
 	await finish(front);
@@ -417,12 +417,10 @@ async function spares(service: Probe) {
 	log("lost", { resumed: true });
 }
 
-/** Twenty displays at once, after one that is smaller than macOS accepts for a desktop. */
+/** Twenty displays at once. */
 async function many() {
 	const limit = 20;
-	const small = rpc("open", undefined, { task: "small", executable: tool, width: 320, height: 240 });
-	assert.deepEqual([small.area.width, small.area.height, small.workspace.scale], [320, 240, 2]);
-	assert(rpc("close", small.session).closed);
+	rpc("open", undefined, { task: "small", executable: tool, width: 320, height: 240 }, "USE_PRESET");
 	const open: Reply[] = [];
 	try {
 		for (let i = 0; i < limit; i++) {

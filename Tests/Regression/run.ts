@@ -177,7 +177,8 @@ async function runCase(seat: Probe, batch: Result, round: number, scenario: "edi
 	const idle = rpc("list");
 	assert.equal(idle.sessions.length, 0);
 	assert.equal(idle.reservations.length, 1);
-	assert.equal(idle.pixels, area.width * (area.height + 80) * 4);
+	const { bounds } = batch.workspace;
+	assert.equal(idle.pixels, bounds.width * bounds.height * 4);
 	assert.equal(rpc("status", batch.session).state, "idle");
 }
 

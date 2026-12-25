@@ -65,7 +65,7 @@ A virtual display shows your wallpaper behind the windows. To record something e
 Drive a window in the background on a managed desktop. Copy the returned `session` and the window's `target` into the later commands:
 
 ```bash
-offstage desktop open --task "Editor test" --window 34460 --width 1512 --height 982
+offstage desktop open --task "Editor test" --window 34460
 offstage desktop bind "$SESSION"
 offstage desktop capture "$SESSION" --target "$TARGET" --save
 offstage desktop move "$SESSION" --target "$TARGET" --x 650 --y 425
@@ -83,7 +83,7 @@ A blue pointer beside a screen's name means an agent is working. A solid outline
 
 ## How it works
 
-- **Virtual display.** The private CoreGraphics class `CGVirtualDisplay` creates a HiDPI display. Offstage moves the window there with the Accessibility API, and ScreenCaptureKit records only that window. The window stays on a real display the whole time, so the app keeps drawing at full frame rate. When you stop, the window goes back and the display is removed.
+- **Virtual display.** The private CoreGraphics class `CGVirtualDisplay` creates a HiDPI display. Offstage moves the window there with the Accessibility API, and ScreenCaptureKit records only that window. The window stays on a real display the whole time, so the app keeps drawing at full frame rate. When you stop, the window goes back and the display is removed. Displays come in three sizes: the size of the Mac's built-in screen, 1920 × 1080 and 2560 × 1440. A custom size connects only when none of them holds it, because macOS remembers every display it has seen.
 - **Out of your way.** Offstage keeps its display just outside one corner of your screens, so it never sits between two monitors. It picks a corner with no hot corner action, because macOS ignores a hot corner that touches another display. A pointer guard keeps mouse moves and drags on the visible screens, so your pointer doesn't disappear into a display you can't see.
 - **Steady coordinates.** A display in use stays where it is while others connect and disconnect. Displays are removed newest first. One with another attached after it stays connected as a spare until that one is gone.
 - **Managed desktops.** Each input event targets one process and is checked against the original window. The task has its own pointer and the system cursor does not move. There is no fixed limit on how many displays run at once, but macOS can only keep up with so many. Offstage watches how busy the system is and stops connecting more before the desktop suffers. macOS also remembers every display it has seen, and that slows each change down. Once Offstage has left 30 behind, the panel offers to clear them. That needs your password. `offstage screen clean` does the same in Terminal with `sudo`. When a task ends, its display stays connected for 10 minutes for the next one, so your screens rearrange less often. You can change that in **Settings → Agent**. Agents can list every display and pick a free one.

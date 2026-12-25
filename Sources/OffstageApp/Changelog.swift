@@ -23,6 +23,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.10.3", month: 12, day: 26, items: [
+            .init(title: L("虚拟屏固定成几档大小", "Displays now come in a few sizes"),
+                  detail: L("有笔记本屏大小、1920 × 1080 和 2560 × 1440。以前 Agent 要多大就建多大，系统记下的旧屏越攒越多，接屏也越来越慢。现在现成的放得下就用现成的，任务之间也更容易接着用同一块屏。",
+                            "They are the size of your laptop screen, 1920 × 1080 and 2560 × 1440. Agents used to get any size they asked for, so macOS kept collecting old displays and connecting got slower. Now a task takes a size that fits, and tasks can share a display more often.")),
+            .init(title: L("最大化刚好铺满", "Maximized windows fit exactly"),
+                  detail: L("应用在虚拟屏上最大化后，大小和你选的那一档完全一样，不会再高出一截。",
+                            "An app you maximize on a virtual display is now exactly the size you picked, not a little taller.")),
+        ]),
         ReleaseNote(version: "0.10.2", month: 12, day: 26, items: [
             .init(title: L("鼠标不会再不见", "Your pointer no longer gets lost"),
                   detail: L("接着虚拟屏时，鼠标推到屏幕角落后会卡在那里，看着像消失了，要往回拉很远才出来。现在一拉就回来。",

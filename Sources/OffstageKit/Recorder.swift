@@ -118,10 +118,12 @@ public final class Recorder {
     private var agentProcesses: [pid_t: UUID] = [:]
     var parkedDisplays: [String] { stages.filter(\.parked).map(\.id) }
     /// 任务用着的屏和任务留下的空屏一共多少像素，按 2 倍算，带菜单栏那一条
-    var desktopPixels: Int { stages.filter { $0.agent != nil }.reduce(0) { $0 + Int($1.size.width) * Int($1.size.height + 80) * 4 } }
+    var desktopPixels: Int { stages.filter { $0.agent != nil }.map(\.display.bounds).reduce(0) { $0 + Int($1.width) * Int($1.height) * 4 } }
     /// 接上或撤掉屏幕前后各调一次：正在跑的会话先停手，等屏幕稳了再接着做
     var beforeDisplayChange: (() async -> Void)?
     var afterDisplayChange: (() async -> Void)?
+    /// 虚拟屏的菜单栏有多高，上次量到的。macOS 26 和 27 上是 30 点
+    private var menuBar = 30
     private var lastRecording = 0
     private var lastScreen = 0
     private var tail: Task<Void, Never>?
@@ -133,9 +135,13 @@ public final class Recorder {
     private final class Stage {
         private(set) var id: String
         let display: any ConnectedDisplay
-        /// 画面上面留多高，至少是虚拟屏菜单栏的高度
-        let top: CGFloat
-        let size: CGSize
+        /// 虚拟屏菜单栏的高度
+        let bar: CGFloat
+        /// 画面贴着屏的底边
+        let atBottom: Bool
+        /// 除去菜单栏，这块屏有多大。录制时画面可以比它小
+        let full: CGSize
+        private(set) var size: CGSize
         /// 跟着一段录制建的，录完就移除；不出现在 screens 里
         private(set) var temporary: Bool
         var agent: UUID?
@@ -155,13 +161,15 @@ public final class Recorder {
         /// 画面区域（全局坐标）：菜单栏以下、宽高是要的大小。插拔显示器时虚拟屏会被挪开，所以每次现算
         var area: CGRect {
             let b = display.bounds
-            return CGRect(x: b.minX, y: b.minY + top, width: size.width, height: size.height)
+            return CGRect(x: b.minX, y: atBottom ? b.maxY - size.height : b.minY + bar, width: size.width, height: size.height)
         }
 
-        init(id: String, display: any ConnectedDisplay, top: CGFloat, size: CGSize, temporary: Bool) {
+        init(id: String, display: any ConnectedDisplay, bar: CGFloat, atBottom: Bool, full: CGSize, size: CGSize, temporary: Bool) {
             self.id = id
             self.display = display
-            self.top = top
+            self.bar = bar
+            self.atBottom = atBottom
+            self.full = full
             self.size = size
             self.temporary = temporary
         }
@@ -169,6 +177,7 @@ public final class Recorder {
         /// 录制屏或常驻屏用完了：当空屏留着，能给下个任务用。leaving 是本来就要撤，等接在它后面的屏用完
         func leave(as id: String, leaving: Bool) {
             self.id = id
+            size = full
             temporary = false
             creator = nil
             self.leaving = leaving
@@ -252,8 +261,10 @@ public final class Recorder {
         return try await exclusive(displays: changes) { try await self.end(id) }
     }
 
-    /// 建一块常驻的虚拟屏。
+    /// 建一块常驻的虚拟屏，大小取放得下的那一档。
     public func createScreen(width: Int, height: Int, by creator: ScreenCreator = .user, backdrop: Backdrop? = nil) async throws -> ScreenInfo {
+        let size = CGSize(width: width, height: height), full = DisplayPreset.holding(size) ?? size
+        let width = Int(full.width), height = Int(full.height)
         if vacantDesktop(width: width, height: height) == nil { try await makeRoom() }
         return try await exclusive(displays: true) {
             // 接一次屏，系统就多一份配颜色的活（见 DisplayLoad），所以有留着的先用
@@ -930,17 +941,26 @@ public final class Recorder {
     private func makeStage(width: Int, height: Int, temporary: Bool, isolatedTrial: Bool = false, agent: UUID? = nil) async throws -> Stage {
         let others = isolatedTrial ? DisplacedWindows([:]) : trackWindows()
         watchLoad()
-        // 虚拟屏比画面高 80 点，留给它自己的菜单栏。小于 800 × 600 的屏 macOS 不给 2 倍画面。再小（640 × 400 以下）就不当桌面用，
+        let size = CGSize(width: width, height: height), full = DisplayPreset.holding(size) ?? size
+        // 屏比画面高出一条菜单栏，应用最大化时就正好是画面的大小。菜单栏多高要接上才量得到，所以记着上次的，这次更高就按新的重接。
+        // 小于 800 × 600 的屏 macOS 不给 2 倍画面。再小（640 × 400 以下）就不当桌面用，
         // 还会记住这块屏的身份，下次在同一个位置接正常大小的也上不了线（2026-12-24 虚拟机实测）
-        let display = try await mac.connect(width: max(width, 800), height: max(height + 80, 600), isolatedTrial: isolatedTrial, agent: agent != nil)
-        let bar = await display.menuBarHeight()
+        func connect() async throws -> any ConnectedDisplay {
+            try await mac.connect(width: max(Int(full.width), 800), height: max(Int(full.height) + menuBar, 600), isolatedTrial: isolatedTrial, agent: agent != nil)
+        }
+        var display = try await connect()
+        let bar = await display.menuBarHeight(), short = bar > CGFloat(menuBar)
+        // 0 是设成了自动隐藏
+        if bar > 0 { menuBar = Int(bar.rounded(.up)) }
+        if short {
+            display.remove()
+            display = try await connect()
+        }
         // 应用自己开的窗口，系统贴着虚拟屏朝主屏的那条边放。虚拟屏在主屏上方时画面要贴底，窗口才落在画面里
         let above = display.bounds.maxY <= CGDisplayBounds(CGMainDisplayID()).minY
-        let top = above ? display.bounds.height - CGFloat(height) : bar
         await restoreDisplacedWindows(others)
         if !temporary { lastScreen += 1 }
-        let stage = Stage(id: temporary ? "" : "s\(lastScreen)", display: display, top: top,
-                          size: CGSize(width: width, height: height), temporary: temporary)
+        let stage = Stage(id: temporary ? "" : "s\(lastScreen)", display: display, bar: bar, atBottom: above, full: full, size: size, temporary: temporary)
         stage.agent = agent
         stages.append(stage)
         return stage

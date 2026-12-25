@@ -211,6 +211,15 @@ package final class DesktopService {
         onChange?()
     }
 
+    /// The sizes a display comes in. The default is what a task without a size gets.
+    private var sizes: [DesktopValue] {
+        DisplayPreset.all.map { size in
+            var out: DesktopFields = ["width": .int(Int(size.width)), "height": .int(Int(size.height))]
+            if size == DisplayPreset.usual { out["default"] = true }
+            return .object(out)
+        }
+    }
+
     /// All displays in one place. A free one comes with the arguments that take it.
     private var displays: [DesktopValue] {
         recorder.displayStates.map { d in
@@ -356,7 +365,7 @@ package final class DesktopService {
                 response.credential = s.owner
             case "list":
                 response.desktop = ["sessions": .array(sessions.values.filter { $0.endedAt == nil }.map { .object($0.summary(privateDetails: false)) }),
-                                    "displays": .array(displays), "parked": .array(recorder.parkedDisplays.map(DesktopValue.string)),
+                                    "displays": .array(displays), "sizes": .array(sizes), "parked": .array(recorder.parkedDisplays.map(DesktopValue.string)),
                                     "reservations": .array(reservations.values.map { .object($0.summary(now: now, privateDetails: false)) }),
                                     "pixels": .int(recorder.desktopPixels)]
                 response.desktop?["lastTransition"] = lastTransition
@@ -521,11 +530,12 @@ package final class DesktopService {
             }
         }
         var loan = try args["screen"] == nil || host != nil ? nil : args.string("screen")
-        var size = VirtualScreen.laptopSize() ?? CGSize(width: 1920, height: 1080)
-        // A run does not ask for a particular display. Take a free one before connecting another.
-        if run, loan == nil, args["width"] == nil, args["height"] == nil, let free = recorder.displayStates.first(where: {
-            $0.vacant && $0.size.width >= size.width && $0.size.height >= size.height
-        }) {
+        var size = DisplayPreset.usual
+        let sized = args["width"] != nil || args["height"] != nil
+        // Without a size, any free display that is large enough will do. Only a run takes a standing one on its own.
+        if loan == nil, !sized, let free = recorder.displayStates.filter({
+            $0.vacant && (run || $0.parked) && $0.size.width >= size.width && $0.size.height >= size.height
+        }).min(by: { $0.size.width * $0.size.height < $1.size.width * $1.size.height }) {
             if free.parked { size = free.size } else { loan = free.id }
         }
         var width = args["width"] == nil ? Int(size.width) : try args.int("width", 320...4096)
@@ -537,6 +547,7 @@ package final class DesktopService {
             width = Int(existing.width)
             height = Int(existing.height)
         }
+        if sized, host == nil { try DisplayPreset.check(CGSize(width: width, height: height)) }
         let ttl = args["ttl"] == nil ? 90 : try args.int("ttl", 10...3600)
         let idle = try DesktopIdle(args["idle"], fallback: TimeInterval(ttl))
         if adapter == .chrome || reserved.contains(where: { $0.adapter == .chrome }) {

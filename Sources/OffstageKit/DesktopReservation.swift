@@ -163,10 +163,11 @@ final class DesktopReservation {
 
     func summary(now: Double, privateDetails: Bool) -> DesktopFields {
         let state = closing ? "closing" : child != nil ? "busy" : revoked || expired(now) ? "revoked" : "idle"
+        let screen = CGDisplayBounds(base.display)
         var data: DesktopFields = ["session": .string(base.id.uuidString), "state": .string(state),
             "generation": .int(base.gate.generation), "screen": .string(base.screen),
             "task": .string(base.task), "kind": "reservation", "ttl": .number(base.ttl),
-            "idle": idle.label, "removalDeferred": .bool(deferred), "pixels": .int(Int(base.initialArea.width * (base.initialArea.height + 80) * 4))]
+            "idle": idle.label, "removalDeferred": .bool(deferred), "pixels": .int(Int(screen.width * screen.height * 4))]
         if privateDetails {
             data["area"] = base.initialArea.desktopValue
             data["adapter"] = targets.count == 1 ? .string(base.adapter.rawValue) : .null

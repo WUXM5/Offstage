@@ -197,7 +197,7 @@ enum DesktopProbe {
                                 report(["readyToExit": await desktops.shutdown()])
                                 continue
                             case "loan":
-                                let screen = try await display.recorder.createScreen(width: 1024, height: 768)
+                                let screen = try await display.recorder.createScreen(width: 2600, height: 1500)
                                 report(["screen":screen.id])
                             case "spareLife":
                                 display.recorder.spareLife = .seconds(command.seconds ?? 0)
