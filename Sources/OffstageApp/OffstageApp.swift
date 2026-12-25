@@ -106,15 +106,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 退出前把在录的停好（视频存完整）、窗口放回原处；不然窗口会被系统随手挪到别的屏上。
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
-            let recorder = AppModel.shared.recorder
-            guard !recorder.idle || AppModel.shared.desktops.busy else { return .terminateNow }
+            let model = AppModel.shared, recorder = model.recorder, desktops = model.desktops
+            guard !recorder.idle || desktops.busy || !desktops.taskNames.isEmpty else { return .terminateNow }
+            // 注销、重启、关机时应用本来就都要退出，不拦
+            let leaving = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: kAEQuitReason) != nil
+            guard leaving || Ending.confirmed || desktops.taskNames.isEmpty || Ending.ask(.quit, model) else { return .terminateCancel }
             Task {
-                guard await AppModel.shared.desktops.shutdown() else {
-                    AppModel.shared.notice = L("虚拟屏上仍有未退出的任务。请先处理未保存的文稿或结束测试进程，再退出。",
-                                               "A task still needs its display. Resolve unsaved documents or stop its test process before quitting.")
-                    NSApp.reply(toApplicationShouldTerminate: false)
-                    return
-                }
+                await desktops.shutdown(force: true)
                 await recorder.shutdown()
                 NSApp.reply(toApplicationShouldTerminate: true)
             }

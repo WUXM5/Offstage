@@ -4,7 +4,7 @@ import OffstageKit
 
 /// 自动更新（Sparkle）。只有发版构建打开：scripts/build-app.sh 只在设了 OFFSTAGE_UPDATE_FEED 时写 SUFeedURL。
 /// 每小时查一次，有新版先在后台下载好，再挑不打扰的时候用 Sparkle 自己的窗口问装不装：打开设置窗口时，
-/// 或者 5 分钟没有键盘鼠标操作时。录制中不问；录制时点了「安装并重启」，等录完再重启。
+/// 或者 5 分钟没有键盘鼠标操作时。有任务或录制时不问；这时点了「安装并重启」，由用户选现在更新还是等结束。
 /// 选「退出应用时安装」，这一版 24 小时内不再问，退出 Offstage 时照样会装上。
 @MainActor
 final class AppUpdater: NSObject, SPUUpdaterDelegate {
@@ -35,6 +35,11 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
     }
 
     func checkForUpdates() {
+        // 之前选了等结束后更新：Sparkle 还停在那一步，再叫它没有反应，由这里接着问
+        if pendingRelaunch != nil {
+            if canRelaunch || Ending.ask(.update, AppModel.shared) { relaunch() }
+            return
+        }
         NSApp.activate(ignoringOtherApps: true)
         controller?.checkForUpdates(nil)
     }
@@ -46,11 +51,12 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
 
     /// 重启会停掉正在进行的录制、撤掉摆着窗口的虚拟屏
     private var canRelaunch: Bool {
-        AppModel.shared.recorder.restful && !AppModel.shared.busy
+        AppModel.shared.recorder.restful && !AppModel.shared.busy && AppModel.shared.desktops.taskNames.isEmpty
     }
 
     func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
-        guard !canRelaunch else { return false }
+        // 用户刚点了「安装并重启」。有东西在跑就问：现在就更新，还是等跑完
+        guard !canRelaunch, !Ending.ask(.update, AppModel.shared) else { return false }
         pendingRelaunch = installHandler
         Task { await relaunchWhenIdle() }
         return true
@@ -78,9 +84,13 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
         while !canRelaunch {
             try? await Task.sleep(for: .seconds(2))
         }
-        let relaunch = pendingRelaunch
+        relaunch()
+    }
+
+    private func relaunch() {
+        let go = pendingRelaunch
         pendingRelaunch = nil
-        relaunch?()
+        go?()
     }
 
     private func offerWhenCalm() async {

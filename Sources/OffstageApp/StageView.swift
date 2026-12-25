@@ -210,6 +210,7 @@ private struct Rail: View {
                 }
                 .onChange(of: state.current, initial: true) { if let id = state.current { reader.scrollTo(id) } }
             }
+            if m.strained { Strained().clipShape(RoundedRectangle(cornerRadius: 9)).padding(.horizontal, 14).padding(.top, 6) }
             if let spare = m.spare { SpareRow(spare: spare, gap: Theme.rail).padding(.leading, 24).padding(.trailing, 20).padding(.top, 6) }
             Menu {
                 ForEach(AppModel.screenSizes, id: \.self) { size in
@@ -282,8 +283,21 @@ struct ScreenCard: View {
         case .mine: return dot("cursorarrow", Theme.onMain, Theme.main, L("你在操作", "You have control"))
         case .warn: return dot("exclamationmark", Theme.ink, Theme.amberFill, L("等你处理", "Needs you"))
         case .dim: return dot("pause.fill", Theme.text, Theme.fill2, m.managed(id)?.stateLabel ?? "")
-        default: return nil
+        default: return m.managed(id).flatMap { $0.waiting ? dot("clock", Theme.text2, Theme.fill2, $0.stateLabel) : nil }
         }
+    }
+}
+
+/// 接的屏太多，系统给屏配颜色跟不上（见 DisplayLoad）。侧栏和菜单栏面板用同一行。
+struct Strained: View {
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 12))
+            Text(L("虚拟屏太多，系统处理不过来。先移除几块。", "Too many displays for macOS to keep up with. Remove some."))
+                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.system(size: 12)).foregroundStyle(Theme.amber).padding(.leading, 12).padding(.trailing, 10).padding(.vertical, 9).background(Theme.amberTint)
+        .help(L("再接可能让整个桌面重启", "More could restart the whole desktop")).accessibilityIdentifier("displays.strained")
     }
 }
 
@@ -412,8 +426,10 @@ private struct Viewer: View {
                 if let task {
                     if let pid = task.layout.windows.first?.pid { AppIcon(pid: pid, size: 16) }
                     Text(task.application).lineLimit(1)
-                    TimelineView(.periodic(from: .now, by: 1)) { tick in
-                        Text(clockText(tick.date.timeIntervalSince(task.opened))).monospacedDigit().foregroundStyle(Theme.text3)
+                    if !task.waiting {
+                        TimelineView(.periodic(from: .now, by: 1)) { tick in
+                            Text(clockText(tick.date.timeIntervalSince(task.opened))).monospacedDigit().foregroundStyle(Theme.text3)
+                        }
                     }
                 } else if let recording, m.byAgent.contains(recording.id) {
                     if let pid = recording.pids.first { AppIcon(pid: pid, size: 16) }
@@ -440,7 +456,7 @@ private struct Viewer: View {
         HStack(spacing: 16) {
             now.frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 12) {
-                if let task { agentKeys(task) } else if !sample { ownKeys }
+                if let task { if !task.waiting, !task.command { agentKeys(task) } } else if !sample { ownKeys }
             }.fixedSize()
             tail.frame(maxWidth: .infinity, alignment: .trailing)
         }
@@ -458,7 +474,7 @@ private struct Viewer: View {
                     Text(L("退出", "to leave")).fixedSize()
                 }
                 windows
-            } else if let task {
+            } else if let task, !task.waiting {
                 Text(task.detail).lineLimit(2)
                 if let progress = task.progress { Steps(progress: progress) }
             } else if sample { Text(L("不会操作真实窗口", "No real window is controlled")).lineLimit(2) }

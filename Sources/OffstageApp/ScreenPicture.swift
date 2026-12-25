@@ -10,6 +10,7 @@ extension DesktopOverview {
         case "manual": return L("你在操作","You have control")
         case "closing","retiring": return L("结束中","Ending")
         case "attention": return L("等你处理","Needs you")
+        case "waiting": return L("等待下一项测试","Waiting for the next test")
         default: return L("已暂停","Paused")
         }
     }
@@ -18,6 +19,8 @@ extension DesktopOverview {
         if manual { return L("退出后保持暂停","Leaving keeps it paused") }
         if inFlight && phase == "paused" { return L("等待当前操作结束","Waiting for the current action") }
         if phase == "closing" { return L("正在归还窗口和屏幕","Returning windows and display") }
+        if waiting { return stateLabel }
+        if command { return L("命令在运行","Command running") }
         switch reason {
         case "PEER_EXIT": return L("等待应用退出","Waiting for the app to quit")
         case "PAUSED","MANUAL": return L("等待交还","Waiting for handback")
@@ -56,6 +59,7 @@ extension DesktopOverview {
         case "running": .lit
         case "manual": .mine
         case "attention": .warn
+        case "waiting": .none
         default: .dim
         }
     }
@@ -139,12 +143,10 @@ struct ManagedPreview: View {
     var body: some View {
         ZStack {
             Theme.bezel
-            if task.layout.windows.isEmpty {
-                if !thumbnail { Label(L("等待目标窗口", "Waiting for a window"), systemImage: "macwindow").foregroundStyle(.white) }
-            } else {
-                TaskPicture(task: task, state: state, thumbnail: thumbnail)
-                    .id(task.id + "/" + task.layout.windows.map { String($0.id) }.joined(separator: "-"))
-            }
+            TaskPicture(task: task, state: state, thumbnail: thumbnail)
+                .id(task.id + "/" + task.layout.windows.map { String($0.id) }.joined(separator: "-"))
+            if task.waiting, !thumbnail { Label(task.stateLabel, systemImage: "clock").foregroundStyle(.white)
+                .padding(.horizontal, 12).frame(height: 30).background(.black.opacity(0.42), in: Capsule()) }
         }
     }
 }

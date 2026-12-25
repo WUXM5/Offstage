@@ -51,6 +51,7 @@ struct MenuView: View {
 
     @ViewBuilder private var content: some View {
         let ids = m.desktopIDs, picked = !m.selected.isEmpty
+        if m.strained { Strained() }
         if let notice = m.notice { Failure(text: notice) }
         if let update {
             Line(title: L("\(update) 已下载", "\(update) is ready"), detail: "") {
@@ -76,7 +77,7 @@ struct MenuView: View {
         HStack {
             Key(symbol: "gearshape", label: L("设置", "Settings"), id: "menu.settings") { afterClosingMenu { m.openSettings() } }
             Spacer()
-            Key(symbol: "power", label: L("退出 Offstage", "Quit Offstage"), id: "menu.quit") { NSApp.terminate(nil) }
+            Key(symbol: "power", label: L("退出 Offstage", "Quit Offstage"), id: "menu.quit") { afterClosingMenu { NSApp.terminate(nil) } }
         }
         .padding(.horizontal, 9).padding(.vertical, 5)
         .overlay(alignment: .top) { Theme.line.frame(height: 1) }
@@ -206,7 +207,7 @@ private struct Solo: View {
     @ViewBuilder private func keys(_ task: DesktopOverview?, _ recording: RecordingInfo?) -> some View {
         if let task {
             switch task.phase {
-            case "running": Key(symbol: "pause.fill", kind: .round, label: L("暂停", "Pause"), id: "menu.pause") { m.desktop.operate(.pause, on: task) }
+            case "running" where !task.command: Key(symbol: "pause.fill", kind: .round, label: L("暂停", "Pause"), id: "menu.pause") { m.desktop.operate(.pause, on: task) }
             case "paused": Key(symbol: "play.fill", kind: .round, label: L("继续", "Resume"), id: "menu.resume") { m.desktop.operate(.handBack, on: task) }.disabled(task.inFlight)
             default: EmptyView()
             }

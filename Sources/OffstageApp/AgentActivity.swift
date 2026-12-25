@@ -110,7 +110,7 @@ final class AgentActivity {
 
     func update(previous: [DesktopOverview], tasks: [DesktopOverview]) {
         let live = Set(tasks.map(\.id))
-        let ready = tasks.filter { $0.phase == "running" && !$0.layout.windows.isEmpty }
+        let ready = tasks.filter { $0.phase == "running" && ($0.command || !$0.layout.windows.isEmpty) }
         let finished = previous.last { !live.contains($0.id) && starts.started($0.id) }
         let new = starts.update(live:live, ready:ready.map(\.id))
         for task in previous where !live.contains(task.id) { closeMonitor(task.id) }

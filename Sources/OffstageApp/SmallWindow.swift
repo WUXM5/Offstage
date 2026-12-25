@@ -152,7 +152,7 @@ struct SmallWindow: View {
             Key(symbol: "xmark", kind: .glass, label: L("关闭小窗，任务继续", "Close. The task continues."), id: "notice.monitor.close", action: close)
             Text(m.screenName(id)).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading).allowsHitTesting(false)
-            if task != nil || id != AgentActivity.sample {
+            if task.map({ !$0.waiting && !$0.command }) ?? (id != AgentActivity.sample) {
                 Key(symbol: "cursorarrow", kind: .glass, label: task == nil ? L("操作", "Control") : L("接管", "Take over"), id: "notice.takeover") { expand(true) }
                     .disabled(task.map { !["running", "paused"].contains($0.phase) || $0.layout.windows.isEmpty } ?? false)
             }
