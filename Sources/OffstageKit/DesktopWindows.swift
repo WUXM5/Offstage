@@ -79,6 +79,8 @@ extension DesktopService {
             guard let self, let s else { return }
             s.dirty = true
             guard !displaysMoving, s.gate.phase == .running || s.gate.phase == .manual || s.gate.phase == .paused else { return }
+            // Sooner than the next check, so that the user sees less of it.
+            if created != nil, !s.owned, let rows = Windows.visibleWindowSnapshot(includingPanels: true) { try? adopt(s, rows) }
             if let created { s.receive(created) }
             guard s.dedicated, s.gate.phase != .paused else { return }
             do { try inspectWindows(s) }
@@ -154,6 +156,7 @@ extension DesktopService {
         }
         guard var visible = Windows.visibleWindowSnapshot(includingPanels: true) else { throw DesktopError("WINDOW_CENSUS_FAILED") }
         try s.checkBoundary(visible)
+        try adopt(s, visible)
         var surfaces: [Int: Int] = [:]
         for (id, row) in visible where row.pid == pid && !windows.contains(where: { $0.id == id }) {
             guard let dialog = Windows.content(of: id, row), windows.contains(where: { $0.id == dialog.id }) else { continue }
@@ -203,7 +206,7 @@ extension DesktopService {
                 let known = Array(s.targets.values) + Array(s.suspended.values)
                 // An app can ask something before its first window opens.
                 let initialLaunch = ownedLaunch(s) && known.allSatisfy(\.dialog) && (s.gate.pending != nil || !known.isEmpty)
-                guard selected == id || (selected == nil && (s.follow || initialLaunch || dialogs.contains(id))) else { continue }
+                guard selected == id || (selected == nil && (s.follow && (s.owned || s.adopted.contains(id)) || initialLaunch || dialogs.contains(id))) else { continue }
             }
             if let filter = s.titleFilter, !dialogs.contains(id), !AX.title(el).contains(filter) { continue }
             if gated && AX.isMinimized(el) { continue }
@@ -237,7 +240,7 @@ extension DesktopService {
                 let cascade = CGFloat(s.targets.count % 5 * 24)
                 frame.origin = CGPoint(x: floor(min(area.maxX - frame.width, area.midX - frame.width/2 + cascade)),
                                        y: floor(min(area.maxY - frame.height, area.midY - frame.height/2 + cascade)))
-                if case .borrow = s.scope {
+                if case .borrow = s.scope, !s.adopted.contains(id) {
                     guard let display = s.topology.first(where: { $0.value.intersects(original) })?.key else {
                         throw DesktopError("OUT_OF_SCOPE")
                     }
@@ -311,7 +314,8 @@ extension DesktopService {
 
     /// Dialogs that are windows of their own. The agent answers them like any other window of its task.
     /// A sheet belongs to the window it is attached to.
-    /// A borrowed app belongs to the user, and so do its dialogs. They open on the user's screen, so control pauses.
+    /// A borrowed app belongs to the user, and so do its dialogs. They open on the user's screen, so control pauses,
+    /// unless the agent caused it. See adopt.
     private func dialogs(_ windows: [ScannedWindow], visible: [Int: Windows.VisibleWindow],
                          pid: pid_t, session s: DesktopSession, since start: TimeInterval) throws -> Set<Int> {
         var found = Set<Int>()
@@ -340,7 +344,7 @@ extension DesktopService {
                 }
                 cause = "AXDialog"
             } else { continue }
-            guard case .borrow = s.scope else {
+            guard case .borrow = s.scope, !s.adopted.contains(id) else {
                 if visible[id]?.pid == pid { found.insert(id) }
                 continue
             }
@@ -369,6 +373,7 @@ extension DesktopService {
 
     private func restore(_ item: ReturnPoint) async throws {
         guard ProcessBirth(item.pid) == item.birth else { return }
+        if item.adopted == true { return try await giveBack(item) }
         guard let el = try? Windows.find(WindowQuery(id: item.window)), Windows.pid(of: el) == item.pid,
               let current = AX.frame(el), current == item.assigned || current == item.original,
               let display = item.display, CGDisplayIsActive(display) != 0, CGDisplayBounds(display).intersects(item.original)
@@ -380,6 +385,18 @@ extension DesktopService {
         // Accessibility reports the new frame before WindowServer moves the window. A display
         // removed in between throws the window onto the main display.
         if !item.minimized { _ = await waitUntil(1) { Windows.visibleWindows()[item.window]?.frame == item.original } }
+    }
+
+    /// A window that opened during the task goes to the user's screen in the size it has now.
+    private func giveBack(_ item: ReturnPoint) async throws {
+        let app = AXUIElementCreateApplication(item.pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        guard let window = AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self)?.first(where: { Windows.id(of: $0) == item.window }),
+              let current = AX.frame(window) else { return }
+        let place = CGRect(origin: item.original.origin, size: current.size)
+        AX.arrange(window, from: current, to: place, resizable: false)
+        guard await waitUntil(1.5, { AX.frame(window).map(self.recorder.shows) != true }) else { throw DesktopError("RESTORE_UNCONFIRMED") }
+        _ = await waitUntil(1) { Windows.surface(item.window).map { !self.recorder.shows($0.frame) } ?? true }
     }
 
     /// Quit what a run left open, so that it does not land on the user's screen. If the command itself

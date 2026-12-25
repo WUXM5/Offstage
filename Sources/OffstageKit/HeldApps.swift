@@ -5,7 +5,8 @@ import AppKit
 struct HeldApp {
     let birth: ProcessBirth
     var window: Int
-    var until: TimeInterval
+    /// The task that borrowed it, or nil when the user operates it in the Offstage window.
+    let task: UUID?
     /// Its window on the user's own screens. It gets that one back, so that the Dock or ⌘Tab leads the user to it.
     var previous: AXUIElement?
 }
@@ -14,7 +15,7 @@ extension DesktopService {
     /// Keep an app away from the front and tell it that this window is active.
     /// False when the front cannot be protected. The app then stays as it was.
     @discardableResult
-    package func hold(_ pid: pid_t, window: Int, for seconds: TimeInterval = .infinity) async -> Bool {
+    package func hold(_ pid: pid_t, window: Int, for task: UUID? = nil) async -> Bool {
         guard let birth = ProcessBirth(pid), !FrontProcess.holdsFront(pid) else { return false }
         if reach == nil { reach = ReachWatch { [weak self] in self?.reached($0) } }
         // Without it the user could not get back to the app.
@@ -22,7 +23,7 @@ extension DesktopService {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
         let previous = held[pid].map(\.previous) ?? Self.usersWindow(app)
-        held[pid] = HeldApp(birth: birth, window: window, until: now + seconds, previous: previous)
+        held[pid] = HeldApp(birth: birth, window: window, task: task, previous: previous)
         await syncFocus()
         guard held[pid] != nil else { return false }
         guard focus.state == "active", FrontProcess.tell(pid, active: true, window: window) else { drop([pid]); await syncFocus(); return false }
@@ -47,12 +48,20 @@ extension DesktopService {
         }
     }
 
+    /// As long as a task has it. An app can ask for the front seconds after a click, for example with a sheet, and what the
+    /// user is typing would go there (0.10.1, reported 2026-12-25).
+    func holdBorrowed(_ s: DesktopSession) async {
+        guard !s.owned, s.gate.phase == .running, let target = s.targets.values.first(where: { !$0.dialog }),
+              held[target.pid]?.task != s.id else { return }
+        await hold(target.pid, window: target.number, for: s.id)
+    }
+
     package func holds(_ pid: pid_t, window: Int) -> Bool { held[pid]?.window == window && focus.state == "active" }
 
     /// The user stopped operating these apps.
     package func letGo() {
         guard !held.isEmpty else { return }
-        drop(held.filter { $0.value.until == .infinity }.keys)
+        drop(held.filter { $0.value.task == nil }.keys)
         Task { await syncFocus() }
     }
 
@@ -76,19 +85,27 @@ extension DesktopService {
         drop(pids)
         Task {
             await syncFocus()
-            if let hit, pids.contains(hit.pid) { return FrontProcess.bring(hit.pid, window: hit.id) }
-            // The Dock and ⌘Tab bring the whole app, and it may still take the window that was operated.
-            for _ in 0..<40 {
-                try? await Task.sleep(for: .milliseconds(75))
-                guard held.isEmpty else { return }
-                guard let (pid, item) = apps.first(where: { FrontProcess.holdsFront($0.key) }) else { continue }
-                guard let previous = item.previous.map(Windows.id), previous != 0, previous != item.window else { return }
-                let app = AXUIElementCreateApplication(pid)
-                AXUIElementSetMessagingTimeout(app, 0.25)
-                if AX.value(app, kAXFocusedWindowAttribute, as: AXUIElement.self).map(Windows.id) == item.window { FrontProcess.bring(pid, window: previous) }
-                return
-            }
+            var chosen = hit.flatMap { pids.contains($0.pid) ? $0.pid : nil }
+            if let hit, chosen != nil { FrontProcess.bring(hit.pid, window: hit.id) } else { chosen = await lead(apps) }
+            // The user went to another app. The tasks go on, and so does their protection.
+            for s in sessions.values where s.scopePID != chosen { await holdBorrowed(s) }
         }
+    }
+
+    /// The Dock and ⌘Tab bring the whole app, and it may still take the window that was operated.
+    /// Returns the app that came to the front.
+    private func lead(_ apps: [pid_t: HeldApp]) async -> pid_t? {
+        for _ in 0..<40 {
+            try? await Task.sleep(for: .milliseconds(75))
+            guard held.isEmpty else { return nil }
+            guard let (pid, item) = apps.first(where: { FrontProcess.holdsFront($0.key) }) else { continue }
+            guard let previous = item.previous.map(Windows.id), previous != 0, previous != item.window else { return pid }
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            if AX.value(app, kAXFocusedWindowAttribute, as: AXUIElement.self).map(Windows.id) == item.window { FrontProcess.bring(pid, window: previous) }
+            return pid
+        }
+        return nil
     }
 }
 

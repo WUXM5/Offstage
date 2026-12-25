@@ -33,6 +33,7 @@ enum RunCLI {
         while let flag = rest.first, flag.hasPrefix("-") {
             rest.removeFirst()
             if flag == "--" { break }
+            if flag == "--active" { fields["active"] = true; continue }
             guard ["--task", "--screen", "--app", "-s", "--size"].contains(flag), let value = rest.popFirst() else {
                 stop(L("不认识 \(flag)，或后面缺参数。命令写在 -- 后面", "Unknown option \(flag), or its value is missing. Put the command after --"))
             }

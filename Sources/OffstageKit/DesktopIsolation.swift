@@ -137,10 +137,31 @@ extension DesktopSession {
         if now - since < 5 { Windows.assign(pid, to: display) }
     }
 
-    private func bring(_ window: AXUIElement, from frame: CGRect, to place: CGRect? = nil) {
+    /// The same place on the task's display as on the screen it is on.
+    private func destination(for frame: CGRect) -> CGRect {
         let center = CGPoint(x: frame.midX, y: frame.midY)
         let screen = VirtualScreen.origins().keys.map { CGDisplayBounds($0) }.first { $0.contains(center) }
-        let target = place ?? StrayWindows.destination(for: frame, on: screen, in: initialArea)
+        return StrayWindows.destination(for: frame, on: screen, in: initialArea)
+    }
+
+    /// Take a new window of a borrowed app along. Returns where it goes when the task ends.
+    fileprivate func adopt(_ window: AXUIElement, _ number: Int, at frame: CGRect, pid: pid_t, birth: ProcessBirth) -> ReturnPoint? {
+        var from = topology.first { $0.value.contains(CGPoint(x: frame.midX, y: frame.midY)) }?.key, original = frame, assigned = frame
+        if from != nil {
+            assigned = destination(for: frame)
+            guard AX.settable(window, kAXPositionAttribute), assigned.size == frame.size || AX.settable(window, kAXSizeAttribute) else { return nil }
+        } else {
+            // It opened next to the borrowed window. Its place is on the screen that one came from, below the menu bar.
+            guard reach.contains(frame), let home = journal.windows.first?.display, let screen = topology[home] else { return nil }
+            from = home
+            original = StrayWindows.destination(for: frame, on: reach, in: CGRect(x: screen.minX, y: screen.minY + 40, width: screen.width, height: screen.height - 40))
+            original.size = frame.size
+        }
+        return ReturnPoint(pid: pid, birth: birth, window: number, original: original, minimized: false, display: from, assigned: assigned, adopted: true)
+    }
+
+    private func bring(_ window: AXUIElement, from frame: CGRect, to place: CGRect? = nil) {
+        let target = place ?? destination(for: frame)
         AX.arrange(window, from: frame, to: target,
                    resizable: target.size != frame.size && AX.settable(window, kAXSizeAttribute))
     }
@@ -245,6 +266,48 @@ extension DesktopService {
         } else if let mine = newcomers(s) {
             for app in mac.apps where mine(app.processIdentifier) { s.confine(app.processIdentifier) }
         }
+    }
+
+    /// How long after the agent's input a new window of a borrowed app still counts as its doing.
+    private static let aftermath: TimeInterval = 3
+
+    /// A window that a borrowed app opens in answer to the agent belongs to the task and comes to its display.
+    /// What the app opens for the user stays where it is.
+    func adopt(_ s: DesktopSession, _ rows: [Int: Windows.VisibleWindow]) throws {
+        guard case let .borrow(_, pid, birth) = s.scope, s.app != nil else { return }
+        let mine = rows.filter { $0.value.pid == pid }
+        guard let known = s.known else { s.known = Set(mine.keys); return }
+        guard s.follow, s.gate.phase == .running, now - s.lastInput < Self.aftermath, !FrontProcess.holdsFront(pid) else {
+            s.known = known.union(mine.keys)
+            return
+        }
+        let fresh = mine.filter { !known.contains($0.key) && $0.value.layer == 0 && !SharingIndicator.fits($0.value.frame.size) }
+        guard !fresh.isEmpty else { return }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        // Sheets and popovers are not in this list. They move with their window.
+        let windows = AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self) ?? []
+        for (id, row) in fresh {
+            let number = Windows.content(of: id, row)?.id ?? id
+            guard let window = windows.first(where: { Windows.id(of: $0) == number }), let frame = AX.frame(window), !AX.isMinimized(window) else { continue }
+            s.known?.formUnion([id, number])
+            guard let item = s.adopt(window, number, at: frame, pid: pid, birth: birth) else { continue }
+            s.journal.windows.append(item)
+            try store.save(s.journal)
+            s.adopted.insert(number)
+            s.dirty = true
+            AX.arrange(window, from: frame, to: item.assigned, resizable: item.assigned.size != frame.size)
+        }
+    }
+
+    /// `offstage run --active`. The app whose window is in front on the display takes itself for the active one,
+    /// as it would on a Mac of its own. The user keeps the front and the keyboard.
+    func activateFront(_ s: DesktopSession) {
+        guard s.active, focus.state == "active", let front = Windows.front(in: s.reach, unless: s.activatedWindow, where: s.runs) else { return }
+        guard front.id != s.activatedWindow else { return }
+        if let old = s.activatedPID, old != front.pid, let window = s.activatedWindow { _ = FrontProcess.tell(old, active: false, window: window) }
+        guard FrontProcess.tell(front.pid, active: true, window: front.id) else { return }
+        (s.activatedWindow, s.activatedPID) = (front.id, front.pid)
     }
 
     func gatherEarly(_ s: DesktopSession, _ rows: [Int: Windows.VisibleWindow]) {

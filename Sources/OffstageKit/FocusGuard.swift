@@ -431,8 +431,8 @@ package final class FocusGuard {
 
 extension DesktopService {
     /// A borrowed window belongs to an app the user is running, so its other
-    /// windows must keep working. It is held only while input reaches it. A task that needs attention is waiting for a
-    /// person to act in the app itself.
+    /// windows must keep working. It is in `held`, which lets go when the user turns to it. A task that needs attention
+    /// is waiting for a person to act in the app itself.
     var focusRules: FocusRules {
         var rules = FocusRules()
         if let expected { rules.programs.insert(expected) }

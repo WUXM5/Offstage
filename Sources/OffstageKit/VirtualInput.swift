@@ -31,8 +31,9 @@ package enum WindowEvent {
 
     static var supportsLocalPoint: Bool { localPoint != nil }
 
-    package static func post(_ event: CGEvent, pid: pid_t, id: Int, frame: CGRect, at point: CGPoint?) {
-        let number = Int64(id)
+    @MainActor package static func post(_ event: CGEvent, pid: pid_t, id: Int, frame: CGRect, at point: CGPoint?) {
+        let service = PanelService.receiver(of: pid, id: id, frame: frame, pointer: point != nil)
+        let pid = service?.pid ?? pid, number = Int64(service?.id ?? id)
         event.setIntegerValueField(CGEventField(rawValue: 51)!, value: number)
         if let p = point {
             event.location = p
@@ -41,6 +42,49 @@ package enum WindowEvent {
             event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: number)
         }
         event.postToPid(pid)
+    }
+}
+
+/// macOS draws the open and save panels in a process of its own, over an empty window of the app in the same place.
+/// What is sent to the app goes nowhere (27.2, 2026-12-25), so it has to go to that process.
+@MainActor
+enum PanelService {
+    private static var found: [Int: (pid: pid_t, id: Int)] = [:]
+    private static var missed: [Int: (tries: Int, at: TimeInterval)] = [:]
+    /// One for each app that has opened a panel. It stays a while after the panel closed.
+    static var processes: [pid_t] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.appkit.xpc.openAndSavePanelService").map(\.processIdentifier)
+    }
+
+    static func receiver(of pid: pid_t, id: Int, frame: CGRect, pointer: Bool) -> (pid: pid_t, id: Int)? {
+        pointer ? window(over: id, frame: frame) : keyboard(of: pid)
+    }
+
+    /// The keyboard belongs to the panel while it is open.
+    static func keyboard(of pid: pid_t) -> (pid: pid_t, id: Int)? {
+        guard !processes.isEmpty else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard let key = AX.value(app, kAXFocusedWindowAttribute, as: AXUIElement.self), let frame = AX.frame(key) else { return nil }
+        return window(over: Windows.id(of: key), frame: frame)
+    }
+
+    /// The window that the process keeps for this panel is on no display, but it has the panel's frame.
+    private static func window(over id: Int, frame: CGRect) -> (pid: pid_t, id: Int)? {
+        let running = processes
+        guard !running.isEmpty else { found = [:]; missed = [:]; return nil }
+        if let known = found[id], running.contains(known.pid) { return known }
+        // The list of all windows takes some 30 ms, and an ordinary window never becomes a panel.
+        let miss = missed[id] ?? (0, -1)
+        guard miss.tries < 5, mac.uptime - miss.at > 0.3 else { return nil }
+        let rows = CGWindowListCopyWindowInfo([.optionAll], 0) as? [[String: Any]] ?? []
+        let match = rows.compactMap { row -> (pid: pid_t, id: Int)? in
+            guard let owner = row[kCGWindowOwnerPID as String] as? pid_t, running.contains(owner), let number = row[kCGWindowNumber as String] as? Int,
+                  let data = row[kCGWindowBounds as String] as? NSDictionary, CGRect(dictionaryRepresentation: data) == frame else { return nil }
+            return (owner, number)
+        }.max { $0.id < $1.id }
+        if let match { found[id] = match } else { missed[id] = (miss.tries + 1, mac.uptime) }
+        return match
     }
 }
 
@@ -75,6 +119,8 @@ package final class VirtualInput {
         let frame: CGRect
         /// Its number, when it is a menu, a popover or a sheet of the same app. Those take what lands on them, as with a real mouse.
         var window: Int?
+        /// The process it belongs to, when it is a menu of an open or save panel.
+        var owner: pid_t?
     }
 
     struct Observation {
@@ -160,13 +206,14 @@ package final class VirtualInput {
                   pressed || Windows.id(of: handle) == window && AX.frame(handle) == rect else { throw Refusal.staleTarget }
             latest = rect
             let systemDrag = rows[..<index].contains { $0[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.draggingWindow)) }
-            let tasks = tasks()
+            let tasks = tasks(), panels = PanelService.processes
             let above = rows[..<index].compactMap { row -> Cover? in
                 guard let bounds = row[kCGWindowBounds as String] as? NSDictionary,
                       let r = CGRect(dictionaryRepresentation: bounds), (row[kCGWindowAlpha as String] as? Double) != 0,
                       let id = row[kCGWindowNumber as String] as? Int else { return nil }
                 let own = row[kCGWindowOwnerPID as String] as? pid_t == pid && !tasks.contains(id) && !SharingIndicator.fits(r.size)
                 if own, let inner = Windows.content(of: id, .init(pid: pid, frame: r)) { return Cover(frame: inner.frame, window: inner.id) }
+                if let owner = row[kCGWindowOwnerPID as String] as? pid_t, panels.contains(owner) { return Cover(frame: r, window: id, owner: owner) }
                 return own || r.intersects(rect) ? Cover(frame: r, window: own ? id : nil) : nil
             }
             return Observation(frame: rect, frontmost: FrontProcess.holdsFront(pid),
@@ -215,7 +262,7 @@ package final class VirtualInput {
                 event = e
             }
             event.flags = flags
-            WindowEvent.post(event, pid: pid, id: receiver?.window ?? window, frame: receiver?.frame ?? latest, at: point)
+            WindowEvent.post(event, pid: receiver?.owner ?? pid, id: receiver?.window ?? window, frame: receiver?.frame ?? latest, at: point)
         })
     }
 

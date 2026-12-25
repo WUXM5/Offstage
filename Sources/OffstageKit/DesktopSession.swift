@@ -10,6 +10,8 @@ struct ReturnPoint: Codable {
     let minimized: Bool
     let display: UInt32?
     let assigned: CGRect
+    /// Opened during the task. It may have changed its size or closed since.
+    var adopted: Bool?
 }
 
 struct DesktopJournal: Codable {
@@ -273,6 +275,13 @@ final class DesktopSession {
     var journal: DesktopJournal
     /// The window that its app was told is active.
     var activatedWindow: Int?
+    var activatedPID: pid_t?
+    /// The apps of this run are told that they are active. See activateFront.
+    var active = false
+    /// Windows a borrowed app had, or opened for the user. Those it opened for the agent belong to the task.
+    var known: Set<Int>?
+    var adopted = Set<Int>()
+    var lastInput = -TimeInterval.infinity
     var app: NSRunningApplication?
     var adapter: DesktopAdapter = .ordinary
     var executable: DesktopPeerIdentity?

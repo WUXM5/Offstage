@@ -277,17 +277,35 @@ public enum Windows {
     }
 
     /// Menus, popovers and other extra windows of the same app in front of the target.
-    static func popups(above target: DesktopTarget, bound: Set<Int>) -> [Int: VisibleWindow] {
+    @MainActor static func popups(above target: DesktopTarget, bound: Set<Int>) -> [Int: VisibleWindow] {
         guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] else { return [:] }
         var out: [Int: VisibleWindow] = [:]
+        let owners = [target.pid] + PanelService.processes
         for row in rows {
             guard let id = row[kCGWindowNumber as String] as? Int, id != target.surface ?? target.number else { break }
-            guard row[kCGWindowOwnerPID as String] as? pid_t == target.pid, !bound.contains(id),
+            guard let owner = row[kCGWindowOwnerPID as String] as? pid_t, owners.contains(owner), !bound.contains(id),
                   (row[kCGWindowAlpha as String] as? Double ?? 1) > 0, let data = row[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: data), !frame.isEmpty, !SharingIndicator.fits(frame.size) else { continue }
-            out[id] = VisibleWindow(pid: target.pid, frame: frame, layer: row[kCGWindowLayer as String] as? Int ?? 0)
+            out[id] = VisibleWindow(pid: owner, frame: frame, layer: row[kCGWindowLayer as String] as? Int ?? 0)
         }
         return out
+    }
+
+    /// The frontmost window in this area that can be the active one. Menus, popovers and sheets are not in the app's own list.
+    /// `current` was looked up before.
+    @MainActor static func front(in area: CGRect, unless current: Int?, where owns: (pid_t) -> Bool) -> (id: Int, pid: pid_t)? {
+        guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] else { return nil }
+        for row in rows where row[kCGWindowLayer as String] as? Int == 0 {
+            guard let id = row[kCGWindowNumber as String] as? Int, let pid = row[kCGWindowOwnerPID as String] as? pid_t,
+                  let data = row[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: data),
+                  area.intersects(frame), !SharingIndicator.fits(frame.size), owns(pid) else { continue }
+            let number = content(of: id, VisibleWindow(pid: pid, frame: frame, layer: 0))?.id ?? id
+            if number == current { return (number, pid) }
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            if AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self)?.contains(where: { self.id(of: $0) == number }) == true { return (number, pid) }
+        }
+        return nil
     }
 
     /// 所有应用的标准窗口：同一个应用的排在一起，屏幕上靠前的排前面，最小化的排最后。

@@ -204,6 +204,7 @@ package final class DesktopService {
             isolationLog.error("Paused reason=\(reason, privacy: .public) pid=\(pid) attach=\(stage, privacy: .public) incident=\(kind, privacy: .public) window=\(number) bound=\(s.targets.count) suspended=\(s.suspended.count)")
         }
         s.pause(reason, human: human, manual: manual)
+        if let pid = s.scopePID, held[pid]?.task == s.id { drop([pid]); Task { await syncFocus() } }
         s.journal.reason = reason
         do { try store.save(s.journal) }
         catch { s.gate.interrupt(.attention, reason: "RECOVERY_WRITE_FAILED") }
@@ -243,8 +244,6 @@ package final class DesktopService {
                 }
             }
         }
-        let settled = held.filter { $0.value.until < now }.keys
-        if !settled.isEmpty { drop(settled); Task { await syncFocus() } }
         let rows = sessions.values.contains { $0.endedAt == nil } ? Windows.visibleWindowSnapshot(includingPanels: true) : nil
         for s in Array(sessions.values) {
             if let end = s.endedAt {
@@ -269,6 +268,7 @@ package final class DesktopService {
                 do {
                     try s.displayCheck(recorder)
                     if let rows { gatherEarly(s, rows) }
+                    activateFront(s)
                 } catch { stopped(s, error) }
                 continue
             }
@@ -300,7 +300,7 @@ package final class DesktopService {
             guard s.gate.phase == .running || s.gate.phase == .manual else { continue }
             do {
                 try s.displayCheck(recorder)
-                if let rows { gatherEarly(s, rows) }
+                if let rows { gatherEarly(s, rows); try adopt(s, rows) }
                 try inspectWindows(s, rows)
                 if s.app != nil && (!AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess()) {
                     throw DesktopError("PERMISSION_REQUIRED")
@@ -494,8 +494,9 @@ package final class DesktopService {
                 (url.pathExtension == "app" && Bundle(url: url)?.executableURL != nil) else { throw DesktopError("INVALID_SCOPE") }
             scope = isPeer ? .peer(url) : .launch(url)
         }
-        let follow = try args.flag("follow")
-        if follow, case .borrow = scope { throw DesktopError("INVALID_SCOPE") }
+        // What a borrowed app opens for the agent comes along unless the agent says no.
+        var follow = try args.flag("follow")
+        if args["follow"] == nil, case .borrow = scope { follow = true }
         if args["title"] != nil {
             guard case .launch = scope else { throw DesktopError("INVALID_SCOPE") }
             _ = try args.string("title", limit: 120)
@@ -571,6 +572,7 @@ package final class DesktopService {
             s.executable = executable
             s.adapter = adapter
             if run {
+                s.active = try args.flag("active")
                 s.rules.runs = [id.uuidString]
                 s.rules.programs = Set(named.map { .init(path: $0, since: opened.timeIntervalSince1970) })
             }
@@ -724,7 +726,9 @@ package final class DesktopService {
         do {
             var extra: DesktopFields = [:]
             switch cmd.op {
-            case "bind", "launch", "attach": try await connect(cmd, s)
+            case "bind", "launch", "attach":
+                try await connect(cmd, s)
+                await holdBorrowed(s)
             case "new-window": try await browserWindow(cmd, s)
             case "suspend-window":
                 try s.suspend(s.target(args.string("target")), explicit: true)
@@ -796,6 +800,7 @@ package final class DesktopService {
         for target in s.targets.values { try target.check(s.reach) }
         try s.gate.resume(generation: s.gate.generation, byHuman: human)
         s.strays.forgive()
+        Task { await holdBorrowed(s) }
         s.controllerHandoff = nil
         s.incident = nil
         s.unsettled = nil

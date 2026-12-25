@@ -127,6 +127,7 @@ final class DesktopCLI {
                 fields[op == "verify" ? "expected" : "text"] = .string(data)
                 continue
             }
+            if flag == "--no-follow" { fields["follow"] = false; continue }
             if Self.flags.contains(key) { value = true }
             else {
                 guard let word = rest.popFirst(), !["text","expected"].contains(key) else { throw DesktopError("INVALID_ARGUMENT") }

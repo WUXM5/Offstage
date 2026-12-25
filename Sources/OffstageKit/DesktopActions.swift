@@ -162,9 +162,6 @@ extension DesktopService {
 
     /// The app must not reach the user's front or keyboard once it believes it is active.
     func canActivate(_ s: DesktopSession) -> Bool { (s.owned || s.scopePID.map { held[$0] != nil } == true) && focus.state == "active" }
-    /// How long after its last input a borrowed app is kept from the front. ego lite asks for it when its animation ends.
-    private static let aftermath: TimeInterval = 3
-
     /// An app in the background takes the first click only to activate itself, has no key window and leaves
     /// menu shortcuts alone. Tell it that this window is active. The user keeps the front.
     func activate(_ s: DesktopSession, _ t: DesktopTarget) async throws {
@@ -172,7 +169,11 @@ extension DesktopService {
         s.activatedWindow = t.number
         for step in 0..<20 {
             try await Task.sleep(for: .milliseconds(15))
-            if (try? t.checkKeyFocus()) != nil { return }
+            if (try? t.checkKeyFocus()) != nil {
+                // An open panel names its field at once, but it loses keys for another 0.3 s.
+                if PanelService.keyboard(of: t.pid) != nil { try await Task.sleep(for: .milliseconds(500)) }
+                return
+            }
             // The app was active already, with another window as key.
             if step == 5 { AX.set(t.element, kAXMainAttribute, kCFBooleanTrue) }
         }
@@ -230,11 +231,11 @@ extension DesktopService {
         var screenCheck = InputScreenCheck(now: now)
         try validate(cmd, s, t, layout: layout)
         if !s.owned, cmd.op != "deactivate" {
-            if holds(t.pid, window: t.number) { held[t.pid]?.until = now + Self.aftermath }
-            else { await hold(t.pid, window: t.number, for: Self.aftermath) }
+            if !holds(t.pid, window: t.number) { await hold(t.pid, window: t.number, for: s.id) }
             try validate(cmd, s, t, layout: layout)
         }
-        defer { if !s.owned { held[t.pid]?.until = now + Self.aftermath } }
+        s.lastInput = now
+        defer { s.lastInput = now }
         if cmd.op == "activate" { return try await activate(s, t) }
         if cmd.op == "deactivate" {
             guard canActivate(s), FrontProcess.tell(t.pid, active: false, window: t.number) else { throw DesktopError("UNSUPPORTED_BACKGROUND") }

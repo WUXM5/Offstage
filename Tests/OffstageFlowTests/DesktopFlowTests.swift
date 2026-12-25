@@ -402,6 +402,46 @@ struct DesktopFlowTests {
         }
     }
 
+    // MARK: Borrowed apps
+
+    /// The user's app opens a window because of the agent, and another one later for the user.
+    @Test(arguments: [true, false]) func newWindowsOfABorrowedAppComeAlong(follow: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, app = mac.launch(tool)
+            let home = CGRect(x: 100, y: 80, width: 640, height: 480), window = mac.open(app, home)
+            let own = mac.open(app, CGRect(x: 700, y: 200, width: 500, height: 400))
+            let task = try await desk.rpc("open", ["task": "borrow", "window": .int(window.number)].merging(follow ? [:] : ["follow": false]) { a, _ in a })
+            let area = try desk.area(task)
+            #expect(desk.windows(try await desk.rpc("bind", on: task)) == [window.number])
+            await mac.pass(0.5)
+            let session = try #require(desk.service.sessions.values.first { $0.endedAt == nil })
+            session.lastInput = mac.uptime
+            await mac.pass(1)
+            let place = CGRect(x: 200, y: 150, width: 400, height: 300), new = mac.open(app, place)
+            await mac.pass(1.5)
+            #expect(area.contains(new.drawn) == follow)
+            #expect(desk.windows(try await desk.rpc("windows", on: task)) == (follow ? [window.number, new.number] : [window.number]))
+            // It opened next to the borrowed one.
+            session.lastInput = mac.uptime
+            let beside = mac.open(app, CGRect(x: window.frame.minX + 40, y: window.frame.minY + 40, width: 420, height: 300))
+            await mac.pass(4)
+            #expect(desk.windows(try await desk.rpc("windows", on: task)).contains(beside.number) == follow)
+            // Long after the agent did anything.
+            let users = mac.open(app, CGRect(x: 300, y: 300, width: 300, height: 200))
+            await mac.pass(1.5)
+            #expect(users.drawn.minX == 300)
+            #expect(own.drawn.minX == 700)
+            // The app may resize its window. It still goes back.
+            if follow { mac.place(new, CGRect(origin: new.frame.origin, size: CGSize(width: 520, height: 360))) }
+            await mac.pass(1.5)
+            #expect(try await desk.rpc("status", on: task)["state"] == "running")
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+            #expect(window.drawn == home)
+            #expect(new.drawn == (follow ? CGRect(x: 200, y: 150, width: 520, height: 360) : place))
+            if follow { #expect(mac.bounds(mac.mainDisplay).contains(beside.drawn)) }
+        }
+    }
+
     @Test func launchSaysWhichTaskItNeeds() async throws {
         try await FakeDesk.run { desk in
             let task = try await desk.rpc("open", ["task": "peer"].merging(area) { a, _ in a })

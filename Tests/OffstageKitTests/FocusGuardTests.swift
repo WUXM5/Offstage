@@ -81,8 +81,8 @@ struct FocusGuardTests {
         }
         _ = add(.borrow(1, getpid(), birth))
         #expect(service.focusRules.isEmpty)
-        // Only while input reaches it.
-        service.held[getpid()] = HeldApp(birth: birth, window: 1, until: .infinity)
+        // From `bind` until the task pauses or ends.
+        service.held[getpid()] = HeldApp(birth: birth, window: 1, task: nil)
         #expect(service.focusRules.processes == [getpid(): birth])
         service.held = [:]
 
