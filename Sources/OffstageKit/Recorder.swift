@@ -241,6 +241,7 @@ public final class Recorder {
     public func start(_ targets: [RecordTarget], _ o: RecordOptions) async throws -> RecordingInfo {
         var changes = true
         if targets.count == 1, case .screen = targets[0] { changes = false }
+        if changes { try await makeRoom() }
         return try await exclusive(displays: changes) { try await self.begin(targets, o) }
     }
 
@@ -251,7 +252,8 @@ public final class Recorder {
 
     /// 建一块常驻的虚拟屏。
     public func createScreen(width: Int, height: Int, by creator: ScreenCreator = .user, backdrop: Backdrop? = nil) async throws -> ScreenInfo {
-        try await exclusive(displays: true) {
+        if vacantDesktop(width: width, height: height) == nil { try await makeRoom() }
+        return try await exclusive(displays: true) {
             // 接一次屏，系统就多一份配颜色的活（见 DisplayLoad），所以有留着的先用
             let stage: Stage
             if let spare = self.vacantDesktop(width: width, height: height) {
@@ -915,13 +917,16 @@ public final class Recorder {
         }
     }
 
+    /// 等系统空下来再接屏，一直忙就不接。要在 exclusive 外面等：里面等的话，别的任务也跟着停。
+    func makeRoom() async throws {
+        if await DisplayLoad.hasRoom(within: 0) { return }
+        // 空着的先撤。屏少了，颜色服务才赶得上
+        if stages.contains(where: \.parked) { try await exclusive(displays: true) { try await self.disconnect(self.stages.filter(\.parked)) } }
+        guard await DisplayLoad.hasRoom() else { throw DesktopError("DISPLAY_OVERLOAD") }
+    }
+
     private func makeStage(width: Int, height: Int, temporary: Bool, isolatedTrial: Bool = false, agent: UUID? = nil) async throws -> Stage {
         let others = isolatedTrial ? DisplacedWindows([:]) : trackWindows()
-        if !(await DisplayLoad.hasRoom(within: 0)) {
-            // 空着的先撤。屏少了，颜色服务才赶得上
-            try await disconnect(stages.filter(\.parked))
-            guard await DisplayLoad.hasRoom() else { throw DesktopError("DISPLAY_OVERLOAD") }
-        }
         watchLoad()
         // 虚拟屏比画面高 80 点，留给它自己的菜单栏。小于 800 × 600 的屏 macOS 不给 2 倍画面。再小（640 × 400 以下）就不当桌面用，
         // 还会记住这块屏的身份，下次在同一个位置接正常大小的也上不了线（2026-12-24 虚拟机实测）

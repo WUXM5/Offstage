@@ -19,6 +19,8 @@ package final class DesktopService {
     var reach: ReachWatch?
     var lastTransition: DesktopValue?
     private var allocating = false
+    /// A request that waits until macOS can take another display. The tasks go on, and later requests wait behind it.
+    private var connecting = false
     /// While displays connect, disconnect or move, new commands wait. Those
     /// under way finish first.
     private var holds = 0
@@ -459,10 +461,13 @@ package final class DesktopService {
 
     private func open(_ cmd: DesktopRequest) async throws -> DesktopSession {
         // Displays connect one at a time. Later requests wait their turn.
-        while holding || queued > 0 {
-            try await Task.sleep(for: .milliseconds(100))
-            try cmd.validate(now: Date().timeIntervalSince1970)
+        func turn() async throws {
+            while holding || queued > 0 {
+                try await Task.sleep(for: .milliseconds(100))
+                try cmd.validate(now: Date().timeIntervalSince1970)
+            }
         }
+        repeat { try await turn(); if connecting { try await Task.sleep(for: .milliseconds(100)) } } while connecting
         guard !openIDs.contains(cmd.request) else { throw DesktopError("ALREADY_OPENED") }
         let args = cmd.args, id = UUID()
         let name = try cmd.taskName()
@@ -550,7 +555,14 @@ package final class DesktopService {
         try cmd.validate(now: Date().timeIntervalSince1970)
         let existing = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
         let opened = Date()
-        try requireIdleIfRequested(cmd, displayStays: loan != nil || recorder.hasSpare(width: width, height: height))
+        let stays = loan != nil || recorder.hasSpare(width: width, height: height)
+        try requireIdleIfRequested(cmd, displayStays: stays)
+        connecting = true
+        defer { connecting = false }
+        if !stays {
+            try await recorder.makeRoom()
+            try await turn()
+        }
         allocating = true
         defer { allocating = false }
         // Fill the list first. The calls compete with every app that is
