@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.10.1", month: 12, day: 25, items: [
+            .init(title: L("更轻，画面更清楚", "Lighter, with a clearer picture"),
+                  detail: L("看 Agent 干活时，画面里动的东西不再有重影，电脑的负担也小了。录任务录像时，Offstage 占用的处理器只有原来的三成左右。",
+                            "Things that move in the picture no longer leave a ghost, and watching an agent asks less of your Mac. While it records a task, Offstage uses about a third of the processor time it did.")),
+            .init(title: L("画面更干净", "A cleaner view"),
+                  detail: L("Agent 在操作时，画面外不再发蓝光，看名字旁边的蓝色指针就知道。画面里的背景也换成了虚拟屏自己的壁纸，默认和你的桌面一样。",
+                            "No more blue glow while an agent works. A blue pointer beside the name says so. The picture now also shows the display's own wallpaper, by default the same as your desktop.")),
+            .init(title: L("少了误提醒", "Fewer false warnings"),
+                  detail: L("只接了几块屏就提示「虚拟屏太多」的问题修好了，现在系统真忙不过来时才提醒。",
+                            "Offstage warned about too many displays with only a few connected. Now it does so only when macOS really can't keep up.")),
+        ]),
         ReleaseNote(version: "0.10.0", month: 12, day: 25, items: [
             .init(title: L("Agent 跑测试不再打扰你", "Tests no longer interrupt you"),
                   detail: L("Agent 用一条命令跑测试，打开的窗口都留在虚拟屏上，不抢你的前台和键盘。面板里能看到它在跑什么，也能随时结束。应用弹出的对话框，Agent 也能自己处理。",
