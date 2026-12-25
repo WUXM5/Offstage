@@ -38,7 +38,7 @@ A suite can mix these. Run the cases that fit on Offstage, send the rest to a VM
 
 ```bash
 offstage run npm run test:ui
-offstage run --task "Settings tests" -s 1400x1000 -- ./scripts/e2e.sh --headed
+offstage run --task "Settings tests" -- ./scripts/e2e.sh --headed
 ```
 
 Put `offstage run` in front of the command you would run anyway. Every window that the command or anything it starts opens goes to a virtual display, and none of them can take the user's front or keyboard. That holds for test runners, scripts that build an app and open it, `open`, several apps at once, and an app started again and again. You don't need the path of the binary, and the test needs no change. Output, input and exit code stay the command's own.
@@ -55,7 +55,7 @@ You start the process and control its window through a session.
 ```bash
 APP=/abs/path/to/the/real/binary   # the process that owns the window, not a wrapper script
 
-offstage desktop reserve --task "Settings tests" --executable "$APP" --width 1400 --height 1000 --ttl 300 --if-idle
+offstage desktop reserve --task "Settings tests" --executable "$APP" --ttl 300 --if-idle
 # {"ok": true, "session": RESERVATION, "workspace": {...}}
 offstage desktop acquire "$RESERVATION" --task "case 1" --executable "$APP"
 # {"ok": true, "session": SESSION, "workspace": {"bounds": …, "area": …, "appKitArea": …, "scale": 2}}
@@ -114,7 +114,7 @@ offstage desktop launch "$SESSION" --url http://localhost:3000
 
 ```bash
 offstage list --app Notes                                                # window ids
-offstage desktop open --task "Notes check" --window 34460 --width 1512 --height 982
+offstage desktop open --task "Notes check" --window 34460
 offstage desktop bind "$SESSION"
 ```
 
@@ -155,7 +155,7 @@ Offstage does not limit the number of displays, but macOS can only keep up with 
 
 The default lease is 90 seconds. Send `heartbeat` during waits. When it runs out, input pauses and `status` reports `HEARTBEAT_EXPIRED`. The app stays open for another 10 minutes. Run `resume` and read `windows` to continue. After that Offstage closes the app.
 
-After `close` the display stays connected for 10 minutes, unless the user chose otherwise, and the next task of the same size takes it. So close each task when it ends, and use the same `--width` and `--height` for related tasks.
+After `close` the display stays connected for 10 minutes, unless the user chose otherwise, and the next task of the same size takes it. So close each task when it ends, and leave the size out unless the test needs one. A new size needs another display, and each time one connects, the user's whole Mac stalls for a moment, usually a quarter of a second and sometimes a full one.
 
 If a window hides and returns, its old `target` is dead. Read `windows` again. Around a planned hide use `suspend-window` and then `rebind --window ID`, with `--previous OLD_ID` if the app made a new window. Wrap actions sent through another channel that may hide the window in `begin-action --target REF --may-hide` and `end-action --id REQUEST_ID`.
 
@@ -170,7 +170,7 @@ If a window hides and returns, its old `target` is dead. Read `windows` again. A
 | `SYSTEM_DRAG` | The app started a system drag and drop, which follows the real pointer. The task keeps running. Deliver the content another way, or test it in a VM |
 | `SESSION_NOT_FOUND` | The session ended or Offstage restarted. Check `recovery`, then open a new one |
 | `DISPLAY_CHANGED` | The task's display is gone. Close the session and open a new one |
-| `DISPLAY_OVERLOAD` | macOS cannot keep up with the displays. Close your own that you are done with, run `offstage screen remove spare`, take a free one, or wait for one. Do not retry in a loop |
+| `DISPLAY_OVERLOAD` | macOS cannot keep up with the displays. Close your own that you are done with, run `offstage screen remove spare`, take a free one, or wait for one. Do not retry in a loop. If it keeps coming back, ask the user to run `offstage screen clean`, which says how to clear the displays macOS still remembers |
 | `DISPLAY_BUDGET` | macOS did not connect another display. Close the ones you no longer need, then retry |
 | `UNSAFE_DIALOG` | A borrowed app opened a dialog on the user's screen. Ask the user to answer it, then `resume` |
 | `ON_DISPLAY` | The window to borrow is on a virtual display already. Move it back first |
