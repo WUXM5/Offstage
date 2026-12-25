@@ -32,7 +32,7 @@ if (installed) assert.equal(cli, "/Applications/Offstage.app/Contents/Helpers/of
 type Rect = { x: number; y: number; width: number; height: number };
 type Result = {
 	ok: boolean; code: string; session: string; generation: number; state: string; reason?: string; reservation: string;
-	area: Rect; display: number; windows: { target: string; window: number; frame: Rect }[];
+	area: Rect; display: number; windows: { target: string; window: number; dialog: boolean; frame: Rect }[]; controls: { control: string; role: string }[];
 	position: { x: number; y: number } | null; pressed: boolean; keysHeld: number; interruptions: number;
 	closed: boolean; reusable: boolean; cursor: boolean; pixelWidth: number; pixelHeight: number; sha256: string;
 	sessions: unknown[]; reservations: unknown[]; parked: unknown[]; pixels: number; pending: unknown[];
@@ -139,7 +139,8 @@ async function runCase(seat: Probe, batch: Result, round: number, scenario: "edi
 		}
 		await delay(150);
 		const done = await document(peer);
-		assert(!done.active && done.activations === 0 && done.unchanged);
+		// The first input made it active, without taking the front.
+		assert(done.active && done.activations === 1 && done.unchanged);
 		assert.equal(done.a.modified + done.modifiedKeys, 0);
 		assert.equal(done.keys, done.keyUps);
 		assert.equal(done.a.downs, 1);
@@ -196,16 +197,21 @@ async function testDialogs() {
 				assert.equal(rpc("status", task.session).state, "running", kind);
 				await peer.ask("fillDialog");
 			}
+			// The agent answers it. A sheet belongs to its window, any other dialog is a window of its own.
 			let state = rpc("status", task.session);
-			for (let i = 0; i < 40 && state.state === "running"; i++) {
+			for (let i = 0; i < 40 && kind !== "sheet" && !state.windows.some((w) => w.dialog); i++) {
 				await delay(100);
 				state = rpc("status", task.session);
 			}
-			assert.equal(state.state, "paused", kind);
-			assert.equal(state.reason, "UNSAFE_DIALOG", kind);
-			rpc("key", task.session, { target: windows[0].target, code: 0 }, "CONTROL_REVOKED");
-			assert.equal((await document(peer)).keys, 0);
-			log("blocked", { kind, reason: state.reason });
+			assert.equal(state.state, "running", kind);
+			const target = kind === "sheet" ? windows[0] : state.windows.find((w) => w.dialog);
+			assert(target, kind + " has no target");
+			const { controls } = rpc("controls", task.session, { target: target.target });
+			const button = controls.find((c) => c.role === "AXButton");
+			assert(button, kind + " has no button");
+			rpc("press", task.session, { target: target.target, control: button.control });
+			assert.equal(rpc("status", task.session).state, "running", kind);
+			log("answered", { kind });
 		} finally { await peer.close(); }
 		assert(rpc("close", task.session).closed);
 	}

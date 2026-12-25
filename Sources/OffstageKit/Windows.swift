@@ -57,6 +57,17 @@ public enum Windows {
         return windowID?(window, &id) == .success ? Int(id) : 0
     }
 
+    /// Whether an element is in this window. A sheet, a popover and the content of an open panel have numbers of their own.
+    static func belongs(_ element: AXUIElement, to number: Int) -> Bool {
+        var next: AXUIElement? = element
+        for _ in 0..<20 {
+            guard let e = next else { return false }
+            if id(of: e) == number { return true }
+            next = AX.value(e, kAXParentAttribute)
+        }
+        return false
+    }
+
     /// 窗口在某个桌面上：看得见的、收在程序坞里的、在别的桌面或全屏空间里的都是。
     /// 应用自己藏起来不显示的窗口不在任何桌面上（ego lite 给每个空间都留着这样一份，2026-12-06 实测）。
     static func onSomeDesktop(_ id: Int) -> Bool {
@@ -156,8 +167,9 @@ public enum Windows {
     }
 
     /// 只比对建屏前后仍在显示的应用窗口，不唤醒最小化和其他桌面的窗口。
-    static func visibleWindows() -> [Int: VisibleWindow] {
-        visibleWindowSnapshot() ?? [:]
+    /// A modal dialog is above the normal layer while its app is active.
+    static func visibleWindows(dialogs: Bool = false) -> [Int: VisibleWindow] {
+        visibleWindowSnapshot(includingPanels: dialogs) ?? [:]
     }
 
     /// A reservation can only be reused after a successful window census.
@@ -184,17 +196,57 @@ public enum Windows {
     }
 
     public static func surface(_ id: Int) -> Surface? {
-        guard let row = (CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(id)) as? [[String: Any]])?.first,
+        // Unlike the window list, a description also covers windows that are not on screen.
+        var number = UnsafeRawPointer(bitPattern: UInt(id))
+        guard let list = CFArrayCreate(nil, &number, 1, nil), let row = (CGWindowListCreateDescriptionFromArray(list) as? [[String: Any]])?.first,
               let pid = row[kCGWindowOwnerPID as String] as? pid_t, let data = row[kCGWindowBounds as String] as? NSDictionary,
               let frame = CGRect(dictionaryRepresentation: data) else { return nil }
         return Surface(id: id, pid: pid, frame: frame, layer: row[kCGWindowLayer as String] as? Int ?? 0)
+    }
+
+    /// Since macOS 26 a dialog shows as a second window around it, with room for its shadow. Only that one is on screen,
+    /// while Accessibility and events only know the dialog itself (27.2, 2026-12-25). This finds the dialog of such a window.
+    @MainActor static func content(of id: Int, _ row: VisibleWindow) -> Surface? {
+        let now = ProcessInfo.processInfo.systemUptime
+        var known = glass[id] ?? Glass()
+        // While a window animates in, its frame does not fit yet. The list of all windows takes some 30 ms, so look a few times only.
+        if known.number == nil, known.tries < 6, now - known.checked > 0.4 {
+            known.checked = now
+            known.tries += 1
+            let rows = CGWindowListCopyWindowInfo([.optionAll], 0) as? [[String: Any]] ?? []
+            for other in rows where other[kCGWindowOwnerPID as String] as? pid_t == row.pid && other[kCGWindowIsOnscreen as String] as? Bool != true {
+                guard let data = other[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: data),
+                      let number = other[kCGWindowNumber as String] as? Int, number != id, !frame.isEmpty,
+                      frame.width < row.frame.width, frame.height < row.frame.height,
+                      abs(frame.midX - row.frame.midX) <= 1, abs(frame.midY - row.frame.midY) <= 1 else { continue }
+                known.number = number
+            }
+            if glass.count > 1000 { glass.removeAll() }
+            glass[id] = known
+        }
+        guard let inner = known.number.flatMap(surface), inner.pid == row.pid else { return nil }
+        return Surface(id: inner.id, pid: row.pid, frame: inner.frame, layer: row.layer)
+    }
+    private struct Glass {
+        var number: Int?
+        var checked: TimeInterval = 0
+        var tries = 0
+    }
+    @MainActor private static var glass: [Int: Glass] = [:]
+
+    /// A window in this list, or the dialog that the window `surface` shows.
+    @MainActor static func shown(_ number: Int, as surface: Int?, in rows: [Int: VisibleWindow]) -> VisibleWindow? {
+        guard let surface else { return rows[number] }
+        guard let row = rows[surface], let inner = content(of: surface, row), inner.id == number else { return nil }
+        return VisibleWindow(pid: row.pid, frame: inner.frame, layer: row.layer)
     }
 
     /// 真鼠标点在这里会落到哪扇窗，菜单、弹出层和对话框也算。坐标以主屏左上角为原点。
     @MainActor public static func at(_ p: CGPoint) -> Surface? {
         guard let top = NSScreen.screens.first?.frame.height else { return nil }
         let id = NSWindow.windowNumber(at: NSPoint(x: p.x, y: top - p.y), belowWindowWithWindowNumber: 0)
-        return id > 0 ? surface(id) : nil
+        guard id > 0, let found = surface(id) else { return nil }
+        return content(of: id, VisibleWindow(pid: found.pid, frame: found.frame, layer: found.layer)) ?? found
     }
 
     /// 按键进应用的当前窗口，不看事件上写的窗口号（2026-12-24 虚拟机实测，写着虚拟屏那扇窗，⌘W 关掉的是主屏那扇）。
@@ -225,7 +277,7 @@ public enum Windows {
         guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] else { return [:] }
         var out: [Int: VisibleWindow] = [:]
         for row in rows {
-            guard let id = row[kCGWindowNumber as String] as? Int, id != target.number else { break }
+            guard let id = row[kCGWindowNumber as String] as? Int, id != target.surface ?? target.number else { break }
             guard row[kCGWindowOwnerPID as String] as? pid_t == target.pid, !bound.contains(id),
                   (row[kCGWindowAlpha as String] as? Double ?? 1) > 0, let data = row[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: data), !frame.isEmpty, !SharingIndicator.fits(frame.size) else { continue }

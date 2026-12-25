@@ -84,6 +84,9 @@ extension DesktopSession {
         var outside = Set<Int>()
         var escaped: (Int, Windows.VisibleWindow)?
         for (id, row) in rows where !holds(row.frame, layer: row.layer) && owns(row.pid) {
+            let dialog = Windows.content(of: id, row)
+            // Only its shadow reaches past the edge.
+            if let dialog, reach.contains(dialog.frame) { continue }
             outside.insert(id)
             // An ordinary launch places its own windows during a scan.
             if !dedicated && scanning { continue }
@@ -92,7 +95,7 @@ extension DesktopSession {
             let app = AXUIElementCreateApplication(row.pid)
             AXUIElementSetMessagingTimeout(app, 0.25)
             // A window can be on screen a moment before Accessibility lists it.
-            guard let window = AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self)?.first(where: { Windows.id(of: $0) == id })
+            guard let window = AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self)?.first(where: { Windows.id(of: $0) == dialog?.id ?? id })
             else { continue }
             // WindowServer reports a scaled frame while a window animates in.
             guard let frame = AX.frame(window), !reach.contains(frame) else { continue }
@@ -210,7 +213,7 @@ extension DesktopService {
         guard let rows = snapshot ?? Windows.visibleWindowSnapshot(includingPanels: true) else { throw DesktopError("WINDOW_CENSUS_FAILED") }
         try s.checkBoundary(rows)
         guard s.dedicated, s.gate.phase == .running, s.gate.pending == nil, !s.scanning else { return }
-        let missing = s.targets.values.filter { rows[$0.number] == nil }
+        let missing = s.targets.values.filter { Windows.shown($0.number, as: $0.surface, in: rows) == nil }
         if !missing.isEmpty {
             for target in missing { try s.suspend(target, explicit: false) }
             try store.save(s.journal)

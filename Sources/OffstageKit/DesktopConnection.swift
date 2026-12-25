@@ -84,7 +84,14 @@ extension DesktopService {
     }
 
     func launchApp(_ cmd: DesktopRequest, _ s: DesktopSession, url: URL) async throws -> (NSRunningApplication, ProcessBirth) {
-        guard cmd.args.isEmpty || s.adapter == .chrome else { throw DesktopError("INVALID_ARGUMENT") }
+        let arguments = try cmd.args.strings("arg")
+        let environment = try cmd.args.strings("env").reduce(into: [String: String]()) { out, item in
+            guard let at = item.firstIndex(of: "="), at != item.startIndex else { throw DesktopError("INVALID_ARGUMENT") }
+            out[String(item[..<at])] = String(item[item.index(after: at)...])
+        }
+        // A strict launch depends on arguments of its own.
+        guard s.adapter == .ordinary ? cmd.args.keys.allSatisfy({ ["arg", "env"].contains($0) }) : arguments.isEmpty && environment.isEmpty,
+              cmd.args.isEmpty || s.adapter != .hidden else { throw DesktopError("INVALID_ARGUMENT") }
         if s.adapter != .ordinary {
             guard DesktopAdapter.supported(url) == s.adapter, let pinned = s.executable,
                   try DesktopPeerIdentity(pinned.url) == pinned else { throw DesktopError("INSTANCE_MISMATCH") }
@@ -126,6 +133,8 @@ extension DesktopService {
             config.hides = s.adapter == .hidden
             config.addsToRecentItems = false
             config.allowsRunningApplicationSubstitution = false
+            config.arguments = arguments
+            config.environment = environment
             app = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
         }
         let pid = app.processIdentifier

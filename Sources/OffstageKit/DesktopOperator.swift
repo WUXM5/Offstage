@@ -14,7 +14,13 @@ package struct TaskProgress: Equatable, Sendable {
 
 /// Read-only projection for the local operator. No credentials or AX handles.
 package struct DesktopOverview: Identifiable, Equatable {
+    /// A reserved display keeps its id from one test to the next.
     package let id: String
+    /// nil while a reserved display waits for its next test.
+    let session: UUID?
+    /// A command under `offstage run`. It can be watched and ended, but not paused or taken over.
+    package let command: Bool
+    package var waiting: Bool { session == nil }
     package let screen: String
     package let name: String
     package let opened: Date
@@ -44,14 +50,20 @@ extension DesktopService {
         // 有两扇以上才要排前后。只查一次：每个任务各查一遍的话，几十个任务时主线程会一直卡着
         let order = shown.contains { $0.targets.count > 1 } ? (CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],0) as? [[String:Any]])?
             .compactMap { $0[kCGWindowNumber as String] as? Int } ?? [] : []
-        return shown.sorted { $0.opened < $1.opened }.map { s in
-            let targets = s.targets.values.sorted { (order.firstIndex(of:$0.number) ?? Int.max) < (order.firstIndex(of:$1.number) ?? Int.max) }
+        let waiting = reservations.values.filter { $0.child == nil && !$0.closing }.map(\.base)
+        func opened(_ s: DesktopSession) -> Date { s.reservation.flatMap { reservations[$0]?.base.opened } ?? s.opened }
+        return (shown + waiting).sorted { opened($0) < opened($1) }.map { s in
+            let waits = sessions[s.id] == nil
+            func place(_ target: DesktopTarget) -> Int { order.firstIndex(of: target.surface ?? target.number) ?? Int.max }
+            let targets = s.targets.values.sorted { place($0) < place($1) }
             let windows = targets.map { target in
                 DesktopWindow(id:target.number,pid:target.pid,title:target.title.isEmpty ? "#\(target.number)" : target.title,
                     frame:target.frame.offsetBy(dx:-s.initialArea.minX,dy:-s.initialArea.minY),resizable:false)
             }
-            return DesktopOverview(id:s.id.uuidString,screen:s.screen,name:s.task,opened:s.opened,progress:s.progress,application:s.app?.localizedName ?? "",
-                phase:s.gate.phase.rawValue,generation:s.gate.generation,
+            var command = false
+            if case .run = s.scope { command = true }
+            return DesktopOverview(id:(s.reservation ?? s.id).uuidString,session:waits ? nil : s.id,command:command,screen:s.screen,name:s.task,opened:s.opened,progress:s.progress,application:s.app?.localizedName ?? "",
+                phase:waits ? "waiting" : s.gate.phase.rawValue,generation:s.gate.generation,
                 layout:DesktopLayout(area:s.initialArea,windows:windows,temporary:true,arrangement:nil),
                 point:s.device?.position,lastAction:s.lastAction,reason:s.gate.reason,
                 inFlight:s.gate.pending != nil || s.gate.external != nil,
@@ -60,30 +72,34 @@ extension DesktopService {
     }
 
     private func current(_ snapshot: DesktopOverview) throws -> DesktopSession {
-        guard let key = UUID(uuidString:snapshot.id), let s = sessions[key], s.endedAt == nil,
+        guard let key = snapshot.session, let s = sessions[key], s.endedAt == nil,
               s.gate.generation == snapshot.generation else { throw DesktopError("CONTROL_REVOKED") }
         return s
     }
 
     /// The monitor includes exactly the windows for which this session has a
-    /// verified binding, and the menus they opened. Never fall back to a whole-screen filter.
-    /// A filter on the app would mark its windows on the user's screen as shared too.
+    /// verified binding, and the menus they opened. A filter on the app would mark its windows on the user's screen as shared too.
+    /// Without a binding, as with a command or a test that has not attached yet, it shows the display. That holds nothing of the user's.
     package func monitor(_ snapshot: DesktopOverview, with menus: Set<Int> = []) async throws -> PreviewSource {
-        let s = try current(snapshot)
+        guard let s = try snapshot.waiting ? UUID(uuidString: snapshot.id).flatMap({ reservations[$0]?.base }) : current(snapshot)
+        else { throw DesktopError("CONTROL_REVOKED") }
         let content = try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
         try s.displayCheck(recorder)
-        guard let display = content.displays.first(where: { $0.displayID == s.display }),
-              !snapshot.layout.windows.isEmpty, s.endedAt == nil else { throw DesktopError("DISPLAY_CHANGED") }
+        guard let display = content.displays.first(where: { $0.displayID == s.display }), s.endedAt == nil else { throw DesktopError("DISPLAY_CHANGED") }
+        let corner = CGDisplayBounds(s.display).origin
+        if snapshot.layout.windows.isEmpty {
+            return PreviewSource(filter: SCContentFilter(display: display, excludingWindows: []),
+                                 rect: s.initialArea.offsetBy(dx: -corner.x, dy: -corner.y), size: s.initialArea.size, showsCursor: false)
+        }
         let windows = try snapshot.layout.windows.map { item -> SCWindow in
             guard let target = s.targets[item.id], item.pid == target.pid,
-                  let found = content.windows.first(where: { Int($0.windowID) == item.id && $0.owningApplication?.processID == item.pid }),
-                  found.frame == target.frame else { throw DesktopError("STALE_TARGET") }
+                  let found = content.windows.first(where: { Int($0.windowID) == target.picture.number && $0.owningApplication?.processID == item.pid }),
+                  found.frame == target.picture.frame else { throw DesktopError("STALE_TARGET") }
             try target.check(s.reach,background:false)
             return found
         }
         let filter = SCContentFilter(display:display,including:windows + content.windows.filter { menus.contains(Int($0.windowID)) })
-        let origin = CGDisplayBounds(s.display).origin
-        return PreviewSource(filter:filter,rect:s.initialArea.offsetBy(dx:-origin.x,dy:-origin.y),size:s.initialArea.size,showsCursor:false)
+        return PreviewSource(filter:filter,rect:s.initialArea.offsetBy(dx:-corner.x,dy:-corner.y),size:s.initialArea.size,showsCursor:false)
     }
 
     package func menus(_ snapshot: DesktopOverview) -> Set<Int> {
@@ -101,6 +117,11 @@ extension DesktopService {
 
     @discardableResult
     package func operate(_ action: OperatorAction, on item: DesktopOverview, window: Int? = nil) async throws -> String? {
+        if item.waiting {
+            guard action == .stop, let reservation = UUID(uuidString: item.id).flatMap({ reservations[$0] }) else { throw DesktopError("CONTROL_REVOKED") }
+            _ = try await closeReservation(reservation)
+            return nil
+        }
         var s = try current(item)
         if action == .handBack { try await steady(s) }
         else if action == .takeOver { _ = await waitUntil(20) { !self.holding } }
@@ -167,7 +188,8 @@ extension DesktopService {
             if s.manualWindow != window {
                 guard s.device?.pressed != true, s.device?.keysHeld ?? 0 == 0 else { throw DesktopError("INVALID_SEQUENCE") }
                 s.releaseInput()
-                s.device = try VirtualInput(recorder:recorder,screen:s.screen,pid:target.pid,window:window)
+                s.device = try VirtualInput(recorder:recorder,screen:s.screen,pid:target.pid,window:window,element:target.element,surface:target.surface,
+                                            tasks:{ [weak s] in Set(s?.targets.values.map { $0.surface ?? $0.number } ?? []) })
                 s.pointerTarget = target.ref
                 s.manualWindow = window
             }

@@ -136,7 +136,7 @@ extension DesktopService {
         try s.checkBoundary()
         guard let list = AX.value(root, kAXWindowsAttribute, as: [AXUIElement].self) else {
             if s.dedicated, let rows = Windows.visibleWindowSnapshot(includingPanels: true),
-               !s.targets.keys.contains(where: { rows[$0] != nil }) {
+               !s.targets.values.contains(where: { rows[$0.surface ?? $0.number] != nil }) {
                 for target in Array(s.targets.values) { try s.suspend(target, explicit: false) }
                 s.unsettled = nil
                 return
@@ -151,22 +151,28 @@ extension DesktopService {
             guard id > 0, Windows.pid(of: el) == pid else { return nil }
             return ScannedWindow(id: id, element: el, normal: Windows.isNormal(el))
         }
-        guard let visible = Windows.visibleWindowSnapshot(includingPanels: true) else { throw DesktopError("WINDOW_CENSUS_FAILED") }
+        guard var visible = Windows.visibleWindowSnapshot(includingPanels: true) else { throw DesktopError("WINDOW_CENSUS_FAILED") }
         try s.checkBoundary(visible)
-        try checkDialogs(windows, visible: visible, pid: pid, session: s, since: start)
+        var surfaces: [Int: Int] = [:]
+        for (id, row) in visible where row.pid == pid && !windows.contains(where: { $0.id == id }) {
+            guard let dialog = Windows.content(of: id, row), windows.contains(where: { $0.id == dialog.id }) else { continue }
+            surfaces[dialog.id] = id
+            visible[dialog.id] = .init(pid: pid, frame: dialog.frame, layer: row.layer)
+        }
+        let dialogs = try dialogs(windows, visible: visible, pid: pid, session: s, since: start)
         let gated = s.dedicated
         if gated {
             // orderOut may remove the AX window while WindowServer still
             // draws the closing animation. No input is safe in either gap.
             for target in Array(s.targets.values) where visible[target.number] == nil ||
-                !windows.contains(where: { $0.id == target.number && $0.normal && CFEqual(target.element, $0.element) }) ||
+                !windows.contains(where: { $0.id == target.number && ($0.normal || dialogs.contains($0.id)) && CFEqual(target.element, $0.element) }) ||
                 AX.isMinimized(target.element) {
                 try s.suspend(target, explicit: false)
                 onChange?()
             }
         }
         var candidates: [(Int, AXUIElement)] = []
-        for window in windows where window.normal {
+        for window in windows where window.normal || dialogs.contains(window.id) {
             let id = window.id, el = window.element
             if s.strays.contains(id) { continue }
             if let target = s.targets[id] {
@@ -193,10 +199,12 @@ extension DesktopService {
                 }
                 guard !AX.isMinimized(el), visible[id]?.pid == pid else { continue }
             } else {
-                let initialLaunch = ownedLaunch(s) && s.targets.isEmpty && s.suspended.isEmpty && s.gate.pending != nil
-                guard selected == id || (selected == nil && (s.follow || initialLaunch)) else { continue }
+                let known = Array(s.targets.values) + Array(s.suspended.values)
+                // An app can ask something before its first window opens.
+                let initialLaunch = ownedLaunch(s) && known.allSatisfy(\.dialog) && (s.gate.pending != nil || !known.isEmpty)
+                guard selected == id || (selected == nil && (s.follow || initialLaunch || dialogs.contains(id))) else { continue }
             }
-            if let filter = s.titleFilter, !AX.title(el).contains(filter) { continue }
+            if let filter = s.titleFilter, !dialogs.contains(id), !AX.title(el).contains(filter) { continue }
             if gated && AX.isMinimized(el) { continue }
             if !AX.isMinimized(el) && visible[id]?.pid != pid { continue }
             candidates.append((id, el))
@@ -211,7 +219,7 @@ extension DesktopService {
             onChange?()
         }
         s.unsettled = nil
-        if !s.follow && candidates.count > 1 { throw DesktopError("TARGET_AMBIGUOUS") }
+        if !s.follow && candidates.filter({ !dialogs.contains($0.0) }).count > 1 { throw DesktopError("TARGET_AMBIGUOUS") }
         for (id, el) in candidates {
             try s.gate.check(epoch)
             guard !FrontProcess.holdsFront(pid), ProcessBirth(pid) == birth, Windows.id(of: el) == id,
@@ -239,27 +247,52 @@ extension DesktopService {
                 if minimized { AX.set(el, kAXMinimizedAttribute, kCFBooleanFalse) }
                 AX.arrange(el, from: original, to: frame, resizable: false)
             }
+            var moves = frame != original || minimized
+            // macOS puts an alert of a background app in the corner of the display, with its shadow on the next one.
+            // The shadow takes 75 points on each side (27.2). It is still growing now.
+            if !moves, surfaces[id] != nil, !s.reach.contains(original.insetBy(dx: -75, dy: -75)), AX.settable(el, kAXPositionAttribute) {
+                frame.origin = CGPoint(x: floor(area.midX - frame.width / 2), y: floor(area.midY - frame.height / 2))
+                AX.arrange(el, from: original, to: frame, resizable: false)
+                moves = true
+            }
             // AppKit can report the final rect while WindowServer still animates
             // the border. Wait for consecutive exact matches, never widen the hit box.
-            let limit = now + 2.5
-            var stableSince: TimeInterval?
+            // The app may still move or resize a window that it opened by itself, for as long as it likes.
+            // Follow that for a moment, then look again with the next scan. Input waits for a scan to end.
+            // A dialog can take seconds to appear on a busy Mac.
+            let waits = moves && !dialogs.contains(id) || selected == id || s.targets.isEmpty
+            let limit = now + (waits ? 2.5 : 0.8)
+            var stableSince: TimeInterval?, settled = true, drawn: CGRect?
             while true {
                 try s.gate.check(epoch)
                 try s.checkBoundary()
                 guard ProcessBirth(pid) == birth, Windows.id(of:el) == id, !FrontProcess.holdsFront(pid) else {
                     throw DesktopError("STALE_TARGET")
                 }
-                if AX.frame(el) == frame, let cg = Windows.visibleWindows()[id], cg.pid == pid, cg.frame == frame {
+                let rows = Windows.visibleWindows(dialogs: dialogs.contains(id))
+                let shown = Windows.shown(id, as: surfaces[id], in: rows), reported = AX.frame(el)
+                let last = drawn
+                drawn = rows[surfaces[id] ?? id]?.frame
+                if reported == frame, let shown, shown.pid == pid, shown.frame == frame, drawn == last {
                     if let start = stableSince {
                         if now - start >= 0.30 { break }
                     } else { stableSince = now }
-                } else { stableSince = nil }
-                guard now < limit else { throw DesktopError("PLACEMENT_FAILED") }
+                } else {
+                    stableSince = nil
+                    if !moves, let reported, s.reach.contains(reported) { frame = reported }
+                }
+                guard now < limit else {
+                    guard waits else { settled = false; break }
+                    windowLog.error("PLACEMENT_FAILED window=\(id) reported=\(String(describing: reported), privacy: .public) shown=\(String(describing: shown?.frame), privacy: .public) wanted=\(String(describing: frame), privacy: .public)")
+                    throw DesktopError("PLACEMENT_FAILED")
+                }
                 try await Task.sleep(for:.milliseconds(45))
             }
+            guard settled else { s.dirty = true; continue }
             try s.displayCheck(recorder)
             let target = DesktopTarget(element: el, number: id, pid: pid, birth: birth,
-                placement: original == frame ? "inside" : "moved", frame: frame)
+                placement: moves ? "moved" : "inside", frame: frame, dialog: dialogs.contains(id),
+                surface: surfaces[id])
             try target.check(s.reach)
             s.changeLayout()
             s.targets[id] = target
@@ -275,11 +308,15 @@ extension DesktopService {
         return false
     }
 
-    private func checkDialogs(_ windows: [ScannedWindow], visible: [Int: Windows.VisibleWindow],
-                              pid: pid_t, session s: DesktopSession, since start: TimeInterval) throws {
-        // Before the first window is bound there are no targets yet.
-        let frames = windows.filter(\.normal).compactMap { visible[$0.id]?.frame }
-        for window in windows {
+    /// Dialogs that are windows of their own. The agent answers them like any other window of its task.
+    /// A sheet belongs to the window it is attached to.
+    /// A borrowed app belongs to the user, and so do its dialogs. They open on the user's screen, so control pauses.
+    private func dialogs(_ windows: [ScannedWindow], visible: [Int: Windows.VisibleWindow],
+                         pid: pid_t, session s: DesktopSession, since start: TimeInterval) throws -> Set<Int> {
+        var found = Set<Int>()
+        for window in windows where s.targets[window.id]?.dialog != false {
+            // Before the first window is bound there are no targets yet.
+            let frames = windows.filter { $0.id != window.id }.compactMap { visible[$0.id]?.frame }
             let id = window.id, el = window.element
             let modal = AX.value(el, kAXModalAttribute, as: Bool.self)
             let children = modal == true ? [] : AX.children(el)
@@ -289,8 +326,6 @@ extension DesktopService {
             var sharingButton = false
             if modal == true {
                 cause = "AXModal"
-            } else if children.contains(where: { AX.role($0) == kAXSheetRole }) {
-                cause = "AXSheet"
             } else if !window.normal, let row = visible[id],
                       AX.value(el, kAXSubroleAttribute, as: String.self) == kAXDialogSubrole {
                 if row.pid == pid, s.targets[id] == nil, AX.role(el) == kAXWindowRole {
@@ -304,6 +339,10 @@ extension DesktopService {
                 }
                 cause = "AXDialog"
             } else { continue }
+            guard case .borrow = s.scope else {
+                if visible[id]?.pid == pid { found.insert(id) }
+                continue
+            }
 
             // Structural diagnostics only. Titles, field values and session credentials stay private.
             let role = AX.role(el)
@@ -324,6 +363,7 @@ extension DesktopService {
                 """)
             throw DesktopError("UNSAFE_DIALOG")
         }
+        return found
     }
 
     private func restore(_ item: ReturnPoint) async throws {
@@ -358,6 +398,13 @@ extension DesktopService {
             left = left.filter { NSRunningApplication(processIdentifier: $0.key) != nil }
         }
         let names = left.keys.compactMap { NSRunningApplication(processIdentifier: $0)?.localizedName }
+        await end(left)
+        return names.map(DesktopValue.string)
+    }
+
+    /// Ask them to quit, then make them.
+    private func end(_ processes: [pid_t: ProcessBirth]) async {
+        var left = processes
         func gone() -> Bool {
             left = left.filter { ProcessBirth($0.key) == $0.value }
             return left.isEmpty
@@ -367,7 +414,16 @@ extension DesktopService {
             for pid in left.keys { kill(pid, SIGKILL) }
             _ = await waitUntil(2) { gone() }
         }
-        return names.map(DesktopValue.string)
+    }
+
+    /// The user chose to quit although apps of these tasks are open. A borrowed app is the user's own and stays.
+    func endApps(of sessions: [DesktopSession]) async {
+        var processes: [pid_t: ProcessBirth] = [:]
+        for s in sessions where s.owned {
+            if let pid = s.scopePID ?? s.pendingPID ?? s.browser?.pid { processes[pid] = s.process }
+            processes.merge(s.children) { a, _ in a }
+        }
+        await end(processes)
     }
 
     func close(_ s: DesktopSession, finished: Bool = false) async throws -> DesktopFields {

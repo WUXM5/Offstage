@@ -70,11 +70,21 @@ package final class VirtualInput {
         case move(CGPoint), down, up, keyDown(CGKeyCode), keyUp(CGKeyCode), scroll(Int32, Int32), text(String)
     }
 
+    /// A window in front of the bound one.
+    struct Cover: Equatable {
+        let frame: CGRect
+        /// Its number, when it is a menu, a popover or a sheet of the same app. Those take what lands on them, as with a real mouse.
+        var window: Int?
+    }
+
     struct Observation {
         let frame: CGRect
         let frontmost: Bool
         let focused: () -> Bool
-        let obstruction: [CGRect]
+        /// Front to back.
+        let covers: [Cover]
+        /// Whether macOS sends a click at this point to the bound window. A window in front can let it through.
+        var falls: (CGPoint) -> Bool = { _ in false }
         /// macOS covers every screen while an app runs a drag and drop session.
         var systemDrag = false
     }
@@ -83,9 +93,9 @@ package final class VirtualInput {
     enum Life { case open, windowClosed, exited }
 
     enum Delivery: Equatable {
-        case pointer(CGEventType, CGPoint, Manner = Manner())
+        case pointer(CGEventType, CGPoint, Manner = Manner(), into: Cover? = nil)
         case key(CGKeyCode, Bool, CGEventFlags = [])
-        case scroll(CGPoint, Int32, Int32, Manner = Manner())
+        case scroll(CGPoint, Int32, Int32, Manner = Manner(), into: Cover? = nil)
         case unicode(String, Bool)
     }
 
@@ -99,6 +109,8 @@ package final class VirtualInput {
     private let send: (Delivery) throws -> Void
     private var heldKeys: [CGKeyCode] = []
     private var held = Manner()
+    /// The menu or sheet that took the press.
+    private var taker: Cover?
     private var releaseConfirmed = true
     package private(set) var position: CGPoint?
     package private(set) var pressed = false
@@ -117,12 +129,14 @@ package final class VirtualInput {
 
     /// Bind by an exact window number on a specific live Offstage screen. The caller owns
     /// the target process. Frame drift invalidates the binding, even at the same size.
-    package convenience init(recorder: Recorder, screen: String, pid: pid_t, window: Int) throws {
+    /// tasks are the windows of the session, which have targets of their own.
+    package convenience init(recorder: Recorder, screen: String, pid: pid_t, window: Int, element: AXUIElement? = nil, surface: Int? = nil,
+                             tasks: @escaping @MainActor () -> Set<Int> = { [] }) throws {
         let display = try recorder.managedDisplay(screen)
         guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else { throw Refusal.unsupported }
         guard pid > 0, window > 0, let process = NSRunningApplication(processIdentifier: pid),
               let started = ProcessBirth(pid),
-              let handle = try? Windows.find(WindowQuery(id: window)), Windows.pid(of: handle) == pid,
+              let handle = try? element ?? Windows.find(WindowQuery(id: window)), Windows.pid(of: handle) == pid,
               let frame = AX.frame(handle) else { throw Refusal.staleTarget }
         guard WindowEvent.supportsLocalPoint, let source = CGEventSource(stateID: .privateState) else {
             throw Refusal.unsupported
@@ -137,33 +151,37 @@ package final class VirtualInput {
                   !process.isTerminated, ProcessBirth(pid) == started,
                   let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0)
                     as? [[String: Any]],
-                  let index = rows.firstIndex(where: { $0[kCGWindowNumber as String] as? Int == window }),
+                  let index = rows.firstIndex(where: { $0[kCGWindowNumber as String] as? Int == surface ?? window }),
                   rows[index][kCGWindowOwnerPID as String] as? pid_t == pid,
                   let bounds = rows[index][kCGWindowBounds as String] as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: bounds),
+                  let outer = CGRect(dictionaryRepresentation: bounds),
+                  let rect = surface == nil ? outer : Windows.content(of: surface!, .init(pid: pid, frame: outer))?.frame,
                   // An app that follows the pointer reports its size late. WindowServer has what is on screen.
                   pressed || Windows.id(of: handle) == window && AX.frame(handle) == rect else { throw Refusal.staleTarget }
             latest = rect
             let systemDrag = rows[..<index].contains { $0[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.draggingWindow)) }
-            let above = rows[..<index].compactMap { row -> CGRect? in
+            let tasks = tasks()
+            let above = rows[..<index].compactMap { row -> Cover? in
                 guard let bounds = row[kCGWindowBounds as String] as? NSDictionary,
-                      let r = CGRect(dictionaryRepresentation: bounds),
-                      r.intersects(rect), (row[kCGWindowAlpha as String] as? Double) != 0 else { return nil }
-                return r
+                      let r = CGRect(dictionaryRepresentation: bounds), (row[kCGWindowAlpha as String] as? Double) != 0,
+                      let id = row[kCGWindowNumber as String] as? Int else { return nil }
+                let own = row[kCGWindowOwnerPID as String] as? pid_t == pid && !tasks.contains(id) && !SharingIndicator.fits(r.size)
+                if own, let inner = Windows.content(of: id, .init(pid: pid, frame: r)) { return Cover(frame: inner.frame, window: inner.id) }
+                return own || r.intersects(rect) ? Cover(frame: r, window: own ? id : nil) : nil
             }
             return Observation(frame: rect, frontmost: FrontProcess.holdsFront(pid),
-                               focused: { AX.value(app, kAXFocusedWindowAttribute, as: AXUIElement.self).map { Windows.id(of: $0) == window } == true },
-                               obstruction: above, systemDrag: systemDrag)
+                               focused: { AX.value(app, kAXFocusedWindowAttribute, as: AXUIElement.self).map { Windows.belongs($0, to: window) } == true },
+                               covers: above, falls: { Windows.at($0)?.id == window }, systemDrag: systemDrag)
         }, life: {
             guard !process.isTerminated, ProcessBirth(pid) == started else { return .exited }
-            return Windows.visibleWindows()[window]?.pid == pid ? .open : .windowClosed
+            return Windows.visibleWindows(dialogs: true)[surface ?? window]?.pid == pid ? .open : .windowClosed
         }, send: { delivery in
             let event: CGEvent
-            var point: CGPoint?
+            var point: CGPoint?, receiver: Cover?
             // The real user's held modifiers must never turn a trial key into a shortcut.
             var flags: CGEventFlags = []
             switch delivery {
-            case let .pointer(kind, at, manner):
+            case let .pointer(kind, at, manner, into):
                 let button: CGMouseButton = manner.button == .left ? .left : manner.button == .right ? .right : .center
                 guard let e = CGEvent(mouseEventSource: source, mouseType: kind,
                                       mouseCursorPosition: at, mouseButton: button) else { throw Refusal.unsupported }
@@ -171,7 +189,8 @@ package final class VirtualInput {
                 flags = manner.modifiers
                 event = e
                 point = at
-            case let .scroll(at, dx, dy, manner):
+                receiver = into
+            case let .scroll(at, dx, dy, manner, into):
                 guard let e = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
                                       wheel1: dy, wheel2: dx, wheel3: 0) else { throw Refusal.unsupported }
                 if manner.phase != 0 || manner.momentum != 0 {
@@ -182,6 +201,7 @@ package final class VirtualInput {
                 flags = manner.modifiers
                 event = e
                 point = at
+                receiver = into
             case let .unicode(value, down):
                 guard let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { throw Refusal.unsupported }
                 let units = Array(value.utf16)
@@ -195,7 +215,7 @@ package final class VirtualInput {
                 event = e
             }
             event.flags = flags
-            WindowEvent.post(event, pid: pid, id: window, frame: latest, at: point)
+            WindowEvent.post(event, pid: pid, id: receiver?.window ?? window, frame: receiver?.frame ?? latest, at: point)
         })
     }
 
@@ -261,8 +281,7 @@ package final class VirtualInput {
         case let .scroll(dx, dy):
             guard let p = position, !pressed else { throw Refusal.noPosition }
             let global = CGPoint(x: area.minX + p.x, y: area.minY + p.y)
-            guard !live.obstruction.contains(where: { $0.contains(global) }) else { throw Refusal.occluded }
-            try send(.scroll(global, dx, dy, manner))
+            try send(.scroll(global, dx, dy, manner, into: receiver(at: global, live)))
         case let .text(value):
             guard live.focused() else { throw Refusal.focusMismatch }
             guard !value.isEmpty, value.utf16.count <= 20, heldKeys.isEmpty else { throw Refusal.invalidSequence }
@@ -284,18 +303,20 @@ package final class VirtualInput {
             let global = CGPoint(x: area.minX + p.x, y: area.minY + p.y)
             // Until the button is up, the window that took the press gets every event, wherever
             // the pointer is and whatever opened above it. That is how real drags and menus work.
-            guard p.x.isFinite, p.y.isFinite, (pressed ? area : frame).contains(global) else { throw Refusal.outsideWindow }
+            guard p.x.isFinite, p.y.isFinite, area.contains(global) else { throw Refusal.outsideWindow }
+            var into = taker
             if pressed {
                 manner.button = held.button
                 manner.count = held.count
                 if live.systemDrag, action != .up { throw Refusal.systemDrag }
             } else {
-                guard !live.obstruction.contains(where: { $0.contains(global) }) else { throw Refusal.occluded }
+                into = try receiver(at: global, live)
+                guard into != nil || frame.contains(global) else { throw Refusal.outsideWindow }
             }
-            try send(.pointer(type, global, type == .mouseMoved ? Manner() : manner))
+            try send(.pointer(type, global, type == .mouseMoved ? Manner() : manner, into: into))
             position = p
-            if action == .down { pressed = true; held = manner; grabbed = frame }
-            if action == .up { pressed = false }
+            if action == .down { pressed = true; held = manner; grabbed = frame; taker = into }
+            if action == .up { pressed = false; taker = nil }
         case .keyDown(let code):
             guard live.focused() else { throw Refusal.focusMismatch }
             guard !heldKeys.contains(code) else { throw Refusal.invalidSequence }
@@ -305,6 +326,13 @@ package final class VirtualInput {
             heldKeys.append(code)
         case .keyUp: break
         }
+    }
+
+    /// nil is the bound window.
+    private func receiver(at point: CGPoint, _ live: Observation) throws -> Cover? {
+        guard let cover = live.covers.first(where: { $0.frame.contains(point) }), !live.falls(point) else { return nil }
+        guard cover.window != nil else { throw Refusal.occluded }
+        return cover
     }
 
     private static func event(_ button: Button) -> (down: CGEventType, dragged: CGEventType, up: CGEventType) {
@@ -328,7 +356,7 @@ package final class VirtualInput {
         if pressed, life == .open, let p = position {
             do {
                 _ = try observe(true)
-                try send(.pointer(Self.event(held.button).up, CGPoint(x: area.minX + p.x, y: area.minY + p.y), held))
+                try send(.pointer(Self.event(held.button).up, CGPoint(x: area.minX + p.x, y: area.minY + p.y), held, into: taker))
             } catch { releaseConfirmed = false }
         }
         for key in heldKeys.reversed() {

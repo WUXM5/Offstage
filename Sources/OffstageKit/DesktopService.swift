@@ -68,6 +68,8 @@ package final class DesktopService {
         await settle(quiet: quiet)
         moves -= 1
         holds -= 1
+        // A display left over from a recording or from `screen remove` has to go in time as well.
+        watch()
     }
 
     /// The user connected or removed a display, closed the lid or rearranged
@@ -148,7 +150,7 @@ package final class DesktopService {
     }
 
     private func watch() {
-        guard maintenance == nil else { return }
+        guard maintenance == nil, !stopping else { return }
         observer = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
             object: nil, queue: .main) { [weak self] notification in
             guard let pid = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier else { return }
@@ -187,8 +189,18 @@ package final class DesktopService {
                 try? await Task.sleep(for: .milliseconds(175))
                 guard let self, !Task.isCancelled else { return }
                 self.tick()
+                if self.sessions.isEmpty, self.reservations.isEmpty, self.held.isEmpty, !self.holding, self.recorder.spare == nil { return self.rest() }
             }
         }
+    }
+
+    /// Without tasks and displays there is nothing to look after, and no reason to wake up.
+    private func rest() {
+        maintenance?.cancel()
+        maintenance = nil
+        if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        observer = nil
+        arrivals = nil
     }
 
     func interrupt(_ s: DesktopSession, reason: String, human: Bool = false, manual: Bool = false) {
@@ -477,6 +489,8 @@ package final class DesktopService {
             let number = try args.int("window", 1...Int(UInt32.max))
             guard let w = try? Windows.find(WindowQuery(id: number)), let birth = ProcessBirth(Windows.pid(of: w)) else { throw DesktopError("STALE_TARGET") }
             let pid = Windows.pid(of: w)
+            // It has no place of the user's to return to.
+            guard !recorder.busyWindows.contains(number) else { throw DesktopError("ON_DISPLAY") }
             scope = .borrow(number, pid, birth)
         } else {
             let isPeer = args["executable"] != nil
@@ -787,15 +801,23 @@ package final class DesktopService {
         onChange?()
     }
 
+    /// The tasks that quitting would end, with those that wait for their next test.
+    package var taskNames: [String] {
+        (sessions.values.filter { $0.endedAt == nil } + reservations.values.filter { $0.child == nil }.map(\.base))
+            .sorted { $0.opened < $1.opened }.map(\.task)
+    }
+
+    /// With force, the apps of the tasks quit whatever they still have open.
     @discardableResult
-    package func shutdown() async -> Bool {
+    package func shutdown(force: Bool = false) async -> Bool {
         guard !stopping else { return false }
         stopping = true
-        maintenance?.cancel()
-        maintenance = nil
-        if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
-        observer = nil
-        arrivals = nil
+        rest()
+        if force {
+            let open = sessions.values.filter { $0.endedAt == nil }
+            for s in open { interrupt(s, reason: "SHUTDOWN", human: true) }
+            await endApps(of: open)
+        }
         for s in sessions.values where s.endedAt == nil {
             interrupt(s, reason: "SHUTDOWN", human: true)
             _ = await waitUntil(3) { s.gate.pending == nil && !s.scanning && s.gate.external == nil }
@@ -806,7 +828,7 @@ package final class DesktopService {
         }
         // A save sheet or a live peer must stay on its display. Removing
         // it here would make macOS move the windows onto a physical screen.
-        if !reservations.isEmpty || sessions.values.contains(where: { $0.needsDisplay }) {
+        if !force, !reservations.isEmpty || sessions.values.contains(where: { $0.needsDisplay }) {
             stopping = false
             watch()
             return false

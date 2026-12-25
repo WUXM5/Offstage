@@ -17,7 +17,7 @@ extension DesktopCLI {
     private static let arguments = [
         "task","app","window","title","width","height","screen","ttl","follow","target","capture","x","y","toX","toY","steps",
         "dx","dy","button","count","modifiers","phase","momentum","text","code","control","menuBar","popups","id","expected","focused","cursor","fps","after","save",
-        "strict","adapter","url","executable","pid","previous","wait","idle","mayHide","failed","ifIdle"
+        "strict","adapter","url","executable","pid","previous","wait","idle","mayHide","failed","ifIdle","arg","env"
     ]
     static var tools: [DesktopValue] {
         groups.map { name, description, ops in
@@ -29,6 +29,9 @@ extension DesktopCLI {
                     fields[key] = .object(["description": "Absolute path. Only reserve accepts a list. Acquire selects one reserved path.",
                         "oneOf": .array([.object(["type":"string"]), .object(["type":"array","minItems":1,
                             "maxItems": .int(DesktopRequest.maximumReservationTargets), "items":.object(["type":"string"])])])])
+                } else if ["arg", "env"].contains(key) {
+                    fields[key] = .object(["type":"array","items":.object(["type":"string"]),
+                                           "description":.string(key == "arg" ? "Arguments for launch." : "Environment variables for launch, as NAME=value.")])
                 } else { fields[key] = .object(["type":.string(type)]) }
             }
             let properties: DesktopFields = [

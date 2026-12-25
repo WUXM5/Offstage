@@ -53,12 +53,13 @@ extension DesktopService {
         default:
             var frame = target.frame
             let source: SCContentFilter, config: SCStreamConfiguration, size: CGSize
-            if try cmd.args.flag("popups") {
+            if try cmd.args.flag("popups") || target.surface != nil || !target.sheets.isEmpty {
                 // Its menus, popovers and tooltips are windows of their own, and can reach past its edges.
                 let popups = Windows.popups(above: target, bound: Set(s.targets.keys)).filter { s.holds($0.value.frame, layer: $0.value.layer) }.mapValues(\.frame)
                 frame = popups.values.reduce(frame) { $0.union($1) }.intersection(s.reach)
                 let screen = CGDisplayBounds(s.display)
-                source = try await WindowCapture.source(display: s.display, windows: [target.number: target.frame].merging(popups) { a, _ in a })
+                let own = target.picture
+                source = try await WindowCapture.source(display: s.display, windows: [own.number: own.frame].merging(popups) { a, _ in a })
                 size = CGSize(width: frame.width * CGFloat(source.pointPixelScale), height: frame.height * CGFloat(source.pointPixelScale))
                 config = WindowCapture.config(size)
                 config.sourceRect = frame.offsetBy(dx: -screen.minX, dy: -screen.minY)
@@ -112,7 +113,8 @@ extension DesktopService {
         let t = try s.target(cmd.args.string("target"))
         let layout = s.gate.layout
         let fps = cmd.args["fps"] == nil ? 15 : try cmd.args.int("fps", 1...60)
-        let source = try await WindowCapture.source(pid: t.pid, number: t.number, frame: t.frame)
+        let picture = t.picture
+        let source = try await WindowCapture.source(pid: t.pid, number: picture.number, frame: picture.frame)
         try validate(cmd, s, t, layout: layout)
         let file = try cmd.op == "record" ? path(s, "mp4") : nil
         let show = try cmd.args.flag("cursor")
@@ -122,7 +124,7 @@ extension DesktopService {
             try store.save(s.journal)
         }
         do {
-            try await feed.start(source: source, size: t.frame.size, fps: fps)
+            try await feed.start(source: source, size: picture.frame.size, fps: fps)
             try validate(cmd, s, t, layout: layout)
         } catch {
             _ = await feed.stop().value
@@ -143,8 +145,9 @@ extension DesktopService {
     func updateCursor(_ s: DesktopSession, _ t: DesktopTarget) {
         guard let stream = s.stream else { return }
         guard s.streamTarget == t.ref, s.pointerTarget == t.ref, let p = s.device?.position else { stream.position(nil); return }
-        stream.position(CGPoint(x: (p.x + s.initialArea.minX - t.frame.minX) / t.frame.width,
-                                y: (p.y + s.initialArea.minY - t.frame.minY) / t.frame.height))
+        let frame = t.picture.frame
+        stream.position(CGPoint(x: (p.x + s.initialArea.minX - frame.minX) / frame.width,
+                                y: (p.y + s.initialArea.minY - frame.minY) / frame.height))
     }
 
     private func control(_ args: DesktopFields, _ t: DesktopTarget) throws -> AXUIElement {
@@ -153,7 +156,7 @@ extension DesktopService {
               AX.value(field, kAXEnabledAttribute, as: Bool.self) != false else { throw DesktopError("STALE_CONTROL") }
         // The menu of a closed menu bar item has no place on screen.
         if AX.role(field) == kAXMenuItemRole { return field }
-        guard let frame = AX.frame(field), t.frame.contains(frame), !frame.isEmpty else { throw DesktopError("STALE_CONTROL") }
+        guard let frame = AX.frame(field), t.covers(frame), !frame.isEmpty else { throw DesktopError("STALE_CONTROL") }
         return field
     }
 
@@ -259,7 +262,8 @@ extension DesktopService {
         if s.pointerTarget != t.ref {
             guard s.device?.pressed != true, (s.device?.keysHeld ?? 0) == 0 else { throw DesktopError("INVALID_SEQUENCE") }
             s.releaseInput()
-            s.device = try VirtualInput(recorder: recorder, screen: s.screen, pid: t.pid, window: t.number)
+            s.device = try VirtualInput(recorder: recorder, screen: s.screen, pid: t.pid, window: t.number, element: t.element, surface: t.surface,
+                                        tasks: { [weak s] in Set(s?.targets.values.map { $0.surface ?? $0.number } ?? []) })
             s.pointerTarget = t.ref
             updateCursor(s, t)
         }
@@ -290,7 +294,7 @@ extension DesktopService {
             var last: CGRect?
             while now < until {
                 try await Task.sleep(for: .milliseconds(30))
-                guard let row = Windows.visibleWindows()[t.number], AX.frame(t.element) == row.frame else { continue }
+                guard let row = Windows.shown(t.number, as: t.surface, in: Windows.visibleWindows(dialogs: t.dialog)), AX.frame(t.element) == row.frame else { continue }
                 if row.frame == last { break }
                 last = row.frame
             }
@@ -300,7 +304,14 @@ extension DesktopService {
         }
         /// Before the first key. Typing needs a key window. An app in the background may have none, or another one.
         func focus() async throws {
-            guard (try? t.checkKeyFocus()) == nil, canActivate(s) else { return }
+            // An app in the background still reports the sheet or dialog that would have the keyboard.
+            guard s.activatedWindow != t.number || (try? t.checkKeyFocus()) == nil, canActivate(s) else { return }
+            try await activate(s, t)
+        }
+        /// The first click only wakes an app in the background, so wake it before. An open menu would close.
+        func wake() async throws {
+            guard s.activatedWindow != t.number, canActivate(s),
+                  Windows.popups(above: t, bound: Set(s.targets.keys)).isEmpty || !t.sheets.isEmpty else { return }
             try await activate(s, t)
         }
         func place() throws {
@@ -323,6 +334,7 @@ extension DesktopService {
             let delta = try args.point()
             try deliver(.move(CGPoint(x:p.x + delta.x, y:p.y + delta.y)))
         case "down":
+            try await wake()
             try place()
             try deliver(.down)
         case "up":
@@ -331,6 +343,7 @@ extension DesktopService {
         case "click", "drag":
             guard !d.pressed else { throw DesktopError("INVALID_SEQUENCE") }
             let steps = args["steps"] == nil ? 12 : try args.int("steps", 1...120)
+            try await wake()
             var end: CGPoint?
             if cmd.op == "drag" {
                 end = try coordinate(["x":args["toX"] ?? .null, "y":args["toY"] ?? .null])

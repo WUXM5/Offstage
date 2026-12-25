@@ -20,13 +20,14 @@ struct VirtualInputTests {
         var frame = CGRect(x: -1200, y: 1250, width: 500, height: 400)
         var observed: [VirtualInput.Delivery] = []
         var focused = true, active = false, dead = false, supported = true
-        var above: [CGRect] = []
+        var above: [VirtualInput.Cover] = []
+        var falls = false
         var systemDrag = false
         var life = VirtualInput.Life.open
         func open() throws -> VirtualInput {
             try VirtualInput(area: area, frame: frame, observe: { _ in
                 guard !self.dead else { throw VirtualInput.Refusal.staleTarget }
-                return .init(frame: self.frame, frontmost: self.active, focused: { self.focused }, obstruction: self.above, systemDrag: self.systemDrag)
+                return .init(frame: self.frame, frontmost: self.active, focused: { self.focused }, covers: self.above, falls: { _ in self.falls }, systemDrag: self.systemDrag)
             }, life: { self.life }, send: {
                 guard self.supported else { throw VirtualInput.Refusal.unsupported }
                 self.observed.append($0)
@@ -70,6 +71,29 @@ struct VirtualInputTests {
                                          .key(56, false), .key(0, true)])
     }
 
+    @Test func menusAndSheetsTakeWhatLandsOnThem() throws {
+        let f = Fixture(), d = try f.open(), id = try #require(d.lease)
+        // It reaches past the lower right corner of the window.
+        let menu = VirtualInput.Cover(frame: CGRect(x: -900, y: 1500, width: 300, height: 300), window: 7)
+        let beyond = CGPoint(x: 850, y: 600), global = CGPoint(x: -662, y: 1720)
+        #expect(throws: VirtualInput.Refusal.outsideWindow) { try d.perform(.move(beyond), lease: id) }
+        f.above = [menu]
+        try d.perform(.move(beyond), lease: id)
+        try d.perform(.down, lease: id)
+        // Choosing an item closes the menu. The button goes up where it went down.
+        f.above = []
+        try d.perform(.up, lease: id)
+        #expect(f.observed == [.pointer(.mouseMoved, global, into: menu), .pointer(.leftMouseDown, global, into: menu), .pointer(.leftMouseUp, global, into: menu)])
+        // Another app in front of the menu keeps its clicks, and an overlay without mouse events lets them through.
+        let inside = CGPoint(x: 700, y: 450)
+        f.above = [.init(frame: menu.frame), menu]
+        f.falls = true
+        try d.perform(.move(inside), lease: id)
+        #expect(f.observed.last == .pointer(.mouseMoved, CGPoint(x: -812, y: 1570)))
+        f.falls = false
+        #expect(throws: VirtualInput.Refusal.occluded) { try d.perform(.down, lease: id) }
+    }
+
     @Test func hidingTheUsersOtherAppsIsRefused() throws {
         let f = Fixture(), d = try f.open()
         let id = try #require(d.lease)
@@ -88,7 +112,7 @@ struct VirtualInputTests {
         try d.perform(.move(CGPoint(x: 840, y: 560)), lease: id)
         #expect(d.frame == f.frame)
         // A menu that opened under the press does not take the release.
-        f.above = [f.frame]
+        f.above = [.init(frame: f.frame)]
         try d.perform(.up, lease: id)
         #expect(!d.pressed && f.observed.last == .pointer(.leftMouseUp, CGPoint(x: -672, y: 1680)))
         #expect(throws: VirtualInput.Refusal.outsideWindow) { try d.perform(.move(CGPoint(x: 900, y: 560)), lease: id) }
@@ -143,7 +167,7 @@ struct VirtualInputTests {
         let f = Fixture(), mouse = try f.open()
         let id = try #require(mouse.lease)
         try mouse.perform(.move(CGPoint(x: 400, y: 200)), lease: id)
-        f.above = [f.frame]
+        f.above = [.init(frame: f.frame)]
         #expect(throws: VirtualInput.Refusal.occluded) { try mouse.perform(.down, lease: id) }
         f.above = []
         #expect(throws: VirtualInput.Refusal.staleLease) { try mouse.perform(.down, lease: id) }

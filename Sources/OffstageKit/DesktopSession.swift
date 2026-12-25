@@ -102,11 +102,17 @@ final class DesktopTarget {
     let birth: ProcessBirth
     let placement: String
     let title: String
+    /// It goes away once answered, and does not count as the window of the task.
+    let dialog: Bool
+    /// The window that shows it on screen, if that is another one. See Windows.content.
+    let surface: Int?
     var frame: CGRect
     var controls: [String: AXUIElement] = [:]
 
-    init(element: AXUIElement, number: Int, pid: pid_t, birth: ProcessBirth, placement: String, frame: CGRect) {
+    init(element: AXUIElement, number: Int, pid: pid_t, birth: ProcessBirth, placement: String, frame: CGRect, dialog: Bool = false, surface: Int? = nil) {
         self.element = element
+        self.dialog = dialog
+        self.surface = surface
         self.number = number
         self.pid = pid
         self.birth = birth
@@ -116,9 +122,16 @@ final class DesktopTarget {
         self.frame = frame
     }
 
+    /// What is on screen, for a picture of it.
+    var picture: (number: Int, frame: CGRect) {
+        guard let surface, let row = Windows.visibleWindows(dialogs: true)[surface] else { return (number, frame) }
+        return (surface, row.frame)
+    }
+
     /// While a button is held, the window can follow the pointer, and the app reports its new size late.
     func check(_ area: CGRect, background: Bool = true, held: Bool = false) throws {
-        guard ProcessBirth(pid) == birth, let row = Windows.visibleWindows()[number], row.pid == pid else { throw DesktopError("STALE_TARGET") }
+        guard ProcessBirth(pid) == birth, let row = Windows.shown(number, as: surface, in: Windows.visibleWindows(dialogs: dialog)), row.pid == pid
+        else { throw DesktopError("STALE_TARGET") }
         if held { frame = row.frame }
         guard row.frame == frame, area.contains(frame) else { throw DesktopError("STALE_TARGET") }
         guard held || Windows.id(of: element) == number && Windows.pid(of: element) == pid && AX.frame(element) == frame && !AX.isMinimized(element)
@@ -129,24 +142,27 @@ final class DesktopTarget {
     func describe(in area: CGRect) -> DesktopValue {
         let relative = frame.offsetBy(dx: -area.minX, dy: -area.minY)
         return .object(["target": .string(ref), "window": .int(number), "pid": .int(pid),
-                        "placement": .string(placement), "frame": relative.desktopValue])
+                        "placement": .string(placement), "dialog": .bool(dialog), "frame": relative.desktopValue])
     }
 
     func checkKeyFocus() throws {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
         guard let window = AX.value(app, kAXFocusedWindowAttribute, as: AXUIElement.self),
-              Windows.id(of: window) == number else { throw DesktopError("FOCUS_MISMATCH") }
+              Windows.belongs(window, to: number) else { throw DesktopError("FOCUS_MISMATCH") }
         // A view that draws itself has no accessibility element. The focus is then the window, or nothing.
         guard let field = AX.value(app, kAXFocusedUIElementAttribute, as: AXUIElement.self) else { return }
-        let parent = AX.value(field, kAXWindowAttribute, as: AXUIElement.self) ?? field
-        guard Windows.id(of: parent) == number, AX.role(field) != kAXSecureTextFieldSubrole,
+        guard Windows.belongs(field, to: number), AX.role(field) != kAXSecureTextFieldSubrole,
               AX.value(field, kAXSubroleAttribute, as: String.self) != kAXSecureTextFieldSubrole
         else { throw DesktopError("FOCUS_MISMATCH") }
     }
 
     /// Menu commands that reach beyond the task's app: the Apple menu, and hiding the user's other apps.
     private static let foreign: Set<String> = ["hideOtherApplications:", "unhideAllApplications:"]
+
+    /// A sheet can be wider than its window.
+    var sheets: [AXUIElement] { AX.children(element).filter { AX.role($0) == kAXSheetRole } }
+    func covers(_ rect: CGRect) -> Bool { frame.contains(rect) || sheets.contains { AX.frame($0)?.contains(rect) == true } }
 
     func enumerate(in area: CGRect, menuBar: Bool = false) -> DesktopValue {
         controls.removeAll()
@@ -171,13 +187,32 @@ final class DesktopTarget {
             for top in AX.children(bar).dropFirst() where AX.title(top) != "Apple" { if let submenu = AX.children(top).first { menu(submenu, path: AX.title(top) + " > ") } }
             return .array(list)
         }
-        func walk(_ el: AXUIElement, depth: Int) {
+        // Ask what is at the open menu. In a large window the search below ends before it gets there.
+        var menus: [AXUIElement] = []
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        for popup in Windows.popups(above: self, bound: []).values where popup.layer == Int(CGWindowLevelForKey(.popUpMenuWindow)) {
+            var next: AXUIElement?, top: AXUIElement?
+            AXUIElementCopyElementAtPosition(app, Float(popup.frame.midX), Float(popup.frame.midY), &next)
+            while let el = next {
+                let role = AX.role(el)
+                if role == kAXMenuRole { top = el } else if top != nil, role != kAXMenuItemRole { break }
+                next = AX.value(el, kAXParentAttribute)
+            }
+            if let top, Windows.pid(of: top) == pid, !menus.contains(where: { CFEqual($0, top) }) { menus.append(top) }
+        }
+        for el in menus { menu(el, path: "") }
+        func walk(_ el: AXUIElement, depth: Int, within frame: CGRect) {
             guard depth < 12, visited < 256 else { return }
             visited += 1
             let role = AX.role(el)
             guard role != "AXWebArea", AX.value(el, kAXSubroleAttribute, as: String.self) != kAXSecureTextFieldSubrole else { return }
             // An open pop-up or context menu. It has its own window, which can extend past this one.
-            if role == kAXMenuRole { menu(el, path: ""); return }
+            if role == kAXMenuRole {
+                if !menus.contains(where: { CFEqual($0, el) }) { menu(el, path: "") }
+                return
+            }
+            let frame = role == kAXSheetRole ? AX.frame(el) ?? frame : frame
             if let rect = AX.frame(el), frame.contains(rect), !rect.isEmpty, owns(el) {
                 var names: CFArray?
                 AXUIElementCopyActionNames(el, &names)
@@ -196,18 +231,17 @@ final class DesktopTarget {
                     list.append(.object(item))
                 }
             }
-            for child in AX.children(el) where visited < 256 { walk(child, depth: depth + 1) }
+            for child in AX.children(el) where visited < 256 { walk(child, depth: depth + 1, within: frame) }
         }
-        walk(element, depth: 0)
+        // A sheet asks for an answer first.
+        for sheet in sheets { walk(sheet, depth: 1, within: frame) }
+        for child in AX.children(element) where AX.role(child) != kAXSheetRole { walk(child, depth: 1, within: frame) }
         return .array(list)
     }
 
     func owns(_ field: AXUIElement) -> Bool {
-        guard Windows.pid(of: field) == pid else { return false }
         // Menus belong to the app, not to a window.
-        if AX.role(field) == kAXMenuItemRole { return true }
-        guard let window = AX.value(field, kAXWindowAttribute, as: AXUIElement.self) else { return false }
-        return Windows.id(of: window) == number
+        AX.role(field) == kAXMenuItemRole ? Windows.pid(of: field) == pid : Windows.belongs(field, to: number)
     }
 }
 

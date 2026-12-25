@@ -27,6 +27,7 @@ final class DesktopCLI {
       每次 acquire 后，协作进程用 attach、prepare-exit、退出进程和 close。受管应用用 launch 和 close。
     offstage desktop <操作> 会话ID [--target 窗口引用] [--request 去重ID] [--generation 代次]
       按授权方式使用 launch、bind 或 attach --pid 进程号 --window 窗口号 [--wait 毫秒]。windows 返回引用和坐标。
+      launch 可带启动参数和环境变量 [--arg 参数]... [--env 名称=值]...，每个参数写一次 --arg。--strict 启动时不能带。
       Chrome 的 launch 和 new-window 可带 [--url 网址] [--x X --y Y --width W --height H]。新窗口需 --follow。
       任务启动的应用不会到前台，也拿不到键盘，status 的 focusGuard 为 active 时生效。
       应用自己新开的窗口（弹窗、另一个 Profile、第二个文稿）会放到任务的虚拟屏，加 --follow 才能操作。放不进来才暂停。
@@ -39,7 +40,9 @@ final class DesktopCLI {
       click [--button left|right|middle] [--count 1-3]，drag --to-x X --to-y Y，key --code 编码，text --stdin。
       scroll --dx X --dy Y [--phase began|changed|ended|cancelled] [--momentum began|changed|ended]。
       鼠标和按键都可加 --modifiers cmd,shift,alt,ctrl,fn。
-      activate 让应用以为窗口在前台（用户的前台和键盘不变），第一次点击前先用它。deactivate 相反。按键和选菜单时会自动激活。
+      activate 让应用以为窗口在前台（用户的前台和键盘不变），deactivate 相反。点击、按键和选菜单时会自动激活。
+      任务应用弹出的对话框也归任务管：独立的会出现在 windows 里（dialog 为 true），附在窗口上的用原来那扇窗的引用，控件、点击、按键、截图都一样用。
+      菜单和弹出层开着时，可以用坐标直接点，也可以用 press。
       controls 列出控件和已打开的菜单项，controls --menu-bar 列出菜单栏命令，用 press --control 引用 执行。
       悬停效果、系统拖放、输入法、剪贴板、最小化和全屏在虚拟屏里测不了，请用虚拟机。
       capture [--save] [--popups]（连同菜单和弹出窗），subscribe 或 record [--cursor] [--fps 1-60]，frame [--after 序号]，unsubscribe 或 stop-recording。
@@ -62,6 +65,7 @@ final class DesktopCLI {
       For each peer attach, prepare-exit, quit the peer and close. Use launch and close for a managed app.
     offstage desktop OP SESSION [--target REF] [--request ID] [--generation EPOCH]
       Use launch, bind or attach --pid PID --window ID [--wait MS] to match the grant. windows returns references and frames.
+      launch takes arguments and environment variables: [--arg VALUE]... [--env NAME=VALUE]..., one --arg for each. Not with --strict.
       Chrome launch and new-window take [--url URL] [--x X --y Y --width W --height H]. new-window requires --follow.
       Apps a task starts can't take the front or the keyboard while status reports focusGuard active.
       Windows the app opens itself (a popup, another profile, a second document) go to the task's display. Use --follow to control them. Control pauses only if one won't stay there.
@@ -74,7 +78,9 @@ final class DesktopCLI {
       click [--button left|right|middle] [--count 1-3], drag --to-x X --to-y Y, key --code NUMBER, text --stdin.
       scroll --dx X --dy Y [--phase began|changed|ended|cancelled] [--momentum began|changed|ended].
       Pointer and key commands take --modifiers cmd,shift,alt,ctrl,fn.
-      activate makes the app treat its window as active while the user keeps the front and the keyboard. Use it before the first click. deactivate undoes it. Keys and menu commands do it for you.
+      activate makes the app treat its window as active while the user keeps the front and the keyboard. deactivate undoes it. Clicks, keys and menu commands do it for you.
+      Dialogs of the task's app belong to the task. A separate one appears in windows with dialog true, a sheet answers to the reference of its window. Controls, clicks, keys and capture work as usual.
+      Click an open menu or popover by coordinates, or use press.
       controls lists controls and the items of an open menu. controls --menu-bar lists the menu bar commands. Run one with press --control ID.
       Hover effects, system drag and drop, input methods, the clipboard, minimize and full screen need a VM.
       capture [--save] [--popups] (with menus and popovers), subscribe or record [--cursor] [--fps 1-60], frame [--after INDEX], unsubscribe or stop-recording.
@@ -130,6 +136,7 @@ final class DesktopCLI {
                 } else { value = .string(word) }
             }
             if ["request","generation","deadline"].contains(key) { out[key] = value }
+            else if ["arg", "env"].contains(key) { fields[key] = .array((fields[key]?.items ?? []) + [value]) }
             else if ["app", "executable"].contains(key), let first = fields[key] {
                 guard op == "reserve" else { throw DesktopError("INVALID_SCOPE") }
                 var paths = first.items ?? [first]
