@@ -46,7 +46,7 @@ extension DesktopService {
     package enum OperatorAction { case pause, takeOver, leave, handBack, stop, record, finishMovie, bringHere }
 
     package var overview: [DesktopOverview] {
-        let shown = sessions.values.filter { $0.endedAt == nil }
+        let shown = sessions.values.filter { $0.endedAt == nil && $0.host == nil }
         // 有两扇以上才要排前后。只查一次：每个任务各查一遍的话，几十个任务时主线程会一直卡着
         let order = shown.contains { $0.targets.count > 1 } ? (CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],0) as? [[String:Any]])?
             .compactMap { $0[kCGWindowNumber as String] as? Int } ?? [] : []

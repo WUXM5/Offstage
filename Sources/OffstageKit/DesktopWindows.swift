@@ -40,6 +40,12 @@ extension DesktopService {
             app = live
             born = identity
             selected = number
+        case (.peer, "bind"):
+            guard let window = s.chosen else { throw DesktopError("INVALID_SCOPE") }
+            guard let live = mac.app(window.pid), ProcessBirth(window.pid) == window.birth else { throw DesktopError("STALE_TARGET") }
+            app = live
+            born = window.birth
+            selected = window.number
         case let (.peer(url), "attach"):
             let result = try await readyPeer(cmd, s, url: url)
             app = result.0
@@ -463,7 +469,10 @@ extension DesktopService {
         do {
             try store.save(s.journal)
             if s.finishingFeed != nil { result = try await finishFeed(s) }
-            if case .run = s.scope { result["quit"] = await .array(quit(s, finished: finished)) }
+            if case .run = s.scope {
+                result["quit"] = await .array(quit(s, finished: finished))
+                for inner in sessions.values where inner.host == s.id { _ = try? await close(inner) }
+            }
             if case .peer = s.scope, s.pendingPID != nil { try detach(s) }
             if let browser = s.browser {
                 browser.requestClose()
@@ -481,7 +490,8 @@ extension DesktopService {
                     else { throw DesktopError("APP_STILL_OPEN") }
                     s.journal.launched = nil
                     s.journal.birth = nil
-                case .peer: throw DesktopError("STILL_RUNNING")
+                // The command still has its app, and the run cleans up.
+                case .peer: if s.host == nil { throw DesktopError("STILL_RUNNING") }
                 case .borrow, .run: break
                 }
             }
@@ -491,14 +501,14 @@ extension DesktopService {
             s.journal.windows.removeAll()
             try store.save(s.journal)
             guard !s.journal.pendingRelease else { throw DesktopError("RELEASE_UNKNOWN") }
-            if s.dedicated && !s.borrowed {
+            if s.dedicated && !s.borrowed && s.host == nil {
                 guard await waitUntil(1, { s.displayVacant }) else { throw DesktopError("OCCUPIED") }
             }
             if let id = s.reservation {
                 guard let item = reservations[id] else { throw DesktopError("RESERVATION_REVOKED") }
                 try item.finish(s.id, clean: clean, now: now)
                 result["reusable"] = .bool(clean)
-            } else {
+            } else if s.host == nil {
                 // Clearing the list takes one call per running app. While a
                 // display disconnects, those calls hold up every other app.
                 s.vacated = true

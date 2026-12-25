@@ -442,6 +442,46 @@ struct DesktopFlowTests {
         }
     }
 
+    /// A command of `offstage run` operates the windows it opened, by window and by program.
+    @Test func commandsInsideARunShareItsDisplay() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let run = try await desk.rpc("open", ["task": "tests", "run": true, "width": 1920, "height": 1080])
+            let inside: DesktopFields = ["inside": try #require(run["session"])], area = try desk.area(run)
+            @MainActor func start() async throws -> FakeMac.App {
+                let app = mac.launch(tool)
+                _ = try await desk.rpc("attach", on: run, ["pid": .int(app.pid)])
+                return app
+            }
+            let app = try await start(), window = mac.open(app, CGRect(x: area.minX + 100, y: area.minY + 80, width: 640, height: 480))
+            let one = try await desk.rpc("open", ["task": "one", "window": .int(window.number)].merging(inside) { a, _ in a })
+            #expect(one["screen"] == run["screen"] && one["run"] == run["session"])
+            #expect(desk.windows(try await desk.rpc("bind", on: one)) == [window.number])
+            #expect(try await desk.rpc("list")["displays"]?.items?.compactMap { $0.fields?["task"]?.text } == ["tests"])
+            // The command still has its window afterwards.
+            #expect(try await desk.rpc("close", on: one)["closed"] == true)
+            #expect(!app.ended && area.contains(window.drawn))
+
+            let two = try await desk.rpc("open", ["task": "two", "executable": .string(tool)].merging(inside) { a, _ in a })
+            let other = try await start(), second = mac.open(other, CGRect(x: area.minX + 300, y: area.minY + 200, width: 500, height: 400))
+            #expect(desk.windows(try await desk.rpc("attach", on: two, ["pid": .int(other.pid), "window": .int(second.number)])) == [second.number])
+            #expect(mac.connections == 1)
+
+            // A window of the user's is borrowed as always, on a display of its own.
+            let theirs = mac.launch(tool), home = CGRect(x: 120, y: 90, width: 600, height: 400), own = mac.open(theirs, home)
+            let three = try await desk.rpc("open", ["task": "three", "window": .int(own.number)].merging(inside) { a, _ in a })
+            #expect(three["screen"] != run["screen"] && three["run"] == nil)
+            #expect(desk.windows(try await desk.rpc("bind", on: three)) == [own.number])
+            #expect(try await desk.rpc("close", on: three)["closed"] == true)
+            #expect(own.drawn == home)
+
+            // The task is still open when the run ends.
+            for app in [app, other] { mac.quit(app) }
+            #expect(try await desk.rpc("close", on: run)["closed"] == true)
+            #expect(try await desk.rpc("list")["sessions"]?.items?.isEmpty == true)
+        }
+    }
+
     @Test func launchSaysWhichTaskItNeeds() async throws {
         try await FakeDesk.run { desk in
             let task = try await desk.rpc("open", ["task": "peer"].merging(area) { a, _ in a })

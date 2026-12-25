@@ -78,7 +78,7 @@ package struct DesktopRequest: Codable, Sendable {
     // Prevent misspelled flags from turning an explicit click into a click at the previous pointer.
     package static let arguments: [String: Set<String>] = [
         "preflight":["app","adapter"],
-        "open":["task","window","app","executable","run","active","screen","follow","title","strict","width","height","ttl","adapter"],
+        "open":["task","window","app","executable","run","active","inside","screen","follow","title","strict","width","height","ttl","adapter"],
         "reserve":["task","executable","app","width","height","ttl","idle","ifIdle"],
         "acquire":["task","executable","app","follow"], "keep-alive":["idle"],
         "status":[],"position":[],"list":[],"recovery":[],"recover":["acknowledge"],"action":["id"],

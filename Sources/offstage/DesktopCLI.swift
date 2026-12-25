@@ -147,6 +147,7 @@ final class DesktopCLI {
             }
             else { fields[key] = value }
         }
+        if op == "open", let run = ProcessInfo.processInfo.environment[RunMark.variable] { fields["inside"] = .string(run) }
         out["args"] = .object(fields)
         return out
     }

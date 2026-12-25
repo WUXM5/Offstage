@@ -214,7 +214,7 @@ package final class DesktopService {
     /// All displays in one place. A free one comes with the arguments that take it.
     private var displays: [DesktopValue] {
         recorder.displayStates.map { d in
-            let session = sessions.values.first { $0.endedAt == nil && $0.screen == d.id }
+            let session = sessions.values.first { $0.endedAt == nil && $0.screen == d.id && $0.host == nil }
             let reservation = reservations.values.first { $0.base.screen == d.id }
             let kind = d.temporary ? "recording" : d.creator != nil ? "standing" : d.parked ? "spare" : reservation != nil ? "reserved" : "task"
             let width = DesktopValue.int(Int(d.size.width)), height = DesktopValue.int(Int(d.size.height))
@@ -473,6 +473,9 @@ package final class DesktopService {
             else { throw DesktopError("INVALID_SCOPE") }
             return file.resolvingSymlinksInPath().path
         }
+        // A command of `offstage run` operates what it started. That is on the run's display already.
+        var host = args["inside"]?.text.flatMap(UUID.init(uuidString:)).flatMap { sessions[$0] }.flatMap { $0.endedAt == nil && $0.gate.phase == .running ? $0 : nil }
+        var chosen: (number: Int, pid: pid_t, birth: ProcessBirth)?
         let scope: DesktopSession.Scope
         if let first = reserved.first {
             scope = first.scope
@@ -483,9 +486,15 @@ package final class DesktopService {
             let number = try args.int("window", 1...Int(UInt32.max))
             guard let w = try? Windows.find(WindowQuery(id: number)), let birth = ProcessBirth(Windows.pid(of: w)) else { throw DesktopError("STALE_TARGET") }
             let pid = Windows.pid(of: w)
-            // It has no place of the user's to return to.
-            guard !recorder.busyWindows.contains(number), AX.frame(w).map(recorder.shows) != true else { throw DesktopError("ON_DISPLAY") }
-            scope = .borrow(number, pid, birth)
+            if let host, host.runs(pid), let file = mac.app(pid)?.executableURL {
+                scope = .peer(file.resolvingSymlinksInPath())
+                chosen = (number, pid, birth)
+            } else {
+                // It has no place of the user's to return to.
+                guard !recorder.busyWindows.contains(number), AX.frame(w).map(recorder.shows) != true else { throw DesktopError("ON_DISPLAY") }
+                scope = .borrow(number, pid, birth)
+                host = nil
+            }
         } else {
             let isPeer = args["executable"] != nil
             let path = try args.string(isPeer ? "executable" : "app", limit: 4096)
@@ -496,7 +505,7 @@ package final class DesktopService {
         }
         // What a borrowed app opens for the agent comes along unless the agent says no.
         var follow = try args.flag("follow")
-        if args["follow"] == nil, case .borrow = scope { follow = true }
+        if args["follow"] == nil, args["window"] != nil { follow = true }
         if args["title"] != nil {
             guard case .launch = scope else { throw DesktopError("INVALID_SCOPE") }
             _ = try args.string("title", limit: 120)
@@ -511,7 +520,7 @@ package final class DesktopService {
             default: throw DesktopError("UNSUPPORTED_BACKGROUND")
             }
         }
-        var loan = try args["screen"] == nil ? nil : args.string("screen")
+        var loan = try args["screen"] == nil || host != nil ? nil : args.string("screen")
         var size = VirtualScreen.laptopSize() ?? CGSize(width: 1920, height: 1080)
         // A run does not ask for a particular display. Take a free one before connecting another.
         if run, loan == nil, args["width"] == nil, args["height"] == nil, let free = recorder.displayStates.first(where: {
@@ -545,6 +554,20 @@ package final class DesktopService {
         try cmd.validate(now: Date().timeIntervalSince1970)
         let existing = Set(mac.apps.map(\.processIdentifier))
         let opened = Date()
+        if let host {
+            try host.displayCheck(recorder)
+            let s = DesktopSession(id: id, name: name, screen: host.screen, display: host.display, area: host.initialArea, borrowed: host.borrowed,
+                scope: scope, follow: follow, title: args["title"]?.text, existing: existing, ttl: Double(ttl), opened: opened, now: now)
+            s.executable = executable
+            s.adapter = adapter
+            s.host = host.id
+            s.chosen = chosen
+            sessions[id] = s
+            openIDs.insert(cmd.request)
+            watch()
+            onChange?()
+            return s
+        }
         let stays = loan != nil || recorder.hasSpare(width: width, height: height)
         try requireIdleIfRequested(cmd, displayStays: stays)
         connecting = true

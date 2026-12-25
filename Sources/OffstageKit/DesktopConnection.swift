@@ -86,12 +86,13 @@ extension DesktopService {
 
     func launchApp(_ cmd: DesktopRequest, _ s: DesktopSession, url: URL) async throws -> (NSRunningApplication, ProcessBirth) {
         let arguments = try cmd.args.strings("arg")
-        let environment = try cmd.args.strings("env").reduce(into: [String: String]()) { out, item in
+        let mark = s.host.map { [RunMark.variable: $0.uuidString] } ?? [:]
+        let environment = try cmd.args.strings("env").reduce(into: mark) { out, item in
             guard let at = item.firstIndex(of: "="), at != item.startIndex else { throw DesktopError("INVALID_ARGUMENT") }
             out[String(item[..<at])] = String(item[item.index(after: at)...])
         }
         // A strict launch depends on arguments of its own.
-        guard s.adapter == .ordinary ? cmd.args.keys.allSatisfy({ ["arg", "env"].contains($0) }) : arguments.isEmpty && environment.isEmpty,
+        guard s.adapter == .ordinary ? cmd.args.keys.allSatisfy({ ["arg", "env"].contains($0) }) : arguments.isEmpty && cmd.args["env"] == nil,
               cmd.args.isEmpty || s.adapter != .hidden else { throw DesktopError("INVALID_ARGUMENT") }
         if s.adapter != .ordinary {
             guard DesktopAdapter.supported(url) == s.adapter, let pinned = s.executable,

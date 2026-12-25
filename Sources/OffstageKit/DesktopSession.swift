@@ -276,6 +276,10 @@ final class DesktopSession {
     /// The window that its app was told is active.
     var activatedWindow: Int?
     var activatedPID: pid_t?
+    /// The run that this task was opened in. It has the display, and it cleans up at the end.
+    var host: UUID?
+    /// The window of the run that this task was opened for.
+    var chosen: (number: Int, pid: pid_t, birth: ProcessBirth)?
     /// The apps of this run are told that they are active. See activateFront.
     var active = false
     /// Windows a borrowed app had, or opened for the user. Those it opened for the agent belong to the task.
@@ -444,6 +448,7 @@ final class DesktopSession {
         if let reason = gate.reason { out["reason"] = .string(reason) }
         if privateDetails {
             if let reservation { out["reservation"] = .string(reservation.uuidString) }
+            if let host { out["run"] = .string(host.uuidString) }
             out["display"] = .int(display)
             out["area"] = initialArea.desktopValue
             out["workspace"] = workspace?.desktopValue ?? .null
