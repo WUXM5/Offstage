@@ -421,7 +421,7 @@ private final class InputView: NSView {
             guard state.model.desktops.holds(w.pid, window: w.id) else { return }
             if e.type == .keyUp { keys[e.keyCode] = nil }
             else { modifiers = e.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty ? nil : (e.keyCode, w.pid) }
-            deliver(w) { cg.postToPid(w.pid); return true }
+            deliver(w) { WindowEvent.key(cg, pid: w.pid); return true }
             return
         }
         // 按着 ⌘ 时系统不报松开，跟着按下一起补上
@@ -433,8 +433,8 @@ private final class InputView: NSView {
             guard let id = Windows.typing(w.pid, in: area) else { return false }
             self?.follow(id)
             cg.setIntegerValueField(CGEventField(rawValue: 51)!, value: Int64(id))
-            cg.postToPid(w.pid)
-            up?.postToPid(w.pid)
+            WindowEvent.key(cg, pid: w.pid)
+            if let up { WindowEvent.key(up, pid: w.pid) }
             return true
         }
     }
@@ -447,10 +447,10 @@ private final class InputView: NSView {
             for piece in text.keystrokes {
                 let units = Array(piece.utf16)
                 for down in [true, false] {
-                    let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: 0, keyDown: down)
-                    e?.flags = []
-                    e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                    e?.postToPid(w.pid)
+                    guard let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: 0, keyDown: down) else { continue }
+                    e.flags = []
+                    e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                    WindowEvent.key(e, pid: w.pid)
                 }
             }
             return true
@@ -500,7 +500,7 @@ private final class InputView: NSView {
 
     private func releaseKeys() {
         for (code, pid) in keys {
-            CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)?.postToPid(pid)
+            if let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) { WindowEvent.key(e, pid: pid) }
         }
         keys.removeAll()
         if let modifiers, let e = CGEvent(keyboardEventSource: nil, virtualKey: modifiers.code, keyDown: false) {

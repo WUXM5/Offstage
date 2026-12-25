@@ -44,6 +44,11 @@ package enum WindowEvent {
         }
         event.postToPid(pid)
     }
+
+    /// A key goes to the current window of the app, whatever window the event names.
+    @MainActor package static func key(_ event: CGEvent, pid: pid_t) {
+        post(event, pid: pid, id: Int(event.getIntegerValueField(CGEventField(rawValue: 51)!)), frame: .zero, at: nil)
+    }
 }
 
 /// An open menu watches the real pointer. When the user moves it, the menu forgets the item that the arrow keys reached, so
