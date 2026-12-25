@@ -102,11 +102,14 @@ enum FrontProcess {
         }
         send(0x0d) { $0[0x8a] = active ? 1 : 2 }
         guard active else { return true }
-        // A press and release outside any content. The app takes the window as key.
+        // A press and release far outside the window. The app takes the window as key and gives the press to no view.
+        // The place has to be a real number: apps that watch every press calculate with it, and Chromium quits over NaN.
         for kind: UInt8 in [1, 2] {
-            send(kind) {
-                $0[0x3a] = 0x10
-                $0.replaceSubrange(0x20..<0x30, with: repeatElement(0xff, count: 16))
+            send(kind) { bytes in
+                bytes[0x3a] = 0x10
+                for at in [0x20, 0x28] {
+                    withUnsafeBytes(of: Double(-30_000)) { bytes.replaceSubrange(at..<at + 8, with: $0) }
+                }
             }
         }
         return true
