@@ -20,6 +20,8 @@ let package = Package(
         // Verification tool. No host input generator. Never copied into the app bundle.
         .executableTarget(name: "DesktopProbe", dependencies: ["OffstageKit", "OffstagePlacement"], path: "Tests/DesktopProbe"),
         .testTarget(name: "OffstageKitTests", dependencies: ["OffstageKit", "OffstagePlacement"]),
+        // Whole tasks on a Mac in memory. Everything runs on one thread there, so it needs a process of its own.
+        .testTarget(name: "OffstageFlowTests", dependencies: ["OffstageKit", "OffstagePlacement"]),
         .testTarget(name: "OffstageAppTests", dependencies: ["OffstageApp"]),
     ],
     swiftLanguageModes: [.v5]
