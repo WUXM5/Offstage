@@ -19,6 +19,8 @@ public final class Preview: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         let l = CALayer()
         l.contentsGravity = .resizeAspect
         l.backgroundColor = NSColor.black.cgColor
+        // 不关掉的话，每换一帧系统都做 0.25 秒的淡入淡出：画面有重影，5 帧的小图也要一直按屏幕刷新率合成
+        l.actions = ["contents": NSNull()]
         return l
     }()
     /// 画面来源没了（录制停了、虚拟屏移除了）
