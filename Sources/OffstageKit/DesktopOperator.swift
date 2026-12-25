@@ -80,13 +80,14 @@ extension DesktopService {
     /// The monitor includes exactly the windows for which this session has a
     /// verified binding, and the menus they opened. A filter on the app would mark its windows on the user's screen as shared too.
     /// Without a binding, as with a command or a test that has not attached yet, it shows the display. That holds nothing of the user's.
+    /// Behind the windows comes what the display itself shows there: the wallpaper, or a background that was chosen for it.
     package func monitor(_ snapshot: DesktopOverview, with menus: Set<Int> = []) async throws -> PreviewSource {
         guard let s = try snapshot.waiting ? UUID(uuidString: snapshot.id).flatMap({ reservations[$0]?.base }) : current(snapshot)
         else { throw DesktopError("CONTROL_REVOKED") }
-        let content = try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
+        let content = try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:true)
         try s.displayCheck(recorder)
         guard let display = content.displays.first(where: { $0.displayID == s.display }), s.endedAt == nil else { throw DesktopError("DISPLAY_CHANGED") }
-        let corner = CGDisplayBounds(s.display).origin
+        let bounds = CGDisplayBounds(s.display), corner = bounds.origin
         if snapshot.layout.windows.isEmpty {
             return PreviewSource(filter: SCContentFilter(display: display, excludingWindows: []),
                                  rect: s.initialArea.offsetBy(dx: -corner.x, dy: -corner.y), size: s.initialArea.size, showsCursor: false)
@@ -98,7 +99,9 @@ extension DesktopService {
             try target.check(s.reach,background:false)
             return found
         }
-        let filter = SCContentFilter(display:display,including:windows + content.windows.filter { menus.contains(Int($0.windowID)) })
+        let icons = Int(CGWindowLevelForKey(.desktopIconWindow))
+        let desktop = content.windows.filter { $0.frame == bounds && ($0.windowLayer < icons || $0.windowLayer == icons + 1) }
+        let filter = SCContentFilter(display:display,including:desktop + windows + content.windows.filter { menus.contains(Int($0.windowID)) })
         return PreviewSource(filter:filter,rect:s.initialArea.offsetBy(dx:-corner.x,dy:-corner.y),size:s.initialArea.size,showsCursor:false)
     }
 
