@@ -655,6 +655,7 @@ async function corner() {
 			assert.equal(result.status, 0);
 			assert.equal(audit.trials, 44);
 			assert.equal(audit.rawOutside + audit.deliveredOutside + audit.entered, 0);
+			assert(audit.pulls <= 2, "The pointer stays at the corner until the mouse is pulled back");
 			const status = rpc("status", task.session);
 			assert.equal(status.state, "running");
 			assert.equal(status.interruptions, 0);

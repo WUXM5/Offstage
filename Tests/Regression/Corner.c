@@ -105,12 +105,23 @@ int main(int argc, char **argv) {
             }
         }
     }
+    // However far the mouse was pushed past the corner, the pointer has to come back at once.
+    int pulls = 0;
+    for (int pushes = 5; pushes <= 45; pushes += 20) {
+        CGPoint start = {w - 40, h - 40};
+        CGWarpMouseCursorPosition(start);
+        usleep(65000);
+        for (int j = 0; j < pushes; ++j) relative(hid, 20, 20);
+        int n = 0;
+        do { relative(hid, -20, -20); n++; } while (n < 60 && point().x > w - 5);
+        if (n > pulls) pulls = n;
+    }
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, .15, false);
     running = false;
     pthread_join(thread, NULL);
     CGWarpMouseCursorPosition(center);
     IOServiceClose(hid);
-    printf("{\"trials\":%d,\"entered\":%d,\"received\":%d,\"deliveredOutside\":%d,\"samples\":%d,\"rawOutside\":%d}\n",
-           trials, entered, (int)moves, (int)delivered, (int)samples, (int)transient);
-    return (moves < trials || entered || delivered || !samples) ? 14 : 0;
+    printf("{\"trials\":%d,\"entered\":%d,\"received\":%d,\"deliveredOutside\":%d,\"samples\":%d,\"rawOutside\":%d,\"pulls\":%d}\n",
+           trials, entered, (int)moves, (int)delivered, (int)samples, (int)transient, pulls);
+    return (moves < trials || entered || delivered || !samples || pulls > 2) ? 14 : 0;
 }
