@@ -3,7 +3,7 @@ import Testing
 @testable import OffstageKit
 
 /// Whole tasks from `open` to `close`, on a Mac in memory. Requests enter where those of the command line tool do.
-/// `idle`, `spares` and `escape` follow the groups of the same name in Tests/Regression/isolation.ts.
+/// `idle`, `lifecycle`, `gather`, `spares` and `escape` follow the groups of the same name in Tests/Regression/isolation.ts.
 @MainActor
 struct DesktopFlowTests {
     private let tool = "/usr/bin/true"
@@ -42,6 +42,183 @@ struct DesktopFlowTests {
         }
     }
 
+    // MARK: lifecycle
+
+    @Test func aReservationKeepsOneDisplayForEveryRound() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let batch = try await desk.rpc("reserve", ["task": "lifecycle", "idle": "always", "ttl": 45].merging(area) { a, _ in a })
+            #expect(batch["idleRemaining"] == .null)
+            let place = try #require(batch["workspace"]?.fields), bounds = place["bounds"]?.fields
+            #expect(place["area"] == batch["area"])
+            #expect(bounds?["height"] == 1160)
+            #expect(place["area"]?.fields?["y"]?.double == bounds?["y"]?.double.map { $0 + FakeMac.menuBar })
+            for (idle, seconds) in [("30m", 1800.0), ("2h", 7200)] {
+                let current = try await desk.rpc("keep-alive", on: batch, ["idle": .string(idle)])
+                #expect(abs(try #require(current["idleRemaining"]?.double) - seconds) < 2)
+            }
+            try await desk.rpc("keep-alive", on: batch, ["idle": "always"])
+            let earlier = mac.launch(tool)
+            for follow in [false, true] {
+                try await round(desk, batch, earlier: earlier, follow: follow)
+            }
+            #expect(mac.connections == 1)
+            let closed = try await desk.rpc("close", on: batch)
+            #expect(closed["closed"] == true)
+            #expect(closed["transition"]?.fields?["physicalLayoutChanged"] == false)
+            #expect(mac.screens.count == 1)
+        }
+    }
+
+    /// With `follow` a window that comes back is a new element for Accessibility, and otherwise the old one.
+    private func round(_ desk: FakeDesk, _ batch: DesktopFields, earlier: FakeMac.App, follow: Bool) async throws {
+        let mac = desk.mac
+        let task = try await desk.rpc("acquire", on: batch, ["task": "round", "executable": .string(tool), "follow": .bool(follow)])
+        #expect(task["ttl"] == 45)
+        #expect(task["display"] == batch["display"])
+        try await desk.rpc("keep-alive", on: batch, fails: "OCCUPIED")
+        var (app, window) = try desk.peer(task, tool)
+        func attach(_ pid: pid_t, wait: Int, fails code: String? = nil) async throws -> DesktopFields {
+            try await desk.rpc("attach", on: task, ["pid": .int(pid), "window": .int(window.number), "wait": .int(wait)], fails: code)
+        }
+        func stage(_ reply: DesktopFields) -> String? { reply["attachment"]?.fields?["stage"]?.text }
+        #expect(stage(try await attach(earlier.pid, wait: 4000, fails: "INSTANCE_MISMATCH")) == "preexisting")
+        // The app draws its window late.
+        mac.hide(window)
+        mac.after(0.8) { mac.show(window) }
+        await mac.pass(0.15)
+        #expect(["accessibility", "windowVisible"].contains(stage(try await attach(app.pid, wait: 0, fails: "INSTANCE_NOT_READY"))))
+        let live = try await attach(app.pid, wait: 3000)
+        #expect(stage(live) == "ready")
+        #expect(live["attachment"]?.fields?["attempts"]?.integer ?? 0 > 1)
+        let original = try #require(desk.targets(live).first)
+
+        app.hangs = true
+        await mac.pass(5)
+        #expect(try await desk.rpc("status", on: task)["state"] == "running")
+        try await desk.rpc("click", on: task, ["target": original, "x": 5, "y": 5], fails: "APP_BUSY")
+        #expect(try await desk.rpc("status", on: task)["state"] == "running")
+        app.hangs = false
+        await mac.pass(0.5)
+
+        /// Waits for the window, and binds it again if macOS made a new element of it.
+        func back() async throws -> DesktopValue {
+            var reply: DesktopFields = [:]
+            #expect(try await desk.until(5) {
+                reply = try await desk.rpc("windows", on: task)
+                return desk.targets(reply).count == 1 || desk.waiting(reply).first?["requiresRebind"] == true
+            })
+            #expect(desk.targets(reply).isEmpty == follow)
+            if desk.targets(reply).isEmpty { reply = try await desk.rpc("rebind", on: task, ["window": .int(window.number)]) }
+            #expect(reply["interruptions"] == 0)
+            return try #require(desk.targets(reply).first)
+        }
+        mac.hide(window)
+        #expect(try await desk.until(5) { try await desk.rpc("windows", on: task)["windowState"] == "waitingForWindow" })
+        let gone = try await desk.rpc("status", on: task)
+        #expect(desk.waiting(gone).map { $0["window"] } == [.int(window.number)])
+        #expect(desk.targets(gone).isEmpty)
+        for (op, more) in [("key", ["code": 0]), ("frame", [:]), ("capture", [:])] as [(String, DesktopFields)] {
+            try await desk.rpc(op, on: task, more.merging(["target": original]) { a, _ in a }, fails: "WINDOW_UNAVAILABLE")
+        }
+        mac.show(window, newElement: follow)
+        var target = try await back()
+        #expect(target != original)
+        try await desk.rpc("capture", on: task, ["target": original], fails: "WINDOW_UNAVAILABLE")
+
+        // The app hides during an action of its own controller.
+        let external = try await desk.rpc("begin-action", on: task, ["target": target])
+        mac.hide(window)
+        #expect(try await desk.until(5) { try await desk.rpc("status", on: task)["windowState"] == "waitingForWindow" })
+        mac.show(window, newElement: follow)
+        await mac.pass(0.4)
+        try await desk.rpc("end-action", on: task, ["id": external["receipt"]?.fields?["id"] ?? .null])
+        let second = try await back()
+        #expect(second != target)
+
+        // The same, announced.
+        let action = try await desk.rpc("begin-action", on: task, ["target": second, "mayHide": true])
+        mac.hide(window)
+        await mac.pass(0.15)
+        #expect(try await desk.rpc("end-action", on: task, ["id": action["receipt"]?.fields?["id"] ?? .null])["windowState"] == "waitingForWindow")
+        mac.show(window, newElement: follow)
+        target = try await back()
+        #expect(target != second)
+
+        // A window that was given up on purpose comes back only by `rebind`, also as another window.
+        try await desk.rpc("suspend-window", on: task, ["target": target])
+        mac.hide(window)
+        let previous = window.number
+        if follow { mac.show(window) } else {
+            mac.close(window)
+            window = mac.open(app, window.frame)
+        }
+        await mac.pass(0.45)
+        #expect(desk.targets(try await desk.rpc("windows", on: task)).isEmpty)
+        if !follow { try await desk.rpc("rebind", on: task, ["window": .int(window.number)], fails: "WINDOW_UNAVAILABLE") }
+        let fresh = try await desk.rpc("rebind", on: task, ["previous": .int(previous), "window": .int(window.number)])
+        #expect(desk.windows(fresh) == [window.number])
+        #expect(desk.targets(fresh) != [target])
+
+        let sibling = mac.open(app, CGRect(x: window.frame.minX + 900, y: window.frame.minY + 100, width: 640, height: 420))
+        await mac.pass(0.5)
+        let active = try await desk.rpc("windows", on: task)
+        #expect(active["interruptions"] == 0)
+        #expect(desk.windows(active) == (follow ? [window.number, sibling.number] : [window.number]))
+        #expect(try await desk.rpc("prepare-exit", on: task)["interruptions"] == 0)
+        mac.quit(app)
+        #expect(try await desk.rpc("close", on: task)["reusable"] == true)
+    }
+
+    // MARK: gather
+
+    @Test(arguments: [true, false]) func windowsThatOpenOutsideComeBack(follow: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "gather", "follow": .bool(follow)].merging(area) { a, _ in a })
+            let (app, window) = try desk.peer(task, tool)
+            try await desk.attach(task, app, window)
+            let from = CGRect(x: 80, y: 120, width: 490, height: 320), extra = mac.open(app, from)
+            #expect(try await desk.rpc("windows", on: task)["state"] == "running")
+            #expect(try await desk.until(5) { desk.windows(try await desk.rpc("windows", on: task)).count == (follow ? 2 : 1) })
+            #expect(try desk.area(task).contains(extra.drawn))
+            // The window of a process that the app started.
+            let helper = mac.launch(tool, by: app), other = mac.open(helper, from)
+            await mac.pass(2.6)
+            let after = try await desk.rpc("status", on: task)
+            #expect(after["state"] == "running")
+            #expect(after["interruptions"] == 0)
+            #expect(desk.windows(after) == (follow ? [window.number, extra.number] : [window.number]))
+            #expect(try desk.area(task).contains(other.drawn))
+            #expect(after["returnedWindows"]?.items?.map { $0.fields?["window"] } == [.int(extra.number), .int(other.number)])
+            mac.quit(helper)
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// Before `attach` only the program is known.
+    @Test func aWindowComesBackBeforeItsAppIsAttached() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            // The user's own copy of the program was running before. Its window stays.
+            let own = mac.launch(tool), kept = CGRect(x: 200, y: 200, width: 500, height: 300), users = mac.open(own, kept)
+            let task = try await desk.rpc("open", ["task": "early", "follow": true].merging(area) { a, _ in a })
+            let (app, window) = try desk.peer(task, tool)
+            let extra = mac.open(app, CGRect(x: 80, y: 120, width: 490, height: 320))
+            await mac.pass(0.9)
+            #expect(try desk.area(task).contains(extra.drawn))
+            #expect(users.drawn == kept)
+            try await desk.attach(task, app, window)
+            #expect(try await desk.until(5) {
+                desk.windows(try await desk.rpc("windows", on: task)) == [window.number, extra.number]
+            })
+            #expect(try await desk.rpc("status", on: task)["interruptions"] == 0)
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
     // MARK: spares
 
     @Test func sparesAreListedAndReused() async throws {
@@ -77,7 +254,7 @@ struct DesktopFlowTests {
             #expect(try await desk.rpc("close", on: loan)["closed"] == true)
             #expect(try await displays()[1]["state"] == "free")
             #expect(try await desk.rpc("close", on: again)["closed"] == true)
-            try await mac.finish { try await desk.recorder.removeScreen(standing.id) }
+            _ = try await mac.finish { try await desk.recorder.removeScreen(standing.id) }
 
             mac.typing = true
             await mac.pass(0.5)
@@ -254,6 +431,10 @@ private final class FakeDesk {
         return try CGRect(x: #require(area["x"]?.double), y: #require(area["y"]?.double),
                           width: #require(area["width"]?.double), height: #require(area["height"]?.double))
     }
+
+    func windows(_ reply: DesktopFields) -> [Int] { reply["windows"]?.items?.compactMap { $0.fields?["window"]?.integer } ?? [] }
+    func targets(_ reply: DesktopFields) -> [DesktopValue] { reply["windows"]?.items?.compactMap { $0.fields?["target"] } ?? [] }
+    func waiting(_ reply: DesktopFields) -> [DesktopFields] { reply["waitingWindows"]?.items?.compactMap(\.fields) ?? [] }
 
     /// An app that opens its first window on the display of the task.
     func peer(_ task: DesktopFields, _ tool: String) throws -> (FakeMac.App, FakeMac.Window) {

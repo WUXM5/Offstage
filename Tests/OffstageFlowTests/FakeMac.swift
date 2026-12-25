@@ -14,10 +14,13 @@ final class FakeMac: Mac, @unchecked Sendable {
         /// Where its app has it, and where WindowServer shows it a moment later.
         var frame: CGRect, drawn: CGRect
         var minimized = false
+        /// Its app took it off the screen. WindowServer still shows it until the closing animation ends.
+        fileprivate(set) var hidden = false, shown = true
         /// Accessibility does not list menus and similar windows.
-        var listed: Bool { layer == 0 }
-        var element: AXUIElement { AXUIElementCreateApplication(Window.base + pid_t(number)) }
-        static let base: pid_t = 1_000_000
+        var listed: Bool { layer == 0 && !hidden }
+        var element: AXUIElement { AXUIElementCreateApplication(reference) }
+        fileprivate var reference: pid_t { 1_000_000 * pid_t(1 + elements) + pid_t(number) }
+        fileprivate var elements = 0
 
         init(_ number: Int, _ app: App, _ frame: CGRect, layer: Int, title: String) {
             (self.number, self.app, self.frame, self.drawn, self.layer, self.title) = (number, app, frame, frame, layer, title)
@@ -25,15 +28,15 @@ final class FakeMac: Mac, @unchecked Sendable {
     }
 
     final class App: NSRunningApplication, @unchecked Sendable {
-        let pid: pid_t, file: URL, born: Date
+        let pid: pid_t, parent: pid_t, file: URL, born: Date
         unowned let mac: FakeMac
         /// Its main thread is busy: Accessibility gets no answer, and WindowServer still shows its windows.
         var hangs = false
         var ended = false
 
-        init(_ pid: pid_t, _ file: URL, _ mac: FakeMac) {
+        init(_ pid: pid_t, _ file: URL, _ mac: FakeMac, parent: pid_t) {
             // The kernel counts in microseconds. Never round to a time before the task was opened.
-            (self.pid, self.file, self.mac, born) = (pid, file, mac, Date().addingTimeInterval(0.001))
+            (self.pid, self.file, self.mac, self.parent, born) = (pid, file, mac, parent, Date().addingTimeInterval(0.001))
             super.init()
         }
         override var processIdentifier: pid_t { pid }
@@ -121,11 +124,13 @@ final class FakeMac: Mac, @unchecked Sendable {
         }
     }
 
+    func after(_ seconds: TimeInterval, _ work: @escaping () -> Void) { _ = alarm(in: seconds) { _ in work() } }
+
     /// Something an app does by itself, over and over.
     func every(_ seconds: TimeInterval, while going: @escaping () -> Bool, _ work: @escaping () -> Void) {
         guard going() else { return }
         work()
-        _ = alarm(in: seconds) { [weak self] _ in self?.every(seconds, while: going, work) }
+        after(seconds) { [weak self] in self?.every(seconds, while: going, work) }
     }
 
     /// Until everything that can run without the clock has run.
@@ -181,7 +186,7 @@ final class FakeMac: Mac, @unchecked Sendable {
     private var lastInput = -TimeInterval.infinity
     var recentInput: Bool { typing || uptime - lastInput < 3 }
     var leftButtonDown: Bool { false }
-    func secondsSince(_ input: CGEventType) -> TimeInterval { .infinity }
+    func secondsSince(_ input: CGEventType) -> TimeInterval { uptime }
     var accessibilityAllowed: Bool { true }
     var screenCaptureAllowed: Bool { true }
 
@@ -191,9 +196,9 @@ final class FakeMac: Mac, @unchecked Sendable {
     func app(_ pid: pid_t) -> NSRunningApplication? { running.first { $0.pid == pid } }
     @MainActor var focusTool: URL? { nil }
 
-    @MainActor func launch(_ file: String) -> App {
+    @MainActor func launch(_ file: String, by parent: App? = nil) -> App {
         Self.lastPID += 1
-        let app = App(Self.lastPID, URL(fileURLWithPath: file), self)
+        let app = App(Self.lastPID, URL(fileURLWithPath: file), self, parent: parent?.pid ?? 1)
         running.append(app)
         watch?.changed()
         return app
@@ -214,7 +219,7 @@ final class FakeMac: Mac, @unchecked Sendable {
         guard flavor == PROC_PIDTBSDINFO, let app = running.first(where: { $0.pid == pid }) else { return 0 }
         var info = proc_bsdinfo()
         info.pbi_pid = UInt32(pid)
-        info.pbi_ppid = 1
+        info.pbi_ppid = UInt32(app.parent)
         info.pbi_uid = getuid()
         let born = app.born.timeIntervalSince1970
         info.pbi_start_tvsec = UInt64(born)
@@ -243,23 +248,32 @@ final class FakeMac: Mac, @unchecked Sendable {
         return window
     }
     func close(_ window: Window) { stack.removeAll { $0 === window } }
+    func hide(_ window: Window) {
+        window.hidden = true
+        after(0.12) { if window.hidden { window.shown = false } }
+    }
+    /// The window that comes back can be a new element for Accessibility. The VM showed both.
+    func show(_ window: Window, newElement: Bool = false) {
+        (window.hidden, window.shown) = (false, true)
+        if newElement { window.elements += 1 }
+    }
 
     /// The app reports the new frame at once, WindowServer a moment later.
     func place(_ window: Window, _ frame: CGRect) {
         guard window.frame != frame else { return }
         window.frame = frame
-        _ = alarm(in: 0.015) { _ in window.drawn = window.frame }
+        after(0.015) { window.drawn = window.frame }
     }
 
     private func describe(_ windows: [Window]) -> CFArray {
         windows.map { w -> [String: Any] in
             [kCGWindowNumber as String: w.number, kCGWindowOwnerPID as String: w.app.pid, kCGWindowLayer as String: w.layer,
-             kCGWindowAlpha as String: 1.0, kCGWindowIsOnscreen as String: !w.minimized, kCGWindowBounds as String: w.drawn.dictionaryRepresentation]
+             kCGWindowAlpha as String: 1.0, kCGWindowIsOnscreen as String: w.shown && !w.minimized, kCGWindowBounds as String: w.drawn.dictionaryRepresentation]
         } as CFArray
     }
     func windows(_ option: CGWindowListOption, _ relative: CGWindowID) -> CFArray? {
         if option.contains(.optionIncludingWindow) { return describe(stack.filter { $0.number == Int(relative) }) }
-        return describe(option.contains(.optionOnScreenOnly) ? stack.filter { !$0.minimized } : stack)
+        return describe(option.contains(.optionOnScreenOnly) ? stack.filter { $0.shown && !$0.minimized } : stack)
     }
     func descriptions(_ windows: CFArray?) -> CFArray? {
         guard let windows else { return nil }
@@ -274,7 +288,7 @@ final class FakeMac: Mac, @unchecked Sendable {
     private func find(_ element: AXUIElement) -> Found {
         var pid: pid_t = 0
         ApplicationServices.AXUIElementGetPid(element, &pid)
-        let window = stack.first { Window.base + pid_t($0.number) == pid }
+        let window = stack.first { $0.reference == pid }
         guard let app = window?.app ?? running.first(where: { $0.pid == pid }) else { return .nothing }
         if app.hangs {
             // The caller waits for its timeout, and nothing else on its thread runs.
@@ -290,7 +304,7 @@ final class FakeMac: Mac, @unchecked Sendable {
     /// The element itself knows this. It works while the app hangs.
     func owner(of element: AXUIElement, _ pid: UnsafeMutablePointer<pid_t>) -> AXError {
         let status = ApplicationServices.AXUIElementGetPid(element, pid)
-        if let window = stack.first(where: { Window.base + pid_t($0.number) == pid.pointee }) { pid.pointee = window.app.pid }
+        if let window = stack.first(where: { $0.reference == pid.pointee }) { pid.pointee = window.app.pid }
         return status
     }
     func copy(_ attribute: CFString, of element: AXUIElement, _ value: UnsafeMutablePointer<CFTypeRef?>) -> AXError {
