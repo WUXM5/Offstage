@@ -32,6 +32,7 @@ package enum WindowEvent {
     static var supportsLocalPoint: Bool { localPoint != nil }
 
     @MainActor package static func post(_ event: CGEvent, pid: pid_t, id: Int, frame: CGRect, at point: CGPoint?) {
+        if OpenMenu.takes(event, pid: pid, id: id, at: point) { return }
         let service = PanelService.receiver(of: pid, id: id, frame: frame, pointer: point != nil)
         let pid = service?.pid ?? pid, number = Int64(service?.id ?? id)
         event.setIntegerValueField(CGEventField(rawValue: 51)!, value: number)
@@ -42,6 +43,66 @@ package enum WindowEvent {
             event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: number)
         }
         event.postToPid(pid)
+    }
+}
+
+/// Up to macOS 26 an open menu goes by where the real pointer is. It takes any other click for one outside, closes, and nothing
+/// is chosen (26.6.2, 2026-12-25, 0 of 64). When the user moves the pointer, it forgets the item that the arrow keys reached,
+/// so Return closes it too (1 of 16). Accessibility can still choose.
+@MainActor
+enum OpenMenu {
+    /// The item that the arrow keys reached, and the menu it is in.
+    private static var reached: (menu: Int, item: AXUIElement)?
+
+    static func takes(_ event: CGEvent, pid: pid_t, id: Int, at point: CGPoint?) -> Bool {
+        if #available(macOS 27, *) { return false }
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp:
+            guard let point, Windows.surface(id)?.layer == level, let items = items(pid, at: point) else { return false }
+            if event.type == .leftMouseUp, let item = items.first(where: { AX.frame($0)?.contains(point) == true }) { AX.press(item) }
+            return true
+        case .keyDown, .keyUp:
+            let code = event.getIntegerValueField(.keyboardEventKeycode), step = [125: 1, 126: -1][code]
+            guard step != nil || [36, 49, 76].contains(code), let menu = front(pid),
+                  let items = items(pid, at: CGPoint(x: menu.frame.midX, y: menu.frame.midY)), !items.isEmpty else { return false }
+            let now = (reached?.menu == menu.id ? items.firstIndex { CFEqual($0, reached!.item) } : nil)
+                ?? items.firstIndex { AX.value($0, kAXSelectedAttribute, as: Bool.self) == true }
+            guard let step else {
+                guard let now else { return false }
+                if event.type == .keyDown { reached = nil; AX.press(items[now]) }
+                return true
+            }
+            if event.type == .keyDown {
+                let item = items[now.map { min(max($0 + step, 0), items.count - 1) } ?? (step > 0 ? 0 : items.count - 1)]
+                reached = (menu.id, item)
+                AX.set(item, kAXSelectedAttribute, kCFBooleanTrue)
+            }
+            return true
+        default: return false
+        }
+    }
+
+    private static let level = Int(CGWindowLevelForKey(.popUpMenuWindow))
+
+    /// The menu or submenu that opened last.
+    private static func front(_ pid: pid_t) -> (id: Int, frame: CGRect)? {
+        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] ?? []
+        for row in rows where row[kCGWindowOwnerPID as String] as? pid_t == pid && row[kCGWindowLayer as String] as? Int == level {
+            guard let id = row[kCGWindowNumber as String] as? Int, let data = row[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: data) else { continue }
+            return (id, frame)
+        }
+        return nil
+    }
+
+    /// What can be chosen in the menu at this point. Nil when there is no menu that Accessibility knows.
+    private static func items(_ pid: pid_t, at point: CGPoint) -> [AXUIElement]? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let hit, AX.role(hit) == kAXMenuItemRole,
+              let menu = AX.value(hit, kAXParentAttribute, as: AXUIElement.self) else { return nil }
+        return AX.children(menu).filter { AX.value($0, kAXEnabledAttribute, as: Bool.self) == true }
     }
 }
 
