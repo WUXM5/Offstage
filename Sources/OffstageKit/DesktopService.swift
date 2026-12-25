@@ -484,7 +484,7 @@ package final class DesktopService {
             guard let w = try? Windows.find(WindowQuery(id: number)), let birth = ProcessBirth(Windows.pid(of: w)) else { throw DesktopError("STALE_TARGET") }
             let pid = Windows.pid(of: w)
             // It has no place of the user's to return to.
-            guard !recorder.busyWindows.contains(number) else { throw DesktopError("ON_DISPLAY") }
+            guard !recorder.busyWindows.contains(number), AX.frame(w).map(recorder.shows) != true else { throw DesktopError("ON_DISPLAY") }
             scope = .borrow(number, pid, birth)
         } else {
             let isPeer = args["executable"] != nil
@@ -636,7 +636,8 @@ package final class DesktopService {
             return ["receipt": .object(item)]
         case "close":
             guard args["ifIdle"] == nil else { throw DesktopError("INVALID_SCOPE") }
-            guard cmd.generation == s.gate.generation, s.gate.phase != .manual else { throw DesktopError("CONTROL_REVOKED") }
+            // A command that failed can have paused the task. Its controller may still end it, unless a person stepped in.
+            guard cmd.generation == s.gate.generation || !s.gate.human, s.gate.phase != .manual else { throw DesktopError("CONTROL_REVOKED") }
             return try await close(s)
         case "pause":
             try s.gate.check(cmd.generation)
@@ -794,6 +795,7 @@ package final class DesktopService {
         guard s.scopePID.map(FrontProcess.holdsFront) != true, s.journal.pendingRelease == false else { throw DesktopError("ISOLATION_BREACH") }
         for target in s.targets.values { try target.check(s.reach) }
         try s.gate.resume(generation: s.gate.generation, byHuman: human)
+        s.strays.forgive()
         s.controllerHandoff = nil
         s.incident = nil
         s.unsettled = nil

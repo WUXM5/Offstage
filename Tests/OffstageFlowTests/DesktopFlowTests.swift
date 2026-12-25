@@ -335,6 +335,94 @@ struct DesktopFlowTests {
         }
     }
 
+    /// In 0.10.1 the sixth time was the end of it: the window stayed on the user's screen and the task could not go on.
+    @Test func aWindowComesBackEveryTime() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "restless"].merging(area) { a, _ in a }), area = try desk.area(task)
+            let (app, window) = try desk.peer(task, tool)
+            try await desk.attach(task, app, window)
+            let away = CGRect(x: 80, y: 120, width: 640, height: 480)
+            for _ in 0..<12 {
+                mac.place(window, away)
+                await mac.pass(2)
+                #expect(area.contains(window.drawn))
+            }
+            #expect(try await desk.rpc("status", on: task)["state"] == "running")
+
+            // It leaves again as soon as it is back. The task pauses, and the window still comes back.
+            var going = true
+            mac.every(0.5, while: { going }) { mac.place(window, away) }
+            #expect(try await desk.until(6) { try await desk.rpc("status", on: task)["reason"] == "WINDOW_ESCAPED" })
+            await mac.pass(3)
+            going = false
+            await mac.pass(1)
+            #expect(area.contains(window.drawn))
+            #expect(try await desk.rpc("resume", on: task)["state"] == "running")
+            mac.place(window, away)
+            await mac.pass(1)
+            #expect(area.contains(window.drawn))
+            #expect(try await desk.rpc("status", on: task)["state"] == "running")
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// In 0.10.1 an app that had been in front once before `attach` could never be attached.
+    @Test func anAppThatWentBackToTheBackgroundCanBeAttached() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "eager"].merging(area) { a, _ in a })
+            let (app, window) = try desk.peer(task, tool)
+            mac.activate(app)
+            await mac.pass(0.5)
+            mac.front = nil
+            try await desk.rpc("attach", on: task, ["pid": .int(app.pid), "window": .int(window.number)], fails: "ISOLATION_BREACH")
+            try await desk.rpc("status", on: task)
+            #expect(try await desk.rpc("resume", on: task)["state"] == "running")
+            try await desk.attach(task, app, window)
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    // MARK: Requests that cannot work
+
+    @Test func aWindowOnAVirtualDisplayIsNotBorrowed() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let screen = try await mac.finish { try await desk.recorder.createScreen(width: 1024, height: 768) }
+            let bounds = try #require(mac.screens.values.first { $0.width == 1024 })
+            // The app put it there by itself.
+            let window = mac.open(mac.launch(tool), CGRect(x: bounds.minX + 100, y: bounds.minY + 100, width: 400, height: 300))
+            for place in [["screen": .string(screen.id)], [:]] as [DesktopFields] {
+                try await desk.rpc("open", ["task": "borrow", "window": .int(window.number)].merging(place) { a, _ in a }, fails: "ON_DISPLAY")
+            }
+            _ = try await mac.finish { try await desk.recorder.removeScreen(screen.id) }
+        }
+    }
+
+    @Test func launchSaysWhichTaskItNeeds() async throws {
+        try await FakeDesk.run { desk in
+            let task = try await desk.rpc("open", ["task": "peer"].merging(area) { a, _ in a })
+            try await desk.rpc("launch", on: task, fails: "NEEDS_APP")
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// The client learns the new generation only from a reply that succeeds.
+    @Test func aTaskThatPausedByItselfCanBeClosedAtOnce() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "stopped"].merging(area) { a, _ in a })
+            let app = mac.launch(tool)
+            mac.activate(app)
+            try await desk.rpc("attach", on: task, ["pid": .int(app.pid), "window": 1], fails: "ISOLATION_BREACH")
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
     // MARK: Many displays
 
     /// With a display on HDMI ColorSync has more to do, but nothing piles up. In 0.10.0 this already looked like too many
@@ -470,7 +558,7 @@ private final class FakeDesk {
         let reply = try await mac.finish { await self.service.handle(request) }
         let data = reply.desktop ?? [:]
         #expect(reply.code == code, "\(op): \(reply.code ?? "ok") \(data["reason"]?.text ?? "") \(data["incident"].map { "\($0)" } ?? "")", sourceLocation: place)
-        if let id = data["session"]?.text {
+        if reply.ok, let id = data["session"]?.text {
             grants[id] = (reply.credential ?? grants[id]?.credential, data["generation"]?.integer ?? grants[id]?.generation)
         }
         return data

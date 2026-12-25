@@ -90,7 +90,7 @@ extension DesktopSession {
             outside.insert(id)
             // An ordinary launch places its own windows during a scan.
             if !dedicated && scanning { continue }
-            guard strays.admit(id, at: row.frame, now: now) else { escaped = (id, row); continue }
+            if !strays.admit(id, at: row.frame, now: now) { escaped = (id, row) }
             guard strays.shouldMove(id, now: now) else { continue }
             let app = AXUIElementCreateApplication(row.pid)
             AXUIElementSetMessagingTimeout(app, 0.25)

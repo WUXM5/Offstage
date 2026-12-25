@@ -47,7 +47,8 @@ extension DesktopService {
             stage = "processExited"
             guard ProcessBirth(pid) == born else { throw DesktopError("INSTANCE_MISMATCH") }
             stage = "activation"
-            if s.activated.contains(born) {
+            // Say so once. After `resume` it may be attached, as long as it stays in the background.
+            if s.activated.remove(born) != nil {
                 s.noteActivation(pid)
                 throw DesktopError("ISOLATION_BREACH")
             }

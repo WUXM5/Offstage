@@ -18,33 +18,39 @@ struct StrayWindows {
         let elapsed: TimeInterval
     }
     static let patience: TimeInterval = 2
-    /// An app that keeps moving a window back would flash it on the user's screen forever.
+    /// An app that takes its window away again at once flashes it on the user's screen. After this many
+    /// returns within `restless` the task pauses. The window still comes back every time.
     static let limit = 5
+    static let restless: TimeInterval = 5
 
     private var waiting: [Int: Stray] = [:]
-    private var returns: [Int: Int] = [:]
+    private var returns: [Int: [TimeInterval]] = [:]
     var isEmpty: Bool { waiting.isEmpty }
     func contains(_ window: Int) -> Bool { waiting[window] != nil }
 
     /// False once the window had its chance.
     mutating func admit(_ window: Int, at frame: CGRect, now: TimeInterval) -> Bool {
-        guard returns[window, default: 0] < Self.limit else { return false }
-        guard let stray = waiting[window] else {
-            waiting[window] = Stray(since: now, from: frame, next: now)
-            return true
-        }
-        return now - stray.since < Self.patience
+        let stray = waiting[window] ?? Stray(since: now, from: frame, next: now)
+        waiting[window] = stray
+        return now - stray.since < Self.patience && returns[window, default: []].filter { now - $0 < Self.restless }.count < Self.limit
     }
 
-    func shouldMove(_ window: Int, now: TimeInterval) -> Bool {
-        waiting[window].map { now >= $0.next } ?? false
+    mutating func shouldMove(_ window: Int, now: TimeInterval) -> Bool {
+        guard let stray = waiting[window], now >= stray.next else { return false }
+        // The user should not be left with it, but asking the app takes time on the main thread.
+        if now - stray.since >= Self.patience { waiting[window]?.next = now + 2 }
+        return true
     }
 
     /// An app needs about 0.1 s to follow a request, and up to a second when the Mac is busy.
     mutating func moved(_ window: Int, now: TimeInterval) {
-        waiting[window]?.next = now + 0.3
+        guard let next = waiting[window]?.next else { return }
+        waiting[window]?.next = max(next, now + 0.3)
         waiting[window]?.moved = true
     }
+
+    /// The task goes on, and so does the count from zero.
+    mutating func forgive() { returns.removeAll() }
 
     /// Time spent waiting for the displays does not count.
     mutating func restart() { waiting.removeAll() }
@@ -54,8 +60,8 @@ struct StrayWindows {
         var done: [Return] = []
         for (window, stray) in waiting where !outside.contains(window) {
             waiting[window] = nil
-            guard visible.contains(window) else { continue }
-            if stray.moved { returns[window, default: 0] += 1 }
+            guard visible.contains(window) else { returns[window] = nil; continue }
+            if stray.moved { returns[window] = returns[window, default: []].suffix(Self.limit - 1) + [now] }
             done.append(Return(window: window, from: stray.from, elapsed: now - stray.since))
         }
         return done

@@ -217,6 +217,8 @@ public final class Recorder {
 
     /// 已经在某块虚拟屏上（在录或摆着）的窗口编号
     public var busyWindows: Set<Int> { Set(stages.flatMap { $0.placed.map(\.id) }) }
+    /// On one of the virtual displays, also when its app put it there by itself.
+    func shows(_ frame: CGRect) -> Bool { stages.contains { $0.display.bounds.contains(CGPoint(x: frame.midX, y: frame.midY)) } }
 
     /// 画面在某块虚拟屏上的窗口，不管是谁开的：offstage run 的命令开的窗口没有登记
     public var shownWindows: Set<Int> {

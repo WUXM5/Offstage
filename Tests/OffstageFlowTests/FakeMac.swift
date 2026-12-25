@@ -203,6 +203,11 @@ final class FakeMac: Mac, @unchecked Sendable {
         watch?.changed()
         return app
     }
+    /// It takes the front, as if nothing held it back.
+    @MainActor func activate(_ app: App) {
+        front = app.pid
+        watch?.activated(app.pid)
+    }
     @MainActor func quit(_ app: App) {
         app.ended = true
         running.removeAll { $0 === app }

@@ -49,6 +49,7 @@ extension DesktopService {
             (app, born) = try await launchApp(cmd, s, url: url)
             owned = true
             selected = nil
+        case (.peer, "launch"): throw DesktopError("NEEDS_APP")
         default: throw DesktopError("INVALID_SCOPE")
         }
         let pid = app.processIdentifier

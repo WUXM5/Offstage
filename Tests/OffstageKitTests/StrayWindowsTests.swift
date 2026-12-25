@@ -41,14 +41,20 @@ struct StrayWindowsTests {
         func settle(_ outside: Set<Int>, _ visible: Set<Int>, _ now: Double) -> [StrayWindows.Return] {
             strays.settle(outside: outside, visible: visible, now: now)
         }
+        func shouldMove(_ now: Double) -> Bool { strays.shouldMove(7, now: now) }
         #expect(admit(7, 10))
-        #expect(strays.shouldMove(7, now: 10))
+        #expect(shouldMove(10))
         strays.moved(7, now: 10)
         #expect(admit(7, 10.2))
-        #expect(!strays.shouldMove(7, now: 10.2))
+        #expect(!shouldMove(10.2))
         #expect(admit(7, 10.4))
-        #expect(strays.shouldMove(7, now: 10.4))
+        #expect(shouldMove(10.4))
         #expect(!admit(7, 12))
+        // It does not stay there for want of trying.
+        #expect(shouldMove(12))
+        strays.moved(7, now: 12)
+        #expect(!shouldMove(13.9))
+        #expect(shouldMove(14))
         #expect(settle([7], [7], 12).isEmpty)
         #expect(strays.contains(7))
         #expect(settle([], [7], 12.5) == [.init(window: 7, from: frame, elapsed: 2.5)])
@@ -59,17 +65,24 @@ struct StrayWindowsTests {
         #expect(strays.isEmpty)
     }
 
-    @Test func stopsAWindowThatKeepsLeaving() {
-        var strays = StrayWindows()
-        for round in 0..<StrayWindows.limit {
-            let admitted = strays.admit(7, at: main, now: Double(round))
+    /// Returns every second or so are no fight. The user's own test moved a window away every 2, 3 and 5 seconds.
+    @Test(arguments: [(0.4, false), (2, true), (3, true), (5, true)])
+    func pausesOnlyWhenAWindowLeavesAtOnce(gap: Double, fine: Bool) {
+        var strays = StrayWindows(), now = 0.0
+        for _ in 0..<StrayWindows.limit {
+            let admitted = strays.admit(7, at: main, now: now)
             #expect(admitted)
-            strays.moved(7, now: Double(round))
-            _ = strays.settle(outside: [], visible: [7], now: Double(round) + 0.1)
+            strays.moved(7, now: now)
+            _ = strays.settle(outside: [], visible: [7], now: now + 0.1)
+            now += gap
         }
-        let again = strays.admit(7, at: main, now: 9), other = strays.admit(8, at: main, now: 9)
-        #expect(!again)
+        let again = strays.admit(7, at: main, now: now), other = strays.admit(8, at: main, now: now), move = strays.shouldMove(7, now: now)
+        #expect(again == fine)
         #expect(other)
+        #expect(move)
+        strays.forgive()
+        let forgiven = strays.admit(7, at: main, now: now)
+        #expect(forgiven)
     }
 
     /// A window at the edge grows past it by a pixel each time it fades in.
