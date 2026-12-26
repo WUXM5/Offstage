@@ -11,13 +11,13 @@ extension DesktopCLI {
             ["bind","launch","new-window","attach","detach","prepare-exit","suspend-window","rebind","begin-action","end-action","windows","controls","capabilities","position"]),
         ("input", "Use display points or one recent capture ID. Set target to the window reference. Verify posted actions separately.",
             ["activate","deactivate","move","relative","down","up","drag","click","scroll","text","key","key-down","key-up","press","set-value","verify"]),
-        ("capture", "Request a clean PNG, read the latest JPEG or explicitly record a demo.",
-            ["capture","subscribe","frame","unsubscribe","record","stop-recording"])
+        ("capture", "Request a clean PNG, read the latest JPEG or explicitly record a demo. Recordings are deleted after 30 days unless keep is called with the movie path.",
+            ["capture","subscribe","frame","unsubscribe","record","stop-recording","keep"])
     ]
     private static let arguments = [
         "task","app","window","title","width","height","screen","ttl","follow","target","capture","x","y","toX","toY","steps",
         "dx","dy","button","count","modifiers","phase","momentum","text","code","control","menuBar","popups","id","expected","focused","cursor","fps","after","save",
-        "strict","adapter","url","executable","pid","previous","wait","idle","mayHide","failed","ifIdle","arg","env"
+        "strict","adapter","url","executable","pid","previous","wait","idle","mayHide","failed","ifIdle","arg","env","movie"
     ]
     static var tools: [DesktopValue] {
         groups.map { name, description, ops in

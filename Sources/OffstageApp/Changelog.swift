@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.10.4", month: 12, day: 26, items: [
+            .init(title: L("旧截图会自动清理", "Old screenshots clear themselves"),
+                  detail: L("Agent 测试时会存不少截图，以前一直留着，多了能占十几 GB。现在任务结束一天后自动删掉，任务录像保留 30 天。你自己录的视频一直都在。",
+                            "Agents save a lot of screenshots while they test. These used to stay and could fill many gigabytes. Now they go a day after the task ends, and an agent's recordings after 30 days. Videos you record yourself stay.")),
+            .init(title: L("任务不容易被打断", "Tasks keep going"),
+                  detail: L("你截图时会盖住虚拟屏一小会儿，以前任务会因此停下，现在等一下就继续。某个应用卡住时，也不会再拖慢别的任务。",
+                            "Taking a screenshot covers the virtual display for a moment, and that used to pause the task. Now it waits and goes on. An app that hangs no longer slows down the other tasks.")),
+            .init(title: L("更轻，窗口也不乱闪", "Lighter, with fewer flashes"),
+                  detail: L("Agent 操作时，Offstage 占用的处理器少了三成左右。应用自己挪动窗口时，基本不会再在你的屏幕上闪一下。",
+                            "While an agent works, Offstage uses about a third less processor time. When an app moves its own window, you should hardly ever see it flash on your screen.")),
+        ]),
         ReleaseNote(version: "0.10.3", month: 12, day: 26, items: [
             .init(title: L("虚拟屏固定成几档大小", "Displays now come in a few sizes"),
                   detail: L("有笔记本屏大小、1920 × 1080 和 2560 × 1440。以前 Agent 要多大就建多大，系统记下的旧屏越攒越多，接屏也越来越慢。现在现成的放得下就用现成的，任务之间也更容易接着用同一块屏。",

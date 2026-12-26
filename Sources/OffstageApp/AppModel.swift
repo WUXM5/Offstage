@@ -178,8 +178,7 @@ final class AppModel: ObservableObject {
     @Published var lastTask: String?
     @Published var showDemo = false { didSet { if oldValue != showDemo { desktop.sync() } } }
     enum Destination: Equatable { case desktop, settings }
-    @Published var destination: Destination?
-    func present(_ target: Destination) { destination = target }
+    func present(_ target: Destination) { AppScenes.shared.destination = target }
 
     enum SettingsPage { case record, agent, general, changelog }
     @Published var settingsPage = SettingsPage.record
@@ -287,6 +286,7 @@ final class AppModel: ObservableObject {
             self?.byAgent.remove(info.id)
             if case .failure(let e) = result { self?.notice = e.localizedDescription }
         }
+        desktops.clearSavedFiles()
         let server = ControlServer { req in await AppModel.shared.handle(req) }
         do {
             try server.start()

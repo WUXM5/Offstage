@@ -14,6 +14,7 @@ final class FakeMac: Mac, @unchecked Sendable {
         /// Where its app has it, and where WindowServer shows it a moment later.
         var frame: CGRect, drawn: CGRect
         var minimized = false
+        var dialog = false
         /// Its app took it off the screen. WindowServer still shows it until the closing animation ends.
         fileprivate(set) var hidden = false, shown = true
         /// Accessibility does not list menus and similar windows.
@@ -32,6 +33,8 @@ final class FakeMac: Mac, @unchecked Sendable {
         unowned let mac: FakeMac
         /// Its main thread is busy: Accessibility gets no answer, and WindowServer still shows its windows.
         var hangs = false
+        /// It hangs after so many more answers.
+        var patience: Int?
         var ended = false
 
         init(_ pid: pid_t, _ file: URL, _ mac: FakeMac, parent: pid_t) {
@@ -90,6 +93,8 @@ final class FakeMac: Mac, @unchecked Sendable {
     private weak var watch: Watch?
     private var fenced = false
     private(set) var connections = 0
+    /// How long the main thread stood still because it waited for an app.
+    private(set) var stalled: TimeInterval = 0
     var pointer: CGPoint? = CGPoint(x: 700, y: 400)
     var front: pid_t?
     var keyboard: pid_t? { front }
@@ -253,6 +258,13 @@ final class FakeMac: Mac, @unchecked Sendable {
         stack.insert(window, at: 0)
         return window
     }
+    /// WindowServer put it on another display and did not tell the app. Windows without a title bar only (26.6.2, 27.2).
+    @discardableResult
+    func open(_ app: App, _ frame: CGRect, shownAt place: CGPoint) -> Window {
+        let window = open(app, frame)
+        window.drawn.origin = place
+        return window
+    }
     func close(_ window: Window) { stack.removeAll { $0 === window } }
     func hide(_ window: Window) {
         window.hidden = true
@@ -296,9 +308,14 @@ final class FakeMac: Mac, @unchecked Sendable {
         ApplicationServices.AXUIElementGetPid(element, &pid)
         let window = stack.first { $0.reference == pid }
         guard let app = window?.app ?? running.first(where: { $0.pid == pid }) else { return .nothing }
+        if let left = app.patience {
+            app.patience = left > 0 ? left - 1 : nil
+            app.hangs = left == 0
+        }
         if app.hangs {
             // The caller waits for its timeout, and nothing else on its thread runs.
             uptime += 0.25
+            stalled += 0.25
             return .busy
         }
         return window.map(Found.window) ?? .app(app)
@@ -306,6 +323,12 @@ final class FakeMac: Mac, @unchecked Sendable {
     func number(of window: AXUIElement) -> Int {
         if case .window(let w) = find(window) { return w.number }
         return 0
+    }
+    func answers(_ pid: pid_t) async -> Bool {
+        while let app = running.first(where: { $0.pid == pid }), app.hangs {
+            guard (try? await sleep(.milliseconds(50))) != nil else { return true }
+        }
+        return true
     }
     /// The element itself knows this. It works while the app hangs.
     func owner(of element: AXUIElement, _ pid: UnsafeMutablePointer<pid_t>) -> AXError {
@@ -327,12 +350,12 @@ final class FakeMac: Mac, @unchecked Sendable {
             var origin = w.frame.origin, size = w.frame.size
             switch attribute as String {
             case kAXRoleAttribute: value.pointee = kAXWindowRole as CFString
-            case kAXSubroleAttribute: value.pointee = kAXStandardWindowSubrole as CFString
+            case kAXSubroleAttribute: value.pointee = (w.dialog ? kAXDialogSubrole : kAXStandardWindowSubrole) as CFString
             case kAXTitleAttribute: value.pointee = w.title as CFString
             case kAXPositionAttribute: value.pointee = AXValueCreate(.cgPoint, &origin)
             case kAXSizeAttribute: value.pointee = AXValueCreate(.cgSize, &size)
             case kAXMinimizedAttribute: value.pointee = w.minimized as CFBoolean
-            case kAXModalAttribute: value.pointee = kCFBooleanFalse
+            case kAXModalAttribute: value.pointee = w.dialog as CFBoolean
             case kAXChildrenAttribute: value.pointee = [] as CFArray
             default: return .attributeUnsupported
             }

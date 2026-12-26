@@ -39,17 +39,6 @@ extension DesktopService {
             if canActivate(s) { actions += ["activate","deactivate"] }
             return ["actionsAvailable": .array(actions), "firstFrame":"unknown", "clipboard":false, "globalInput":false,
                     "newWindow": .bool(s.adapter == .chrome && s.follow), "suspendWindow": .bool(s.dedicated)]
-        case "frame":
-            guard let stream = s.stream, s.streamTarget == target.ref else { throw DesktopError("NO_STREAM") }
-            s.streamLastRead = now
-            var result: DesktopFields = ["stream":.string(stream.id)]
-            if let last = try await stream.latest(after: cmd.args["after"]?.integer ?? 0) {
-                result["index"] = .int(last.index)
-                result["ageMs"] = .int(Int((now - last.created) * 1000))
-                result["image"] = .string(last.jpeg.base64EncodedString())
-                result["mimeType"] = "image/jpeg"
-            }
-            return result
         default:
             var frame = target.frame
             let source: SCContentFilter, config: SCStreamConfiguration, size: CGSize
@@ -92,11 +81,28 @@ extension DesktopService {
         let ok = await pending.value
         s.finishingFeed = nil
         guard let file = s.movieFile else { return [:] }
-        s.movieFile = nil
+        let keep = s.keepsMovie
+        (s.movieFile, s.keepsMovie) = (nil, false)
         guard ok else { throw DesktopError("RECORDING_FAILED") }
         s.journal.recording = nil
         try store.save(s.journal)
-        return ["movie": .string(file.path)]
+        if keep { try SavedFiles.keep(file, in: store.folder) }
+        return ["movie": .string(file.path)].merging(keep ? [:] : ["expiresInDays": .int(SavedFiles.movieDays)]) { a, _ in a }
+    }
+
+    /// The latest picture of a stream. It ends when the window changes or the task pauses.
+    func frame(_ cmd: DesktopRequest, _ s: DesktopSession) async throws -> DesktopFields {
+        let target = try s.target(cmd.args.string("target"))
+        guard let stream = s.stream, s.streamTarget == target.ref else { throw DesktopError("NO_STREAM") }
+        s.streamLastRead = now
+        var result: DesktopFields = ["stream":.string(stream.id)]
+        if let last = try await stream.latest(after: cmd.args["after"]?.integer ?? 0) {
+            result["index"] = .int(last.index)
+            result["ageMs"] = .int(Int((now - last.created) * 1000))
+            result["image"] = .string(last.jpeg.base64EncodedString())
+            result["mimeType"] = "image/jpeg"
+        }
+        return result
     }
 
     func media(_ cmd: DesktopRequest, _ s: DesktopSession) async throws -> DesktopFields {
@@ -234,8 +240,10 @@ extension DesktopService {
             if !holds(t.pid, window: t.number) { await hold(t.pid, window: t.number, for: s.id) }
             try validate(cmd, s, t, layout: layout)
         }
+        let earlier = s.lastInput
         s.lastInput = now
-        defer { s.lastInput = now }
+        // Without an event, what the app opens is not the agent's doing.
+        defer { s.lastInput = sent || cmd.op == "activate" ? now : earlier }
         if cmd.op == "activate" { return try await activate(s, t) }
         if cmd.op == "deactivate" {
             guard canActivate(s), FrontProcess.tell(t.pid, active: false, window: t.number) else { throw DesktopError("UNSUPPORTED_BACKGROUND") }
@@ -279,6 +287,37 @@ extension DesktopService {
             sent = true
             updateCursor(s, t)
         }
+        var limit: TimeInterval?
+        /// A screenshot tool covers every display for a moment. This event was not sent, so wait until the tool is gone. What the agent
+        /// saw has to hold until then: the windows of the app are where they were, like the menu to click in, and the capture is valid.
+        func uncovered(_ event: VirtualInput.Action, click: Int? = nil) async throws {
+            let owners = Set(PanelService.processes + [t.pid])
+            func own() -> [Int: CGRect]? { Windows.visibleWindowSnapshot(includingPanels: true)?.filter { owners.contains($0.value.pid) }.mapValues(\.frame) }
+            var seen: [Int: CGRect]?
+            while true {
+                let holds = seen == nil || own() == seen && (args["capture"] == nil || (try? coordinate(args)) != nil)
+                do {
+                    guard holds else { throw VirtualInput.Refusal.occluded }
+                    try deliver(event, click: click)
+                    s.lastInput = now
+                    return
+                } catch VirtualInput.Refusal.occluded {
+                    s.lastInput = earlier
+                    if seen == nil { seen = own() }
+                    if limit == nil { limit = now + 3 }
+                    guard holds, seen != nil, now < limit! else {
+                        var place = d.position
+                        if case .move(let p) = event { place = p }
+                        let cover = place.flatMap { Windows.at(CGPoint(x: $0.x + s.initialArea.minX, y: $0.y + s.initialArea.minY)) }
+                        guard let name = cover.flatMap({ mac.app($0.pid)?.localizedName }) else { throw DesktopError("OCCLUDED") }
+                        throw DesktopError("OCCLUDED", L("「\(name)」的窗口盖住了这里，这一步没有做。任务没有停，稍后再试。",
+                                                         "A window of \(name) covers this place, so nothing was sent. The task keeps running. Try again in a moment."))
+                    }
+                    try await Task.sleep(for: .milliseconds(100))
+                    try s.gate.check(cmd.generation)
+                }
+            }
+        }
         /// A press can close its own window. The input is then complete, and there is nothing left to let go of.
         func lift() throws -> Bool {
             do { try deliver(.up); return true }
@@ -315,8 +354,8 @@ extension DesktopService {
                   Windows.popups(above: t, bound: Set(s.targets.keys)).isEmpty || !t.sheets.isEmpty else { return }
             try await activate(s, t)
         }
-        func place() throws {
-            if args["x"] != nil || args["y"] != nil { try deliver(.move(coordinate(args))) }
+        func place() async throws {
+            if args["x"] != nil || args["y"] != nil { try await uncovered(.move(coordinate(args))) }
             else if args["capture"] != nil { throw DesktopError("INVALID_POINT") }
         }
         func coordinate(_ input: DesktopFields) throws -> CGPoint {
@@ -329,17 +368,17 @@ extension DesktopService {
         }
         defer { if sent { s.gate.ticket = nil } }
         switch cmd.op {
-        case "move": try deliver(.move(coordinate(args)))
+        case "move": try await uncovered(.move(coordinate(args)))
         case "relative":
             guard let p = d.position else { throw DesktopError("NOT_POSITIONED") }
             let delta = try args.point()
-            try deliver(.move(CGPoint(x:p.x + delta.x, y:p.y + delta.y)))
+            try await uncovered(.move(CGPoint(x:p.x + delta.x, y:p.y + delta.y)))
         case "down":
             try await wake()
-            try place()
-            try deliver(.down)
+            try await place()
+            try await uncovered(.down)
         case "up":
-            try place()
+            try await place()
             if try lift() { try await settle() }
         case "click", "drag":
             guard !d.pressed else { throw DesktopError("INVALID_SEQUENCE") }
@@ -352,10 +391,10 @@ extension DesktopService {
                 guard s.reach.contains(CGPoint(x: end!.x + s.initialArea.minX, y: end!.y + s.initialArea.minY))
                 else { throw DesktopError("OUTSIDE_WINDOW") }
             }
-            try place()
+            try await place()
             guard let start = d.position else { throw DesktopError("NOT_POSITIONED") }
             if let end {
-                try deliver(.down)
+                try await uncovered(.down)
                 do {
                     // A real drag begins with a small step, and AppKit measures a resize from there.
                     let far = max(abs(end.x - start.x), abs(end.y - start.y), 1)
@@ -373,13 +412,17 @@ extension DesktopService {
                 if try lift() { try await settle() }
             } else {
                 for click in 1...manner.count {
-                    try deliver(.down, click: click)
+                    if click == 1 { try await uncovered(.down, click: click) }
+                    else {
+                        do { try deliver(.down, click: click) }
+                        catch VirtualInput.Refusal.occluded { throw DesktopError("OCCLUDED_MIDWAY") }
+                    }
                     guard try lift() else { break }
                 }
             }
         case "scroll":
-            try place()
-            try deliver(.scroll(Int32(try args.int("dx", -4096...4096)), Int32(try args.int("dy", -4096...4096))))
+            try await place()
+            try await uncovered(.scroll(Int32(try args.int("dx", -4096...4096)), Int32(try args.int("dy", -4096...4096))))
         case "key", "key-down", "key-up":
             let code = CGKeyCode(try args.int("code", 0...126))
             if cmd.op != "key-up" { try await focus() }

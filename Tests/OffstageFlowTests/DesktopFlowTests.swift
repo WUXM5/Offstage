@@ -650,6 +650,174 @@ struct DesktopFlowTests {
         }
     }
 
+    /// Every question to it waited for its timeout, on the thread that serves all tasks.
+    @Test func aHangingAppDoesNotHoldUpTheOthers() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, other = "/bin/ls"
+            let stuck = try await desk.rpc("open", ["task": "stuck", "executable": .string(tool)])
+            let task = try await desk.rpc("open", ["task": "fine", "executable": .string(other)])
+            let (app, window) = try desk.peer(stuck, tool), (peer, second) = try desk.peer(task, other)
+            let target = try await desk.attach(stuck, app, window)
+            try await desk.attach(task, peer, second)
+            for _ in 0..<2 {
+                let before = mac.stalled
+                app.hangs = true
+                try await desk.rpc("click", on: stuck, ["target": target, "x": 5, "y": 5], fails: "APP_BUSY")
+                await mac.pass(10)
+                try await desk.rpc("heartbeat", on: task)
+                #expect(mac.stalled - before == 0.25)
+                app.hangs = false
+                await mac.pass(1)
+                // It answers again, so it is asked again.
+                #expect(try await desk.rpc("windows", on: stuck)["windows"]?.items?.first?.fields?["target"] == target)
+                // For a moment only, as after a display change. The command waits for it.
+                app.hangs = true
+                mac.after(1) { app.hangs = false }
+                try await desk.rpc("click", on: stuck, ["target": target, "x": 5, "y": 5], fails: "OUTSIDE_WINDOW")
+            }
+            for (session, app) in [(stuck, app), (task, peer)] {
+                mac.quit(app)
+                #expect(try await desk.rpc("close", on: session)["closed"] == true)
+            }
+        }
+    }
+
+    /// It answers the first questions about its windows and not the rest. None of them has closed.
+    @Test func anAppThatHangsHalfwayKeepsItsWindows() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "halfway", "executable": .string(tool), "follow": true])
+            let (app, first) = try desk.peer(task, tool)
+            mac.open(app, first.frame.offsetBy(dx: 40, dy: 40))
+            mac.open(app, CGRect(x: first.frame.minX + 90, y: first.frame.minY + 90, width: 300, height: 180)).dialog = true
+            try await desk.attach(task, app, first)
+            await mac.pass(1)
+            let targets = desk.targets(try await desk.rpc("windows", on: task))
+            #expect(targets.count == 3)
+            for answers in 0..<40 {
+                app.patience = answers
+                await mac.pass(2)
+                (app.hangs, app.patience) = (false, nil)
+                await mac.pass(1)
+                #expect(desk.targets(try await desk.rpc("windows", on: task)) == targets, "\(answers)")
+            }
+            #expect(try await desk.rpc("status", on: task)["interruptions"] == 0)
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// Until 0.10.3 the task paused, even when a screenshot tool covered the display for a moment.
+    @Test func aCoveredClickIsRefusedAndTheTaskGoesOn() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, app = mac.launch(tool)
+            let window = mac.open(app, CGRect(x: 100, y: 80, width: 640, height: 480))
+            let task = try await desk.rpc("open", ["task": "covered", "window": .int(window.number)]), area = try desk.area(task)
+            let bound = try await desk.rpc("bind", on: task), target = try #require(desk.targets(bound).first)
+            await mac.pass(5)
+            let session = try #require(desk.service.sessions.values.first { $0.endedAt == nil }), before = session.lastInput
+            let cover = mac.open(mac.launch("/bin/ls"), area, layer: 25)
+            let place = CGPoint(x: window.drawn.midX - area.minX, y: window.drawn.midY - area.minY), start = mac.uptime
+            try await desk.rpc("click", on: task, ["target": target, "x": .number(place.x), "y": .number(place.y)], fails: "OCCLUDED")
+            #expect((3...4).contains(mac.uptime - start))
+            #expect(try await desk.rpc("status", on: task)["state"] == "running")
+            // What the app opens now is not the agent's doing.
+            #expect(session.lastInput == before)
+            // The user closed the menu that the agent wanted to click in. The click must not reach what is under it.
+            let menu = mac.open(app, CGRect(x: window.drawn.midX - 50, y: window.drawn.midY - 50, width: 100, height: 100), layer: 101)
+            mac.close(cover)
+            mac.open(cover.app, area, layer: 25)
+            mac.after(1) { mac.close(menu) }
+            let again = mac.uptime
+            try await desk.rpc("click", on: task, ["target": target, "x": .number(place.x), "y": .number(place.y)], fails: "OCCLUDED")
+            #expect((1...1.5).contains(mac.uptime - again))
+            mac.quit(cover.app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    @Test(arguments: [true, false]) func anAppLearnsWhereItsWindowIs(attached: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "position", "executable": .string(tool)])
+            let area = try desk.area(task), place = CGPoint(x: area.minX + 313, y: area.minY + 336)
+            let (app, first) = try desk.peer(task, tool)
+            if attached { try await desk.attach(task, app, first) }
+            let window = mac.open(app, CGRect(x: 200, y: 200, width: 400, height: 300), shownAt: place)
+            await mac.pass(1)
+            #expect(window.frame.origin == place && window.drawn == window.frame)
+            // The app may still move the window itself.
+            mac.place(window, window.frame.offsetBy(dx: 40, dy: 0))
+            await mac.pass(1)
+            #expect(window.frame.origin.x == place.x + 40)
+            #expect(try await desk.rpc("status", on: task)["interruptions"] == 0)
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// The app says so before the next look at the windows.
+    @Test func aWindowThatMovesAwayComesBackAtOnce() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "mover", "executable": .string(tool)]), area = try desk.area(task)
+            let (app, window) = try desk.peer(task, tool), away = CGRect(x: 80, y: 120, width: 640, height: 480)
+            try await desk.attach(task, app, window)
+            let session = try #require(desk.service.sessions.values.first { $0.endedAt == nil })
+            @MainActor func moves() {
+                mac.place(window, away)
+                session.receive(.moved(window.element))
+            }
+            moves()
+            #expect(area.contains(window.frame))
+            // An app that insists gets it once a second, and the looks count how often.
+            moves()
+            #expect(window.frame == away)
+            await mac.pass(1)
+            #expect(area.contains(window.drawn))
+            // A window that moves on its display is left alone.
+            mac.place(window, window.frame.offsetBy(dx: 30, dy: 0))
+            let place = window.frame
+            session.receive(.moved(window.element))
+            #expect(window.frame == place)
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    // MARK: Files
+
+    /// The user pressed Record in the window of the task.
+    @Test(arguments: [true, false]) func aRecordingOfTheUserStays(user: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let task = try await desk.rpc("open", ["task": "movie"].merging(area) { a, _ in a })
+            let session = try #require(desk.service.sessions.values.first { $0.endedAt == nil }), store = desk.service.store.folder
+            let folder = store.appendingPathComponent(session.id.uuidString), movie = folder.appendingPathComponent(UUID().uuidString + ".mp4")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try Data([1]).write(to: movie)
+            (session.movieFile, session.keepsMovie, session.finishingFeed) = (movie, user, Task { true })
+            #expect(try await desk.mac.finish { try? await desk.service.finishFeed(session) }?["expiresInDays"] == (user ? nil : 30))
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+            SavedFiles.clear(store, except: [], now: Date().addingTimeInterval(400 * 86_400))
+            #expect(FileManager.default.fileExists(atPath: movie.path) == user)
+        }
+    }
+
+    @Test func aRecordingIsKeptByItsPath() async throws {
+        try await FakeDesk.run { desk in
+            let task = desk.service.store.folder.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: task, withIntermediateDirectories: true)
+            let movie = task.appendingPathComponent(UUID().uuidString + ".mp4"), capture = task.appendingPathComponent(UUID().uuidString + ".png")
+            for file in [movie, capture] { try Data([1]).write(to: file) }
+            #expect(try await desk.rpc("keep", ["movie": .string(movie.path)])["kept"] == true)
+            try await desk.rpc("keep", ["movie": .string(capture.path)], fails: "NO_RECORDING")
+            try await desk.rpc("keep", ["movie": .string(task.appendingPathComponent("b.mp4").path)], fails: "NO_RECORDING")
+            try await desk.rpc("keep", ["movie": "/usr/share/none.mp4"], fails: "NO_RECORDING")
+            SavedFiles.clear(desk.service.store.folder, except: [], now: Date().addingTimeInterval(400 * 86_400))
+            #expect(FileManager.default.fileExists(atPath: movie.path) && !FileManager.default.fileExists(atPath: capture.path))
+        }
+    }
+
     /// Until 2277e4d the task paused with WINDOW_ESCAPED.
     @Test func aMenuMayReachPastTheEdge() async throws {
         try await FakeDesk.run { desk in

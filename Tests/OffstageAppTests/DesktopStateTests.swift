@@ -1,4 +1,5 @@
 import Combine
+import Foundation
 import Testing
 @testable import OffstageApp
 
@@ -17,6 +18,24 @@ struct DesktopStateTests {
         updates = 0
         for _ in 0..<10 { state.updateLayout() }
         #expect(state.focused == nil)
+        #expect(updates == 1)
+    }
+
+    /// Each update draws the icon again in the menu bar of every display.
+    @Test func theMenuBarIconFollowsOnlyWhatItShows() async {
+        let model = AppModel(), scenes = AppScenes(model)
+        var updates = 0
+        let observation = scenes.objectWillChange.sink { updates += 1 }
+        defer { observation.cancel() }
+        func settle() async { await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } } }
+
+        model.toast = "Saved"
+        model.busy = true
+        await settle()
+        #expect(updates == 0)
+        model.showDemo = true
+        await settle()
+        #expect(scenes.icon.running && scenes.icon.tasks == 1)
         #expect(updates == 1)
     }
 

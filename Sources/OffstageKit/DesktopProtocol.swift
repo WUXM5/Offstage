@@ -81,7 +81,7 @@ package struct DesktopRequest: Codable, Sendable {
         "open":["task","window","app","executable","run","active","inside","screen","follow","title","strict","width","height","ttl","adapter"],
         "reserve":["task","executable","app","width","height","ttl","idle","ifIdle"],
         "acquire":["task","executable","app","follow"], "keep-alive":["idle"],
-        "status":[],"position":[],"list":[],"recovery":[],"recover":["acknowledge"],"action":["id"],
+        "status":[],"position":[],"list":[],"recovery":[],"recover":["acknowledge"],"keep":["movie"],"action":["id"],
         "launch":["url","x","y","width","height","arg","env"],"new-window":["url","x","y","width","height"],
         "bind":[],"attach":["pid","window","wait"],"detach":[],"prepare-exit":[],"progress":["completed","total"],"heartbeat":[],"close":["ifIdle"],
         "suspend-window":["target"],"rebind":["window","previous"],
@@ -132,6 +132,9 @@ package struct DesktopError: LocalizedError, Equatable {
         case "CONTROL_REVOKED": return L("控制权已变化，请重新读取会话状态。", "Control changed. Refresh the session state.")
         case "STALE_CAPTURE", "STALE_TARGET": return L("目标或画面已失效，请重新观察。", "The target or image expired. Observe again.")
         case "SYSTEM_DRAG": return L("系统拖放只跟着真鼠标走，虚拟指针拖不动。换一种方式放入内容。", "macOS drag and drop follows the real pointer, so the virtual pointer cannot carry it. Deliver the content another way.")
+        case "OCCLUDED_MIDWAY": return L("只点了一部分，之后别的窗口盖住了这里，剩下的没有点。任务没有停，先重新截图看看。", "Some of the clicks were sent. Then another window covered this place, and the rest were not. The task keeps running. Capture again before you go on.")
+        case "OCCLUDED": return L("另一个应用的窗口盖住了这里，这一步没有做。任务没有停，稍后再试。", "A window of another app covers this place, so nothing was sent. The task keeps running. Try again in a moment.")
+        case "NO_RECORDING": return L("找不到这段任务录像。路径用 stop-recording 返回的 movie。", "There is no such recording of a task. Use the movie path that stop-recording returned.")
         case "APP_BUSY": return L("应用正忙，暂时没有回应。任务没有停，稍后再试。", "The app is busy and did not answer. The task keeps running. Try again in a moment.")
         case "SESSION_NOT_FOUND": return L("找不到这个会话。它可能已经结束、Offstage 重启过，或是由别的客户端开启的。", "No such session here. It ended, Offstage restarted, or another client opened it.")
         case "FOCUS_MISMATCH": return L("键盘焦点与目标窗口不一致。", "The target window does not have keyboard focus.")

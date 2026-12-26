@@ -169,13 +169,16 @@ struct VirtualInputTests {
         try mouse.perform(.move(CGPoint(x: 400, y: 200)), lease: id)
         f.above = [.init(frame: f.frame)]
         #expect(throws: VirtualInput.Refusal.occluded) { try mouse.perform(.down, lease: id) }
-        f.above = []
-        #expect(throws: VirtualInput.Refusal.staleLease) { try mouse.perform(.down, lease: id) }
-        let next = try f.open()
-        let nextID = try #require(next.lease)
-        f.frame.origin.x += 1
-        #expect(throws: VirtualInput.Refusal.staleTarget) { try next.perform(.down, lease: nextID) }
         #expect(!mouse.pressed && f.observed.count == 1)
+        // Nothing was sent, so the same click can follow once the other window is gone.
+        f.above = []
+        try mouse.perform(.down, lease: id)
+        try mouse.perform(.up, lease: id)
+        #expect(f.observed.count == 3)
+        f.frame.origin.x += 1
+        #expect(throws: VirtualInput.Refusal.staleTarget) { try mouse.perform(.down, lease: id) }
+        #expect(throws: VirtualInput.Refusal.staleLease) { try mouse.perform(.down, lease: id) }
+        #expect(!mouse.pressed && f.observed.count == 3)
     }
 
     @Test func cancelDragReleasesOnlyOriginalTargetAndRevokesQueue() throws {

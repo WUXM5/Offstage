@@ -598,7 +598,7 @@ public final class Recorder {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard sessions.contains(where: { $0 === s }), !Task.isCancelled else { return }
             let timeUp = duration.map { Date().timeIntervalSince(s.info.startedAt) >= $0 } ?? false
-            let windowGone = s.window.map { AX.frame($0) == nil } ?? false
+            let windowGone = s.window.map { AX.frame($0) == nil && !StuckApps.contains($0) } ?? false
             if timeUp || windowGone || s.delegate.streamStopped {
                 do { onAutoStop?(s.info, .success(try await stop(s.info.id))) } catch { onAutoStop?(s.info, .failure(error)) }
                 return
@@ -1101,6 +1101,7 @@ public final class Recorder {
     }
 
     private func restore(_ p: Placed) async {
+        _ = await waitUntil(6) { !StuckApps.contains(p.window) }
         guard AX.frame(p.window) != nil else { return }  // 窗口已经关了
         // 接撤屏后的巡视会把这次移动当成系统挪的，又搬回虚拟屏
         lateWatch?.cancel()

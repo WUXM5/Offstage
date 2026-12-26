@@ -41,6 +41,8 @@ final class PointerFence: @unchecked Sendable {
     @MainActor private static var current: PointerFence?
     private let layout = OSAllocatedUnfairLock(initialState: PointerLayout())
     private var port: CFMachPort?
+    private let off = OSAllocatedUnfairLock(initialState: false)
+    @MainActor private var checked = -TimeInterval.infinity
     /// Where the last event was held back, and the point next to it.
     private let held = OSAllocatedUnfairLock<(at: CGPoint, beside: CGPoint)?>(initialState: nil)
     private let settling = DispatchQueue(label: "Offstage pointer", qos: .userInteractive)
@@ -71,19 +73,32 @@ final class PointerFence: @unchecked Sendable {
     }
 
     @MainActor static func protects(_ id: CGDirectDisplayID) -> Bool {
-        guard let current, let port = current.port, CFMachPortIsValid(port),
-              CGEvent.tapIsEnabled(tap: port) else { return false }
+        guard let current, let port = current.port, CFMachPortIsValid(port), current.enabled(port) else { return false }
         let bounds = CGDisplayBounds(id)
         return current.layout.withLock { !$0.visible.isEmpty && $0.hidden[id] == bounds }
+    }
+
+    /// WindowServer takes a millisecond or two to answer, and every command asks several times. It also says so when it switches the
+    /// tap off, so once a second is enough.
+    @MainActor private func enabled(_ port: CFMachPort) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        if off.withLock({ $0 }) || now - checked >= 1 {
+            checked = now
+            // First, so that a notice that arrives during the question stays.
+            off.withLock { $0 = false }
+            if !CGEvent.tapIsEnabled(tap: port) { off.withLock { $0 = true } }
+        }
+        return !off.withLock { $0 }
     }
 
     private init?() {
         guard let port = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap,
             options: .defaultTap, eventsOfInterest: Self.mask, callback: { _, type, event, context in
                 let fence = Unmanaged<PointerFence>.fromOpaque(context!).takeUnretainedValue()
-                if type == .tapDisabledByTimeout {
-                    if let port = fence.port, CFMachPortIsValid(port) { CGEvent.tapEnable(tap: port, enable: true) }
-                } else if type != .tapDisabledByUserInput {
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    fence.off.withLock { $0 = true }
+                    if type == .tapDisabledByTimeout, let port = fence.port, CFMachPortIsValid(port) { CGEvent.tapEnable(tap: port, enable: true) }
+                } else {
                     let p = event.location
                     let q = fence.layout.withLock { $0.correction(for: p) }
                     let next = q.map { (at: $0, beside: PointerLayout.beside($0, from: p)) }

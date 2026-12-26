@@ -110,11 +110,51 @@ extension DesktopSession {
         return escaped
     }
 
-    /// Accessibility announces a new window before most apps draw it.
-    func receive(_ window: AXUIElement) {
-        guard owned, dedicated || !scanning, let frame = AX.frame(window), !frame.isEmpty,
-              !reach.contains(frame), !AX.isMinimized(window) else { return }
-        bring(window, from: frame)
+    /// Accessibility announces a new window before most apps draw it, and a move about when WindowServer shows it (26.6.2, 27.2).
+    func receive(_ notice: WindowWatch.Notice) {
+        guard owned, dedicated || !scanning else { return }
+        func outside(_ window: AXUIElement) -> CGRect? {
+            AXUIElementSetMessagingTimeout(window, 0.25)
+            return AX.frame(window).flatMap { $0.isEmpty || reach.contains($0) || AX.isMinimized(window) ? nil : $0 }
+        }
+        switch notice {
+        case .opened(let window):
+            if let frame = outside(window) { bring(window, from: frame) }
+        case .moved(let window):
+            // The agent or the user is dragging it. Apps also announce moves of other things than windows.
+            guard device?.pressed != true, let frame = outside(window), AX.role(window) == kAXWindowRole else { return }
+            // An app that insists would move it again at once, and so on without end. The next look has a limit for that.
+            let id = Windows.id(of: window), now = mac.uptime
+            guard now - recalled[id, default: -.infinity] > 1 else { return }
+            recalled = recalled.filter { now - $0.value <= 1 }
+            recalled[id] = now
+            bring(window, from: frame, to: targets[id]?.frame)
+        case .other: break
+        }
+    }
+
+    /// WindowServer opens a new window on the task's display. When it has no title bar its app never hears of that, and then opens its
+    /// menus and takes its pictures where it believes the window is. Setting the position it has now tells the app (26.6.2, 27.2).
+    func inform(_ rows: [Int: Windows.VisibleWindow], owns: (pid_t) -> Bool) {
+        informed.formIntersection(rows.keys)
+        unchecked = unchecked.filter { rows[$0.key] != nil }
+        for (id, row) in rows where row.layer == 0 && !informed.contains(id) && reach.contains(row.frame) && owns(row.pid) {
+            let last = unchecked[id], looks = (last?.looks ?? 0) + 1
+            unchecked[id] = (row.frame, looks)
+            // It is still opening or on the move.
+            guard last?.frame == row.frame else { continue }
+            let app = AXUIElementCreateApplication(row.pid)
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            guard let windows = AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self) else { continue }
+            let window = windows.first { Windows.id(of: $0) == id }, frame = window.flatMap(AX.frame)
+            // Accessibility can list it later than WindowServer shows it. Some it never lists.
+            guard frame?.size == row.frame.size || looks >= 10 else { continue }
+            unchecked[id] = nil
+            informed.insert(id)
+            guard let window, let frame, frame.size == row.frame.size, frame.origin != row.frame.origin else { continue }
+            var origin = row.frame.origin
+            AX.set(window, kAXPositionAttribute, AXValueCreate(.cgPoint, &origin)!)
+        }
     }
 
     /// The program that belongs to the task while its process is unknown.
@@ -264,7 +304,26 @@ extension DesktopService {
             s.confine(pid)
             for child in s.children.keys { s.confine(child) }
         } else if let mine = newcomers(s) {
-            for app in mac.apps where mine(app.processIdentifier) { s.confine(app.processIdentifier) }
+            let apps = mac.apps.map(\.processIdentifier).filter(mine)
+            for pid in apps { s.confine(pid) }
+            listen(s, to: apps)
+        }
+    }
+
+    /// A window that an app of a run moves to the user's screen, or opens there late, comes back sooner than with the next look.
+    private func listen(_ s: DesktopSession, to apps: [pid_t]) {
+        guard case .run = s.scope else { return }
+        s.watches = s.watches.filter { apps.contains($0.key) }
+        for pid in apps where s.watches[pid] == nil {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            // It is still starting, or busy. Each of the calls below would wait for it.
+            guard AX.value(app, kAXRoleAttribute, as: String.self) != nil else { continue }
+            let watch = WindowWatch(pid: pid) { [weak self, weak s] notice in
+                guard let self, let s, !displaysMoving, s.gate.phase == .running else { return }
+                s.receive(notice)
+            }
+            if watch.listening { s.watches[pid] = watch }
         }
     }
 
@@ -308,6 +367,12 @@ extension DesktopService {
         if let old = s.activatedPID, old != front.pid, let window = s.activatedWindow { _ = FrontProcess.tell(old, active: false, window: window) }
         guard FrontProcess.tell(front.pid, active: true, window: front.id) else { return }
         (s.activatedWindow, s.activatedPID) = (front.id, front.pid)
+    }
+
+    func inform(_ s: DesktopSession, _ rows: [Int: Windows.VisibleWindow]) {
+        guard s.owned else { return }
+        if let pid = s.scopePID ?? s.pendingPID { s.inform(rows) { $0 == pid || s.ownsHelper($0) } }
+        else if let mine = newcomers(s) { s.inform(rows, owns: mine) }
     }
 
     func gatherEarly(_ s: DesktopSession, _ rows: [Int: Windows.VisibleWindow]) {

@@ -66,18 +66,20 @@ struct DesktopStore {
 @MainActor
 final class WindowWatch {
     private var observer: AXObserver?
-    /// The window, when the notice is about a new one.
-    private let changed: (AXUIElement?) -> Void
+    enum Notice { case opened(AXUIElement), moved(AXUIElement), other }
+    private let changed: (Notice) -> Void
     private(set) var listening = false
-    init(pid: pid_t, changed: @escaping (AXUIElement?) -> Void) {
+    init(pid: pid_t, changed: @escaping (Notice) -> Void) {
         self.changed = changed
         var result: AXObserver?
         guard AXObserverCreate(pid, { _, element, name, data in
             guard let data else { return }
             let watch = Unmanaged<WindowWatch>.fromOpaque(data).takeUnretainedValue()
-            let created = name as String == kAXWindowCreatedNotification ? element : nil
-            nonisolated(unsafe) let window = created
-            MainActor.assumeIsolated { watch.changed(window) }
+            nonisolated(unsafe) let window = element
+            let name = name as String
+            MainActor.assumeIsolated {
+                watch.changed(name == kAXWindowCreatedNotification ? .opened(window) : name == kAXMovedNotification ? .moved(window) : .other)
+            }
         }, &result) == .success, let o = result else { return }
         observer = o
         let app = AXUIElementCreateApplication(pid)
@@ -296,6 +298,13 @@ final class DesktopSession {
     var activated = Set<ProcessBirth>()
     var children: [pid_t: ProcessBirth] = [:]
     var strays = StrayWindows()
+    /// The apps of a run, which tell when a window opens or moves.
+    var watches: [pid_t: WindowWatch] = [:]
+    /// When a window was last brought back on such a notice.
+    var recalled: [Int: TimeInterval] = [:]
+    /// Windows whose app knows where they are, and where the others were at the last look. See inform.
+    var informed = Set<Int>()
+    var unchecked: [Int: (frame: CGRect, looks: Int)] = [:]
     /// When each process of the task was first told to open windows here.
     var confined: [pid_t: TimeInterval] = [:]
     /// Its display is gone or unusable.
@@ -335,6 +344,8 @@ final class DesktopSession {
     var streamLastRead: TimeInterval = 0
     var finishingFeed: Task<Bool, Never>?
     var movieFile: URL?
+    /// The user started it, so it is theirs.
+    var keepsMovie = false
     var progress: TaskProgress?
     var lastAction = ""
     var manualWindow: Int?

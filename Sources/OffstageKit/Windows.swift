@@ -52,7 +52,14 @@ public struct WindowQuery: Sendable, Equatable {
 
 /// 所有应用的窗口：列出来、按条件找。只读别的进程，可以在后台线程调。
 public enum Windows {
-    public static func id(of window: AXUIElement) -> Int { mac.number(of: window) }
+    public static func id(of window: AXUIElement) -> Int {
+        var id = 0
+        _ = StuckApps.ask(window) {
+            id = mac.number(of: window)
+            return id == 0 ? .cannotComplete : .success
+        }
+        return id
+    }
     static func number(of window: AXUIElement) -> Int {
         var id: CGWindowID = 0
         return windowID?(window, &id) == .success ? Int(id) : 0

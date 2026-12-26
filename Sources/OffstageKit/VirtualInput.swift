@@ -43,6 +43,7 @@ package enum WindowEvent {
             event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: number)
         }
         event.postToPid(pid)
+        RealMac.forgetWindows()
     }
 
     /// A key goes to the current window of the app, whatever window the event names.
@@ -370,7 +371,7 @@ package final class VirtualInput {
             if case .keyUp(let code) = action { return try letGo(code, manner.modifiers) }
             let live = try verify()
             try deliver(action, live: live, manner: manner)
-        } catch let error as Refusal where [.invalidSequence, .noPosition, .outsideWindow, .systemDrag].contains(error) {
+        } catch let error as Refusal where [.invalidSequence, .noPosition, .outsideWindow, .systemDrag, .occluded].contains(error) {
             throw error
         } catch {
             _ = revoke()

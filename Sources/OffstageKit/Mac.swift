@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import OffstagePlacement
+import os
 
 /// What tasks and displays ask of macOS. The app runs on `RealMac`. A test runs the same code on a desktop in memory,
 /// where ten minutes pass at once and an app can misbehave on request.
@@ -38,6 +39,8 @@ protocol Mac: Sendable {
     func spaces(_ mask: Int32, of window: Int) -> [Int]?
     func assign(_ pid: pid_t, to display: CGDirectDisplayID?)
     func number(of window: AXUIElement) -> Int
+    /// Asks from a thread of its own, and waits for as long as the app takes.
+    func answers(_ pid: pid_t) async -> Bool
     func owner(of element: AXUIElement, _ pid: UnsafeMutablePointer<pid_t>) -> AXError
     func copy(_ attribute: CFString, of element: AXUIElement, _ value: UnsafeMutablePointer<CFTypeRef?>) -> AXError
     func set(_ attribute: CFString, of element: AXUIElement, _ value: CFTypeRef) -> AXError
@@ -89,15 +92,16 @@ func CGPreflightScreenCaptureAccess() -> Bool { mac.screenCaptureAllowed }
 
 @discardableResult
 func AXUIElementCopyAttributeValue(_ element: AXUIElement, _ attribute: CFString, _ value: UnsafeMutablePointer<CFTypeRef?>) -> AXError {
-    mac.copy(attribute, of: element, value)
+    StuckApps.ask(element) { mac.copy(attribute, of: element, value) }
 }
 @discardableResult
 func AXUIElementSetAttributeValue(_ element: AXUIElement, _ attribute: CFString, _ value: CFTypeRef) -> AXError {
-    mac.set(attribute, of: element, value)
+    // An app that is stuck still does this later, so send it anyway.
+    StuckApps.ask(element, always: true) { mac.set(attribute, of: element, value) }
 }
 @discardableResult
 func AXUIElementIsAttributeSettable(_ element: AXUIElement, _ attribute: CFString, _ answer: UnsafeMutablePointer<DarwinBoolean>) -> AXError {
-    mac.settable(attribute, of: element, answer)
+    StuckApps.ask(element) { mac.settable(attribute, of: element, answer) }
 }
 @discardableResult
 func AXUIElementPerformAction(_ element: AXUIElement, _ action: CFString) -> AXError { mac.perform(action, on: element) }
@@ -135,6 +139,45 @@ extension Task where Success == Never, Failure == Never {
 }
 extension ContinuousClock { static var now: Instant { mac.instant } }
 extension ContinuousClock.Instant { static var now: Self { mac.instant } }
+
+/// A question to an app whose main thread is stuck waits for its timeout. The questions come from Offstage's own main thread,
+/// so one such app held up the commands of every task (3.3 s for one click, 2026-12-26). After the first timeout nobody asks it
+/// again until it has answered on another thread.
+enum StuckApps {
+    private static let pids = OSAllocatedUnfairLock<Set<pid_t>>(initialState: [])
+
+    static func contains(_ pid: pid_t) -> Bool { pids.withLock { $0.contains(pid) } }
+    static func contains(_ element: AXUIElement) -> Bool { contains(Windows.pid(of: element)) }
+
+    static func ask(_ element: AXUIElement, always: Bool = false, _ question: () -> AXError) -> AXError {
+        var pid: pid_t = 0
+        AXUIElementGetPid(element, &pid)
+        let app = pid
+        guard app > 0 else { return question() }
+        guard always || !contains(app) else { return .cannotComplete }
+        let start = mac.uptime, answer = question()
+        // An app that quit or is still starting says so at once.
+        guard answer == .cannotComplete, mac.uptime - start > 0.08, pids.withLock({ $0.insert(app).inserted }) else { return answer }
+        Task {
+            while !(await mac.answers(app)) { try? await Task.sleep(for: .milliseconds(200)) }
+            pids.withLock { _ = $0.remove(app) }
+        }
+        return answer
+    }
+}
+
+/// WindowServer takes a few milliseconds to list all windows (4.7 on a MacBook with 24 of them), and a single command looks a dozen
+/// times. A list from the last 15 ms still holds, unless Offstage moved, pressed or sent something since.
+struct RecentList<List> {
+    static var lifetime: TimeInterval { 0.015 }
+    private var last: (list: List, asked: TimeInterval)?
+    private var dropped = -TimeInterval.infinity
+
+    func list(at now: TimeInterval) -> List? { last.flatMap { now - $0.asked < Self.lifetime ? $0.list : nil } }
+    /// Another thread can have asked before the change and get its answer after it.
+    mutating func keep(_ list: List?, asked: TimeInterval) { if asked > max(dropped, last?.asked ?? dropped) { last = list.map { ($0, asked) } } }
+    mutating func drop(at now: TimeInterval) { (last, dropped) = (nil, now) }
+}
 
 // MARK: The real one
 
@@ -176,22 +219,48 @@ struct RealMac: Mac {
     var keyboard: pid_t? { FrontProcess.reportedKeyboard }
     @MainActor var focusTool: URL? { FocusGuard.tool }
 
-    func windows(_ option: CGWindowListOption, _ relative: CGWindowID) -> CFArray? { CoreGraphics.CGWindowListCopyWindowInfo(option, relative) }
+    private static let visible = OSAllocatedUnfairLock(uncheckedState: RecentList<CFArray>())
+    /// Something is about to change on screen.
+    static func forgetWindows() { visible.withLockUnchecked { $0.drop(at: ProcessInfo.processInfo.systemUptime) } }
+
+    func windows(_ option: CGWindowListOption, _ relative: CGWindowID) -> CFArray? {
+        guard option == [.optionOnScreenOnly, .excludeDesktopElements], relative == 0 else { return CoreGraphics.CGWindowListCopyWindowInfo(option, relative) }
+        let asked = uptime
+        if let list = Self.visible.withLockUnchecked({ $0.list(at: asked) }) { return list }
+        let list = CoreGraphics.CGWindowListCopyWindowInfo(option, relative)
+        Self.visible.withLockUnchecked { $0.keep(list, asked: asked) }
+        return list
+    }
     func descriptions(_ windows: CFArray?) -> CFArray? { CoreGraphics.CGWindowListCreateDescriptionFromArray(windows) }
     func spaces(_ mask: Int32, of window: Int) -> [Int]? { Windows.spaces(mask, of: window) }
     func assign(_ pid: pid_t, to display: CGDirectDisplayID?) { Windows.assignSpace(pid, of: display) }
     func number(of window: AXUIElement) -> Int { Windows.number(of: window) }
+    func answers(_ pid: pid_t) async -> Bool {
+        await withCheckedContinuation { reply in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let app = AXUIElementCreateApplication(pid), start = uptime
+                AXUIElementSetMessagingTimeout(app, 5)
+                var role: CFTypeRef?
+                let answer = ApplicationServices.AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role)
+                reply.resume(returning: answer != .cannotComplete || uptime - start < 1)
+            }
+        }
+    }
     func owner(of element: AXUIElement, _ pid: UnsafeMutablePointer<pid_t>) -> AXError { ApplicationServices.AXUIElementGetPid(element, pid) }
     func copy(_ attribute: CFString, of element: AXUIElement, _ value: UnsafeMutablePointer<CFTypeRef?>) -> AXError {
         ApplicationServices.AXUIElementCopyAttributeValue(element, attribute, value)
     }
     func set(_ attribute: CFString, of element: AXUIElement, _ value: CFTypeRef) -> AXError {
-        ApplicationServices.AXUIElementSetAttributeValue(element, attribute, value)
+        defer { Self.forgetWindows() }
+        return ApplicationServices.AXUIElementSetAttributeValue(element, attribute, value)
     }
     func settable(_ attribute: CFString, of element: AXUIElement, _ answer: UnsafeMutablePointer<DarwinBoolean>) -> AXError {
         ApplicationServices.AXUIElementIsAttributeSettable(element, attribute, answer)
     }
-    func perform(_ action: CFString, on element: AXUIElement) -> AXError { ApplicationServices.AXUIElementPerformAction(element, action) }
+    func perform(_ action: CFString, on element: AXUIElement) -> AXError {
+        defer { Self.forgetWindows() }
+        return ApplicationServices.AXUIElementPerformAction(element, action)
+    }
 
     func displays(_ limit: UInt32, _ ids: UnsafeMutablePointer<CGDirectDisplayID>?, _ count: UnsafeMutablePointer<UInt32>?) -> CGError {
         CoreGraphics.CGGetOnlineDisplayList(limit, ids, count)

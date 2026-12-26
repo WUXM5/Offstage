@@ -81,13 +81,13 @@ extension DesktopService {
                 try await Task.sleep(for: .milliseconds(45))
             }
         }
-        s.watch = WindowWatch(pid: pid) { [weak self, weak s] created in
+        s.watch = WindowWatch(pid: pid) { [weak self, weak s] notice in
             guard let self, let s else { return }
             s.dirty = true
             guard !displaysMoving, s.gate.phase == .running || s.gate.phase == .manual || s.gate.phase == .paused else { return }
             // Sooner than the next check, so that the user sees less of it.
-            if created != nil, !s.owned, let rows = Windows.visibleWindowSnapshot(includingPanels: true) { try? adopt(s, rows) }
-            if let created { s.receive(created) }
+            if case .opened = notice, !s.owned, let rows = Windows.visibleWindowSnapshot(includingPanels: true) { try? adopt(s, rows) }
+            s.receive(notice)
             guard s.dedicated, s.gate.phase != .paused else { return }
             do { try inspectWindows(s) }
             catch { stopped(s, error) }
@@ -170,6 +170,8 @@ extension DesktopService {
             visible[dialog.id] = .init(pid: pid, frame: dialog.frame, layer: row.layer)
         }
         let dialogs = try dialogs(windows, visible: visible, pid: pid, session: s, since: start)
+        // It stopped answering halfway, so windows are missing from the list that are still there.
+        if StuckApps.contains(root) { s.unsettled = nil; return }
         let gated = s.dedicated
         if gated {
             // orderOut may remove the AX window while WindowServer still
@@ -356,6 +358,8 @@ extension DesktopService {
             }
             // It is still opening, and adopt takes it once its two windows are there.
             if s.follow, now - s.lastInput < Self.aftermath { s.dirty = true; continue }
+            // Without all answers, it could be the sharing indicator.
+            if modal != true, StuckApps.contains(el) { return found }
 
             // Structural diagnostics only. Titles, field values and session credentials stay private.
             let role = AX.role(el)
@@ -381,6 +385,7 @@ extension DesktopService {
 
     private func restore(_ item: ReturnPoint) async throws {
         guard ProcessBirth(item.pid) == item.birth else { return }
+        guard await waitUntil(3, { !StuckApps.contains(item.pid) }) else { throw DesktopError("RESTORE_UNCONFIRMED") }
         if item.adopted == true { return try await giveBack(item) }
         guard let el = try? Windows.find(WindowQuery(id: item.window)), Windows.pid(of: el) == item.pid,
               let current = AX.frame(el), current == item.assigned || current == item.original,
@@ -400,10 +405,13 @@ extension DesktopService {
         let app = AXUIElementCreateApplication(item.pid)
         AXUIElementSetMessagingTimeout(app, 0.5)
         guard let window = AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self)?.first(where: { Windows.id(of: $0) == item.window }),
-              let current = AX.frame(window) else { return }
+              let current = AX.frame(window) else {
+            if StuckApps.contains(item.pid) { throw DesktopError("RESTORE_UNCONFIRMED") }
+            return
+        }
         let place = CGRect(origin: item.original.origin, size: current.size)
         AX.arrange(window, from: current, to: place, resizable: false)
-        guard await waitUntil(1.5, { AX.frame(window).map(self.recorder.shows) != true }) else { throw DesktopError("RESTORE_UNCONFIRMED") }
+        guard await waitUntil(1.5, { AX.frame(window).map(self.recorder.shows) != true && !StuckApps.contains(item.pid) }) else { throw DesktopError("RESTORE_UNCONFIRMED") }
         _ = await waitUntil(1) { Windows.surface(item.window).map { !self.recorder.shows($0.frame) } ?? true }
     }
 
@@ -467,6 +475,7 @@ extension DesktopService {
         if !s.owned, let pid = s.scopePID, held[pid] != nil { drop([pid]); await syncFocus() }
         s.changeLayout()
         s.watch = nil
+        s.watches = [:]
         var result: DesktopFields = [:]
         do {
             try store.save(s.journal)
@@ -526,6 +535,7 @@ extension DesktopService {
             s.discardBindings()
             s.gate.interrupt(.closed, reason: "CLOSED")
             s.endedAt = now
+            SavedFiles.ended(store.folder.appendingPathComponent(s.id.uuidString, isDirectory: true))
             retireGrant(s)
             result["closed"] = true
             onChange?()

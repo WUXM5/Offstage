@@ -19,6 +19,8 @@ struct MenuView: View {
     @EnvironmentObject private var m: AppModel
     @State private var height: CGFloat = 0
     @State private var update: String?
+    /// 面板关着时不跟着任务变：SwiftUI 不收走看不见的窗口里换下来的画面，任务一个接一个，内存就一直涨
+    @State private var ids = AppModel.shared.desktopIDs
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -42,15 +44,17 @@ struct MenuView: View {
         .background(PanelSizer(height: height))
         .task { await refresh() }
         // 菜单栏面板的视图只建一次，每次弹出时要自己刷新
+        .onChange(of: m.desktopIDs) { if m.panelVisible { ids = m.desktopIDs } }
         .onChange(of: m.panelVisible) {
             guard m.panelVisible else { return }
+            ids = m.desktopIDs
             if !m.selected.isEmpty { m.selected = [] }
             Task { await refresh() }
         }
     }
 
     @ViewBuilder private var content: some View {
-        let ids = m.desktopIDs, picked = !m.selected.isEmpty
+        let picked = !m.selected.isEmpty
         DisplayNotice()
         if let notice = m.notice { Failure(text: notice) }
         if let update {

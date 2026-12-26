@@ -1,35 +1,26 @@
 import AppKit
+import Combine
 import SwiftUI
 import OffstageKit
 
 @main
 struct OffstageApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @StateObject private var model = AppModel.shared
-    @StateObject private var clock = StatusClock.shared
+    @StateObject private var scenes = AppScenes.shared
+    private let model = AppModel.shared
 
     @Environment(\.openWindow) private var openWindow
-
-    /// 自己在录的那段优先，菜单栏上一直看得到时间。
-    private var status: StatusIcon.State {
-        let mine = model.recordings.first { !model.byAgent.contains($0.id) } ?? model.recordings.first
-        return StatusIcon.State(clock: mine.map { clockText(clock.now.timeIntervalSince($0.startedAt)) },
-                                recording: mine != nil || model.tasks.contains(where: \.recording),
-                                running: model.showDemo || model.tasks.contains { $0.phase == "running" },
-                                tasks: model.tasks.count + (model.showDemo ? 1 : 0),
-                                warn: !(model.axOK && model.screenOK) || model.tasks.contains { $0.phase == "attention" })
-    }
 
     var body: some Scene {
         MenuBarExtra {
             MenuView().environmentObject(model)
         } label: {
-            Image(nsImage: StatusIcon.image(status))
+            Image(nsImage: StatusIcon.image(scenes.icon))
         }
         .menuBarExtraStyle(.window)
-        .onChange(of: model.destination) {
-            guard let destination = model.destination else { return }
-            model.destination = nil
+        .onChange(of: scenes.destination) {
+            guard let destination = scenes.destination else { return }
+            scenes.destination = nil
             NSApp.activate(ignoringOtherApps: true)
             switch destination {
             case .desktop: openWindow(id:"desktop")
@@ -118,6 +109,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return .terminateLater
         }
+    }
+}
+
+/// App 的界面定义只看这里，不看 AppModel：它每重算一次，系统就在每块屏的菜单栏上重画一遍图标，虚拟屏也算，
+/// 而 Agent 干活时 AppModel 一秒变好几次。
+@MainActor
+final class AppScenes: ObservableObject {
+    static let shared = AppScenes(.shared)
+    @Published private(set) var icon: StatusIcon.State
+    @Published var destination: AppModel.Destination?
+    private var watch: AnyCancellable?
+
+    init(_ model: AppModel) {
+        icon = Self.icon(model)
+        // 通知在改之前发，等这一轮改完再看
+        watch = model.objectWillChange.merge(with: StatusClock.shared.objectWillChange).receive(on: DispatchQueue.main).sink { [weak self, weak model] in
+            MainActor.assumeIsolated {
+                guard let self, let model else { return }
+                let next = Self.icon(model)
+                if self.icon != next { self.icon = next }
+            }
+        }
+    }
+
+    /// 自己在录的那段优先，菜单栏上一直看得到时间。
+    private static func icon(_ model: AppModel) -> StatusIcon.State {
+        let mine = model.recordings.first { !model.byAgent.contains($0.id) } ?? model.recordings.first
+        return StatusIcon.State(clock: mine.map { clockText(StatusClock.shared.now.timeIntervalSince($0.startedAt)) },
+                                recording: mine != nil || model.tasks.contains(where: \.recording),
+                                running: model.showDemo || model.tasks.contains { $0.phase == "running" },
+                                tasks: model.tasks.count + (model.showDemo ? 1 : 0),
+                                warn: !(model.axOK && model.screenOK) || model.tasks.contains { $0.phase == "attention" })
     }
 }
 

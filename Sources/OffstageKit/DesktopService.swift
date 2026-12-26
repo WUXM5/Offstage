@@ -127,17 +127,19 @@ package final class DesktopService {
         guard await waitUntil(20, { !self.holding }) else { throw DesktopError("OCCUPIED") }
     }
 
-    /// Let the app finish adapting before a command relies on its windows.
+    /// Let the app finish adapting before a command relies on its windows. One that does not answer gets the same time, and only this
+    /// command waits for it.
     private func settled(_ s: DesktopSession, _ ref: String?) async {
         let target = ref.flatMap { try? s.target($0) }
         let limit = now + DesktopSession.settling + 0.5
+        var stuck: Bool { target.map { StuckApps.contains($0.pid) } == true }
         while now < limit, s.gate.phase == .running {
             if let target, s.targets[target.number] === target, s.strays.isEmpty, (try? target.check(s.reach)) == nil,
                !FrontProcess.holdsFront(target.pid), s.gate.pending == nil {
                 do { try await scan(s) } catch { stopped(s, error); return }
-                if s.unsettled == nil { return }
+                if s.unsettled == nil, !stuck { return }
             }
-            guard !s.strays.isEmpty || s.unsettled != nil else { return }
+            guard !s.strays.isEmpty || s.unsettled != nil || stuck else { return }
             try? await Task.sleep(for: .milliseconds(80))
         }
     }
@@ -240,6 +242,17 @@ package final class DesktopService {
         }
     }
 
+    /// Once an hour, for as long as the app runs.
+    package func clearSavedFiles() {
+        Task { @MainActor [weak self] in
+            while let self {
+                let store = self.store.folder, open = Set(self.sessions.values.filter { $0.endedAt == nil }.map(\.id.uuidString))
+                await Task.detached(priority: .background) { SavedFiles.clear(store, except: open) }.value
+                try? await Task.sleep(for: .seconds(3600))
+            }
+        }
+    }
+
     private func tick() {
         Task { @MainActor in await self.syncFocus() }
         recorder.updateSpare()
@@ -276,7 +289,7 @@ package final class DesktopService {
                 confine(s)
                 do {
                     try s.displayCheck(recorder)
-                    if let rows { gatherEarly(s, rows) }
+                    if let rows { gatherEarly(s, rows); inform(s, rows) }
                     activateFront(s)
                 } catch { stopped(s, error) }
                 continue
@@ -309,7 +322,7 @@ package final class DesktopService {
             guard s.gate.phase == .running || s.gate.phase == .manual else { continue }
             do {
                 try s.displayCheck(recorder)
-                if let rows { gatherEarly(s, rows); try adopt(s, rows) }
+                if let rows { gatherEarly(s, rows); inform(s, rows); try adopt(s, rows) }
                 try inspectWindows(s, rows)
                 if s.app != nil && (!AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess()) {
                     throw DesktopError("PERMISSION_REQUIRED")
@@ -376,6 +389,10 @@ package final class DesktopService {
                 })]
             case "recover":
                 response.desktop = try await recover(command)
+            case "keep":
+                let movie = URL(fileURLWithPath: try command.args.string("movie", limit: 4096))
+                try SavedFiles.keep(movie, in: store.folder)
+                response.desktop = ["movie": .string(movie.path), "kept": true]
             default:
                 guard let id = command.session.flatMap(UUID.init(uuidString:)) else { throw DesktopError("NOT_AUTHORIZED") }
                 if let item = reservations[id] {
@@ -711,6 +728,8 @@ package final class DesktopService {
         try s.gate.check(cmd.generation)
         guard now < s.deadline else { throw DesktopError("CONTROL_REVOKED") }
         s.deadline = now + s.ttl
+        // The picture is there already, and the checks go on without it. Looking at the windows again took most of the time.
+        if cmd.op == "frame" { return try await frame(cmd, s) }
         try await steady(s)
         await settled(s, args["target"]?.text)
         // A background census may be waiting for AppKit to populate a new dialog.
@@ -735,7 +754,7 @@ package final class DesktopService {
                 catch { if s.gate.phase == .running { interrupt(s, reason: Self.failure(error).code) }; throw error }
             }
             return [:]
-        case "capture", "frame", "controls", "capabilities":
+        case "capture", "controls", "capabilities":
             return try await observe(cmd, s)
         case "verify":
             return try verify(cmd, s)
@@ -793,6 +812,7 @@ package final class DesktopService {
                 s.gate.external = cmd.request
             case "activate", "deactivate", "move", "relative", "down", "up", "click", "drag", "scroll", "key", "key-down", "key-up", "text", "press", "set-value":
                 try await input(cmd, s, sent: &sent)
+                if cmd.op == "move" { extra["note"] = .string(L("控件和网页的悬停效果不会触发。", "Hover effects of controls and web pages do not react to this pointer.")) }
             default: throw DesktopError("INVALID_OPERATION")
             }
             let result = receipt(cmd.op == "begin-action" ? "pending" : sent ? "posted" : "completed", cmd.op == "move" || cmd.op == "relative" ? "verified" : sent ? "unknown" : "notApplicable")
@@ -804,11 +824,11 @@ package final class DesktopService {
         } catch {
             let failure = Self.failure(error)
             s.gate.finish(cmd.request, result: receipt(sent ? "unknown" : "refused", "unknown", failure.code))
-            let unsafe = ["ISOLATION_BREACH","STALE_TARGET","FOCUS_MISMATCH","OCCLUDED","DISPLAY_CHANGED","PERMISSION_REQUIRED",
+            let unsafe = ["ISOLATION_BREACH","STALE_TARGET","FOCUS_MISMATCH","DISPLAY_CHANGED","PERMISSION_REQUIRED",
                           "TARGET_AMBIGUOUS","UNSAFE_DIALOG","RELEASE_UNKNOWN","OUT_OF_SCOPE","PLACEMENT_FAILED","RECOVERY_WRITE_FAILED",
                           "WINDOW_ESCAPED","WINDOW_CENSUS_FAILED","BROWSER_PIPE_FAILED","BACKGROUND_LAUNCH_FAILED"]
-            // After a system drag the button is up again and nothing moved. A busy app has lost nothing.
-            if s.gate.phase == .running && !["SYSTEM_DRAG", "APP_BUSY"].contains(failure.code) && (sent || s.device?.lease == nil && s.device != nil || unsafe.contains(failure.code) ||
+            // After a system drag the button is up again and nothing moved. A busy app has lost nothing, and a covered one got nothing.
+            if s.gate.phase == .running && !["SYSTEM_DRAG", "APP_BUSY", "OCCLUDED", "OCCLUDED_MIDWAY"].contains(failure.code) && (sent || s.device?.lease == nil && s.device != nil || unsafe.contains(failure.code) ||
                 (cmd.op == "launch" && (s.app != nil || s.browser != nil))) {
                 interrupt(s, reason: failure.code)
             }

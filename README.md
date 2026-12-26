@@ -100,6 +100,7 @@ A blue pointer beside a screen's name means an agent is working. A solid outline
 - Until a task ends, the Dock and ⌘Tab can't bring an app it started to the front. An app you already had open keeps working normally, even if a task uses one of its windows.
 - With an action on all four hot corners, the bottom-right one stops working while a display is connected.
 - When the displays go to sleep, running tasks pause. Resume them after you wake the Mac.
+- Screenshots that an agent takes are deleted a day after its task ends, and recordings of its task after 30 days, unless the agent keeps them. Videos you record yourself, or with `offstage start`, stay until you delete them.
 - Background input depends on the receiving app. Apps that need the real system pointer or foreground focus may behave differently. An agent can answer the dialogs of an app it started. The same goes for a window or dialog that an app you already had open shows within 3 seconds of the agent's input. It moves to the virtual display and comes back when the task ends. If such an app shows a separate dialog at any other time, the task pauses and the dialog is yours to answer.
 - Offstage relies on private macOS interfaces (`CGVirtualDisplay`, and a few accessibility and window-server calls). They may stop working after a macOS update.
 - The display size stays fixed during a recording. Fixed-size windows can only move.

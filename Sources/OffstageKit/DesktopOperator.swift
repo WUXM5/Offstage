@@ -145,6 +145,7 @@ extension DesktopService {
             guard let window, let target = s.targets[window] else { throw DesktopError("STALE_TARGET") }
             _ = try await dispatch(DesktopRequest("record",generation:s.gate.generation,
                 args:["target":.string(target.ref),"cursor":true]),session:s)
+            s.keepsMovie = true
         case .finishMovie:
             guard s.movieFile != nil else { throw DesktopError("NO_STREAM") }
             if s.gate.phase == .running {
@@ -205,6 +206,9 @@ extension DesktopService {
             }
             try perform(action, device:device, lease:lease, session:s, manner:manner)
             updateCursor(s,target)
+        } catch VirtualInput.Refusal.occluded {
+            // Nothing was sent, and the next one can work.
+            throw Self.failure(VirtualInput.Refusal.occluded)
         } catch {
             interrupt(s, reason:Self.failure(error).code,human:true)
             throw Self.failure(error)

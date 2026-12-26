@@ -50,8 +50,9 @@ final class DesktopCLI {
       controls 列出控件和已打开的菜单项，controls --menu-bar 列出菜单栏命令，用 press --control 引用 执行。
       悬停效果、系统拖放、输入法、剪贴板、最小化和全屏在虚拟屏里测不了，请用虚拟机。
       capture [--save] [--popups]（连同菜单和弹出窗），subscribe 或 record [--cursor] [--fps 1-60]，frame [--after 序号]，unsubscribe 或 stop-recording。
+      保存的截图在任务结束 1 天后删除，任务录像保留 30 天。keep --movie 路径 永久保留一段录像，路径用 stop-recording 返回的 movie。
       progress SESSION --completed 2 --total 5  在菜单栏和预览中报告实际步骤数。
-      status，heartbeat，pause，resume，take-over，give-back，close。list、recovery 无需会话。
+      status，heartbeat，pause，resume，take-over，give-back，close。list、recovery、keep 无需会话。
       本机请求不再弹窗确认。人工暂停或操作后，请在 Offstage 主窗口里交还控制权。
     offstage desktop rpc 从标准输入读取一条 JSON 请求。offstage mcp 启用 stdio 服务。
     """, """
@@ -92,8 +93,9 @@ final class DesktopCLI {
       controls lists controls and the items of an open menu. controls --menu-bar lists the menu bar commands. Run one with press --control ID.
       Hover effects, system drag and drop, input methods, the clipboard, minimize and full screen need a VM.
       capture [--save] [--popups] (with menus and popovers), subscribe or record [--cursor] [--fps 1-60], frame [--after INDEX], unsubscribe or stop-recording.
+      Saved captures are deleted 1 day after the task ends, recordings of tasks after 30 days. keep --movie PATH keeps a recording for good. Use the movie path from stop-recording.
       progress SESSION --completed 2 --total 5  Report actual steps in the menu and preview.
-      status, heartbeat, pause, resume, take-over, give-back, close. list and recovery require no session.
+      status, heartbeat, pause, resume, take-over, give-back, close. list, recovery and keep require no session.
       Local requests run without a confirmation dialog. After local input or a human pause, use Hand back in the Offstage window.
     offstage desktop rpc accepts one JSON request on stdin. offstage mcp serves tools over stdio.
     """) + "\n" + operations.joined(separator: " ")
@@ -170,7 +172,7 @@ final class DesktopCLI {
         let id = input["session"]?.text
         var grant: Grant?
         let creates = op == "open" || op == "reserve"
-        if !creates && !["preflight","list","recovery","recover"].contains(op) {
+        if !creates && !["preflight","list","recovery","recover","keep"].contains(op) {
             guard let id else { throw DesktopError("INVALID_SESSION") }
             grant = try read(id)
         }
