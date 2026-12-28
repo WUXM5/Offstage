@@ -335,6 +335,46 @@ struct DesktopFlowTests {
         }
     }
 
+    /// For a window in the strip of Stage Manager, WindowServer reports the thumbnail. Up to 0.10.4 a user who turned to that window
+    /// while a display came or went found it as small as the thumbnail.
+    @Test(arguments: [0.5, 2, 4]) func aWindowFromTheStripKeepsItsSize(turned: TimeInterval) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 250, y: 100, width: 1000, height: 632)
+            let window = mac.open(mac.launch(tool), home), other = mac.open(mac.launch(tool), home)
+            func change(_ work: () async throws -> DesktopFields) async throws -> DesktopFields {
+                window.drawn = CGRect(x: 16, y: 355, width: 102, height: 102)
+                mac.after(turned) { window.drawn = window.frame }
+                // macOS pushes the one on the stage aside.
+                mac.after(1) { mac.place(other, home.offsetBy(dx: 200, dy: 40)) }
+                let reply = try await work()
+                await mac.pass(8)
+                #expect(window.frame == home)
+                #expect(other.frame == home)
+                return reply
+            }
+            let batch = try await change { try await desk.rpc("reserve", ["task": "strip"].merging(area) { a, _ in a }) }
+            _ = try await change { try await desk.rpc("close", on: batch) }
+            #expect(mac.connections == 1)
+            #expect(mac.screens.count == 1)
+        }
+    }
+
+    /// A display that is removed before a later one stays connected as a spare. What the user left on it goes to their screen.
+    @Test func aWindowFromTheStripOfARemovedDisplayKeepsItsSize() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let first = try await mac.finish { try await desk.recorder.createScreen(width: 1920, height: 1080) }
+            let second = try await mac.finish { try await desk.recorder.createScreen(width: 1920, height: 1080) }
+            let bounds = try #require(mac.screens.values.first { $0.minX == mac.screens[FakeMac.main]?.maxX })
+            let window = mac.open(mac.launch(tool), CGRect(x: bounds.minX + 330, y: bounds.minY + 190, width: 640, height: 480))
+            window.drawn = CGRect(x: bounds.minX + 15, y: bounds.minY + 490, width: 106, height: 97)
+            _ = try await mac.finish { try await desk.recorder.removeScreen(first.id) }
+            #expect(window.frame.size == CGSize(width: 640, height: 480))
+            #expect(mac.screens.count == 3)
+            _ = try await mac.finish { try await desk.recorder.removeScreen(second.id) }
+        }
+    }
+
     /// In 0.10.1 the sixth time was the end of it: the window stayed on the user's screen and the task could not go on.
     @Test func aWindowComesBackEveryTime() async throws {
         try await FakeDesk.run { desk in

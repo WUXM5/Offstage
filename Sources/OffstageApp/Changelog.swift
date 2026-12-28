@@ -23,6 +23,11 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.10.5", month: 12, day: 28, items: [
+            .init(title: L("窗口不会再突然变小", "Windows no longer shrink"),
+                  detail: L("开着台前调度时，虚拟屏接上或撤掉的那几秒里，从侧栏切到一个窗口，它可能一下缩得很小。现在不会了。",
+                            "With Stage Manager on, a window you picked from the side while a virtual display was connecting or disconnecting could shrink to a tiny size. That no longer happens.")),
+        ]),
         ReleaseNote(version: "0.10.4", month: 12, day: 26, items: [
             .init(title: L("旧截图会自动清理", "Old screenshots clear themselves"),
                   detail: L("Agent 测试时会存不少截图，以前一直留着，多了能占十几 GB。现在任务结束一天后自动删掉，任务录像保留 30 天。你自己录的视频一直都在。",

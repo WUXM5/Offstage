@@ -969,10 +969,19 @@ public final class Recorder {
     /// 接撤屏之前记下别的应用的窗口在哪，之后交给 restoreDisplacedWindows。
     private func trackWindows(except areas: [CGRect] = [], ids: Set<Int> = [], ending owner: UUID? = nil) -> DisplacedWindows {
         lateWatch?.cancel()
-        return DisplacedWindows(Windows.visibleWindows().filter { id, window in
+        let shown = Windows.visibleWindows().filter { id, window in
             isUsers(window.pid, ending: owner) && !ids.contains(id) && !areas.contains { $0.intersects(window.frame) } &&
             mac.app(window.pid)?.activationPolicy == .regular
-        }, owner: owner)
+        }
+        // 台前调度侧栏里的窗口、正在做动画的窗口，窗口服务器报的是缩略图的位置和大小。拿它当原位，用户这时切到那扇窗，
+        // 窗口就真的变成那么小（2026-12-28 虚拟机复现）。只记应用自己也说在那儿的。
+        var actual: [Int: CGRect] = [:]
+        for pid in Set(shown.values.map(\.pid)) {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            for window in AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self) ?? [] { actual[Windows.id(of: window)] = AX.frame(window) }
+        }
+        return DisplacedWindows(shown.filter { actual[$0.key] == $0.value.frame }, owner: owner)
     }
 
     private func isUsers(_ pid: pid_t, ending owner: UUID?) -> Bool {
@@ -1128,7 +1137,9 @@ public final class Recorder {
             AXUIElementSetMessagingTimeout(app, 1)
             // 辅助功能只列真正的窗口。标题栏按钮、提示和弹出层在窗口服务器里也各算一个，它们跟着窗口走
             for window in AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self) ?? [] {
-                guard let frame = left[Windows.id(of: window)]?.frame else { continue }
+                guard let shown = left[Windows.id(of: window)]?.frame, let own = AX.frame(window) else { continue }
+                // 台前调度侧栏里的窗口，窗口服务器报的是缩略图（见 trackWindows）
+                let frame = shown.size == own.size ? shown : own
                 AX.setFrame(window, StrayWindows.destination(for: frame, on: stage.area, in: host))
             }
         }
