@@ -1144,9 +1144,9 @@ struct DesktopFlowTests {
             desk.recorder.spareLife = .seconds(600)
             let first = try await desk.rpc("open", ["task": "first"].merging(area) { a, _ in a })
             #expect(try await desk.rpc("close", on: first)["displayParked"] == true)
+            async let opened = desk.rpc("open", ["task": "second"].merging(area) { a, _ in a })
             let made = Task { try await desk.recorder.createScreen(width: 1920, height: 1080).id }
-            let task = try await desk.rpc("open", ["task": "second"].merging(area) { a, _ in a })
-            let screen = try await mac.finish { try await made.value }
+            let task = try await opened, screen = try await mac.finish { try await made.value }
             #expect(mac.connections == 2 && task["screen"] != .string(screen))
             #expect(try await desk.rpc("close", on: task)["closed"] == true)
             try await mac.finish { try await desk.recorder.removeScreen(screen) }

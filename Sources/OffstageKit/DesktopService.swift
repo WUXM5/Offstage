@@ -618,18 +618,7 @@ package final class DesktopService {
         }
         defer { expected = nil }
         let before = DesktopTransition()
-        let screen: String
-        do { screen = try await recorder.reserveDesktop(id, loan: loan, width: width, height: height, connects: !stays) }
-        catch is Recorder.SpareTaken {
-            // The others go on while this one waits.
-            allocating = false
-            try requireIdleIfRequested(cmd, displayStays: false)
-            try await recorder.makeRoom()
-            defer { recorder.room.give() }
-            try await turn()
-            allocating = true
-            screen = try await recorder.reserveDesktop(id, loan: loan, width: width, height: height, connects: true)
-        }
+        let screen = try await recorder.reserveDesktop(id, loan: loan, width: width, height: height)
         lastTransition = before.measure("reserve")
         do {
             let (display, area) = try recorder.managedDisplay(screen)

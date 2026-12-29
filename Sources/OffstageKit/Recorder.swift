@@ -777,7 +777,7 @@ public final class Recorder {
         }
     }
 
-    func reserveDesktop(_ owner: UUID, loan: String?, width: Int, height: Int, connects: Bool) async throws -> String {
+    func reserveDesktop(_ owner: UUID, loan: String?, width: Int, height: Int) async throws -> String {
         try await exclusive(displays: true) {
             let candidate = loan == nil ? self.vacantDesktop(width:width,height:height) : nil
             let stage: Stage
@@ -791,7 +791,6 @@ public final class Recorder {
             } else if let candidate {
                 stage = candidate
             } else {
-                guard connects else { throw SpareTaken() }
                 do { stage = try await self.makeStage(width:width,height:height,temporary:false,agent:owner) }
                 catch let error as DesktopError where error.code == "DISPLAY_BUDGET" {
                     // 数量由 macOS 说了算。接不上时先撤掉空着的，再试一次
