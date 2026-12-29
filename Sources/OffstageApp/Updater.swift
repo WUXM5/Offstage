@@ -53,12 +53,12 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
     }
 
     /// 屏、窗口和大多数任务会留给更新后的 Offstage（见 Handover），录制和少数任务不行
-    private var interrupts: Bool {
+    private var interrupted: Set<String> {
         let model = AppModel.shared
-        return !model.recorder.recordings.isEmpty || !model.recorder.finishing.isEmpty || model.desktops.recording || !model.desktops.tasksThatEnd.isEmpty
+        return Set(model.recorder.recordings.map(\.id) + model.recorder.finishing.map(\.path) + model.desktops.cutByUpdate.map(\.uuidString))
     }
     /// 正在接撤屏时等几秒就好，不用问
-    private var canRelaunch: Bool { !interrupts && !AppModel.shared.busy }
+    private var canRelaunch: Bool { interrupted.isEmpty && !AppModel.shared.busy }
 
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) { relaunching = true }
     /// 没装成，Offstage 接着运行。之后退出就是普通的退出
@@ -72,9 +72,14 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
         return true
     }
 
-    /// 有会被打断的才问
+    /// 有会被打断的才问。问的时候又多出来的，再问一次
     private func confirmed() async -> Bool {
-        interrupts ? await aside { Ending.ask(.update, .shared) } : canRelaunch
+        var seen: Set<String> = []
+        while !interrupted.isSubset(of: seen) {
+            seen.formUnion(interrupted)
+            guard await aside({ Ending.ask(.update, .shared) }) else { return false }
+        }
+        return !seen.isEmpty || canRelaunch
     }
 
     /// 下载并校验好了，会在退出时装上；Sparkle 自己要等一周才提。返回 false 结束这次会话，

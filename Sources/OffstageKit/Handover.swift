@@ -33,7 +33,7 @@ package final class Handover {
 
     /// Before Offstage takes any request. Returns the names of the displays.
     package func takeOver() async -> [String: String] {
-        guard let (link, displays, note) = DisplayLink.takeOver() else { return [:] }
+        guard let (link, displays, note) = await DisplayLink.takeOver() else { return [:] }
         var state: State?
         do { state = try note.map { try JSONDecoder().decode(State.self, from: $0) } }
         catch { Logger(subsystem: "Offstage", category: "Handover").error("Cannot read what the last run left: \(error, privacy: .public)") }
@@ -42,6 +42,7 @@ package final class Handover {
         for id in displays.subtracting(state?.recorder.screens.map(\.display.display) ?? []) { link.tell(.release(id)) }
         guard let state else { return [:] }
         await restore(state)
+        if DisplayLink.current !== link { recorder.displaysLost(); service.displaysLost() }
         return state.names
     }
 
@@ -121,16 +122,18 @@ extension DesktopSession {
         (journal, host, active, known, adopted, kept) = (saved.journal, saved.host, saved.active, saved.known, saved.adopted, saved.windows)
         (adapter, executable, children, returned, rules) = (DesktopAdapter(rawValue: saved.adapter) ?? .ordinary, saved.executable, saved.children, saved.returned, saved.rules)
         (controllerHandoff, chosen) = (saved.handoff, saved.chosen)
-        if let movie = saved.movie {
+        if let movie = saved.movie ?? journal.recording.map(URL.init(fileURLWithPath:)) {
             // The agent has not asked for it yet. After a crash the file has no end, and nothing can play it.
             (movieFile, keepsMovie) = (movie, saved.keepsMovie)
             finishingFeed = Task { (try? await AVURLAsset(url: movie).load(.isPlayable)) == true }
         }
-        if let pid = saved.pid, let birth = saved.process, ProcessBirth(pid) == birth {
+        var external = saved.external
+        // The journal knows an app from the moment it starts.
+        if let pid = saved.pid ?? journal.launched, let birth = saved.process ?? journal.birth, ProcessBirth(pid) == birth {
             process = birth
             if saved.attached { app = mac.app(pid) }
             if app == nil { pendingPID = pid }
-        } else { journal.pendingRelease = false }
+        } else { (journal.pendingRelease, external) = (false, nil) }
         var phase = DesktopGate.Phase(rawValue: saved.phase) ?? .paused, reason = saved.reason
         switch phase {
         // The client of a command only reports that it is there. An agent has to look at its windows again.
@@ -143,7 +146,7 @@ extension DesktopSession {
         // Offstage crashed while a button or a key was down.
         if journal.pendingRelease { (phase, reason) = (.attention, "RELEASE_UNKNOWN") }
         // The same generation, so the client can go on with what it has.
-        gate = DesktopGate(generation: saved.generation, layout: saved.layout, phase: phase, reason: reason, human: saved.human, external: saved.external)
+        gate = DesktopGate(generation: saved.generation, layout: saved.layout, phase: phase, reason: reason, human: saved.human, external: external)
     }
 }
 

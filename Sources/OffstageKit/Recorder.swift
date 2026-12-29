@@ -165,8 +165,8 @@ public final class Recorder {
         var parked: Bool { parkedSince != nil }
         /// 已经要撤了，等接在它后面的屏用完
         var leaving = false
-        /// 持有它的进程没了
-        var lost = false
+        /// 上一次运行时放在这里、还没认回来的窗口
+        var missing: [Saved.Window] = []
         var standing: Bool { !temporary && agent == nil && !parked }
         /// 常驻屏是谁建的；任务屏和录制屏为 nil
         var creator: ScreenCreator?
@@ -242,7 +242,7 @@ public final class Recorder {
     public var restful: Bool { sessions.isEmpty && stages.allSatisfy(\.parked) }
 
     /// 已经在某块虚拟屏上（在录或摆着）的窗口编号
-    public var busyWindows: Set<Int> { Set(stages.flatMap { $0.placed.map(\.id) }) }
+    public var busyWindows: Set<Int> { Set(stages.flatMap { $0.placed.map(\.id) + $0.missing.map(\.id) }) }
     /// On one of the virtual displays, also when its app put it there by itself.
     func shows(_ frame: CGRect) -> Bool { stages.contains { $0.display.bounds.contains(CGPoint(x: frame.midX, y: frame.midY)) } }
 
@@ -286,7 +286,19 @@ public final class Recorder {
         let connects = vacantDesktop(width: width, height: height) == nil
         if connects { try await makeRoom() }
         defer { if connects { room.give() } }
-        return try await exclusive(displays: true) {
+        do { return try await create(width: width, height: height, connects: connects, by: creator, backdrop: backdrop) }
+        catch is SpareTaken {
+            try await makeRoom()
+            defer { room.give() }
+            return try await create(width: width, height: height, connects: true, by: creator, backdrop: backdrop)
+        }
+    }
+
+    /// 空着的那块刚被别人用掉。要新接一块，得先看系统撑不撑得住
+    struct SpareTaken: Error {}
+
+    private func create(width: Int, height: Int, connects: Bool, by creator: ScreenCreator, backdrop: Backdrop?) async throws -> ScreenInfo {
+        try await exclusive(displays: true) {
             // 接一次屏，系统就多一份配颜色的活（见 DisplayLoad），所以有留着的先用
             let stage: Stage
             if let spare = self.vacantDesktop(width: width, height: height) {
@@ -295,7 +307,10 @@ public final class Recorder {
                 stage.parkedSince = nil
                 stage.leaving = false
                 stage.emptySince = .now
-            } else { stage = try await self.makeStage(width: width, height: height, temporary: false) }
+            } else {
+                guard connects else { throw SpareTaken() }
+                stage = try await self.makeStage(width: width, height: height, temporary: false)
+            }
             stage.creator = creator
             do { try await stage.display.setBackdrop(backdrop) } catch { await self.retire(stage); throw error }
             return self.info(stage)
@@ -487,42 +502,47 @@ public final class Recorder {
                          creator: stage.creator, emptySince: stage.emptySince, windows: stage.placed.compactMap { p in
                 let pid = Windows.pid(of: p.window)
                 return ProcessBirth(pid).map { .init(id: p.id, pid: pid, birth: $0, original: p.original, minimizeAfter: p.minimizeAfter) }
-            })
+            } + stage.missing)
         }, lastScreen: lastScreen, lastRecording: lastRecording, menuBar: menuBar)
     }
 
     func restore(_ saved: Saved) async {
         (lastScreen, lastRecording, menuBar) = (saved.lastScreen, saved.lastRecording, saved.menuBar)
-        var found: [(Stage, Saved.Screen)] = []
+        var backdrops: [(Stage, Backdrop)] = []
         for item in saved.screens {
             guard let display = mac.reconnect(item.display) else { continue }
             let stage = Stage(id: item.id, display: display, bar: item.bar, atBottom: item.atBottom, full: item.full, size: item.size, temporary: item.temporary)
             (stage.agent, stage.parkedSince, stage.leaving) = (item.agent, item.parkedSince, item.leaving)
             (stage.creator, stage.emptySince) = (item.creator, item.emptySince ?? .now)
+            stage.missing = item.windows
             stages.append(stage)
-            found.append((stage, item))
+            if let text = item.display.backdrop, let backdrop = try? Backdrop.parse(text) { backdrops.append((stage, backdrop)) }
         }
         guard !stages.isEmpty else { return }
         // 先护住指针，再慢慢认窗口
         try? mac.startFence(required: stages.contains { $0.agent != nil })
         VirtualScreen.refreshFence()
-        let limit = mac.uptime + 5
-        for (stage, item) in found {
-            for w in item.windows {
-                var window: AXUIElement?
-                while window == nil, ProcessBirth(w.pid) == w.birth, Windows.exists(w.id) {
-                    window = try? await Self.find(WindowQuery(id: w.id))
-                    // 应用正忙时一扇也列不出来，等它一会儿。认不回来的窗口，撤屏时回不到原处
-                    guard window == nil, mac.uptime < limit else { break }
-                    try? await Task.sleep(for: .milliseconds(200))
-                }
-                if let window { stage.placed.append(Placed(window: window, id: w.id, original: w.original, minimizeAfter: w.minimizeAfter)) }
-            }
-            if let text = item.display.backdrop, let backdrop = try? Backdrop.parse(text) { try? await stage.display.setBackdrop(backdrop) }
-        }
+        for stage in stages { await recognize(stage) }
+        for (stage, backdrop) in backdrops { try? await stage.display.setBackdrop(backdrop) }
         watchLoad()
         watchStandingWindows()
     }
+
+    /// 应用正忙时列不出它的窗口，先记着，下一次再认
+    private func recognize(_ stage: Stage) async {
+        for w in stage.missing {
+            var window: AXUIElement?
+            if ProcessBirth(w.pid) == w.birth, Windows.exists(w.id) {
+                window = try? await Self.find(WindowQuery(id: w.id))
+                if window == nil { continue }
+            }
+            stage.missing.removeAll { $0 == w }
+            if let window { stage.placed.append(Placed(window: window, id: w.id, original: w.original, minimizeAfter: w.minimizeAfter)) }
+        }
+    }
+
+    /// 持有它的进程没了
+    func lost(_ id: String) -> Bool { stages.first { $0.id == id && !$0.temporary }?.display.lost == true }
 
     /// 没有任务来认的屏当空屏留着；录到一半断了的，把窗口放回原处
     func finishRestoring(tasks: Set<UUID>) {
@@ -541,10 +561,9 @@ public final class Recorder {
 
     /// 持有虚拟屏的进程没了，屏也都没了，窗口已经被系统挪走。任务用着的等任务自己结束
     func displaysLost() {
-        for stage in stages { stage.lost = true }
         Task {
             try? await self.exclusive(displays: true) {
-                for stage in self.stages.reversed() where stage.lost && !stage.temporary && (stage.agent == nil || stage.parked) { await self.remove(stage) }
+                for stage in self.stages.reversed() where stage.display.lost && !stage.temporary && (stage.agent == nil || stage.parked) { await self.remove(stage) }
             }
         }
     }
@@ -758,7 +777,7 @@ public final class Recorder {
         }
     }
 
-    func reserveDesktop(_ owner: UUID, loan: String?, width: Int, height: Int) async throws -> String {
+    func reserveDesktop(_ owner: UUID, loan: String?, width: Int, height: Int, connects: Bool) async throws -> String {
         try await exclusive(displays: true) {
             let candidate = loan == nil ? self.vacantDesktop(width:width,height:height) : nil
             let stage: Stage
@@ -772,6 +791,7 @@ public final class Recorder {
             } else if let candidate {
                 stage = candidate
             } else {
+                guard connects else { throw SpareTaken() }
                 do { stage = try await self.makeStage(width:width,height:height,temporary:false,agent:owner) }
                 catch let error as DesktopError where error.code == "DISPLAY_BUDGET" {
                     // 数量由 macOS 说了算。接不上时先撤掉空着的，再试一次
@@ -805,7 +825,7 @@ public final class Recorder {
                 stage.emptySince = .now
             } else { stage.parkedSince = .now }
             self.onChange?()
-            if stage.lost { return await self.remove(stage) }
+            if stage.display.lost { return await self.remove(stage) }
             guard self.spareLife == .zero, !self.desktopsInUse else { return }
             try await self.disconnect(self.stages.filter(\.parked), ending: owner)
         }
@@ -1235,10 +1255,11 @@ public final class Recorder {
                         var role: CFTypeRef?
                         return AXUIElementCopyAttributeValue(p.window, kAXRoleAttribute as CFString, &role) == .invalidUIElement
                     }
+                    await recognize(stage)
                     if count != stage.placed.count { changed = true }
                 }
                 if changed { onChange?() }
-                if standing.allSatisfy({ $0.placed.isEmpty }) { windowWatch = nil; return }
+                if standing.allSatisfy({ $0.placed.isEmpty && $0.missing.isEmpty }) { windowWatch = nil; return }
             }
         }
     }
@@ -1282,6 +1303,7 @@ public final class Recorder {
     /// 录完、或移除常驻屏。后面还接着别的屏时先不撤，当空屏留着，窗口照样放回原处。
     private func retire(_ stage: Stage, keep: Bool = false) async {
         guard keep || removable([stage]).isEmpty else { return await remove(stage) }
+        await recognize(stage)
         for p in stage.placed { await restore(p) }
         evacuate(stage)
         stage.placed = []
@@ -1293,6 +1315,7 @@ public final class Recorder {
 
     /// 窗口都放回原处，移除虚拟屏。
     private func remove(_ stage: Stage) async {
+        await recognize(stage)
         let placed = stage.placed
         for p in placed { await restore(p) }
         let others = stage.display.isolatedTrial ? DisplacedWindows([:]) : trackWindows(ids: Set(placed.map(\.id)))

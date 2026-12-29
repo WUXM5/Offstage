@@ -38,6 +38,8 @@ package struct DesktopOverview: Identifiable, Equatable {
     /// What an `ISOLATION_BREACH` was about.
     package var cause: String? = nil
     package var minutesLeft: Int? = nil
+    /// Its app
+    package var pid: pid_t? = nil
     package var manual: Bool { phase == "manual" }
     package var canStop: Bool { phase != "closing" && phase != "closed" }
 }
@@ -67,7 +69,7 @@ extension DesktopService {
                 layout:DesktopLayout(area:s.initialArea,windows:windows,temporary:true,arrangement:nil),
                 point:s.device?.position,lastAction:s.lastAction,reason:s.gate.reason,
                 inFlight:s.gate.pending != nil || s.gate.external != nil,
-                recording:s.movieFile != nil,subscribed:s.stream != nil,cause:s.incident?["type"]?.text,minutesLeft:s.minutesLeft)
+                recording:s.movieFile != nil,subscribed:s.stream != nil,cause:s.incident?["type"]?.text,minutesLeft:s.minutesLeft,pid:s.scopePID)
         }
     }
 

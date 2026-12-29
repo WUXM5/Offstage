@@ -395,6 +395,46 @@ struct DesktopFlowTests {
         #expect(state.recorder.screens.first?.display.display == 502 && state.tasks.first?.owner == "secret")
     }
 
+    /// It answers nothing while Offstage opens again. Its place is not forgotten.
+    @Test func aBusyWindowGoesHomeAfterARestart() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 120, y: 90, width: 600, height: 400)
+            let app = mac.launch(tool), window = mac.open(app, home)
+            let screen = try await mac.finish { try await desk.recorder.createScreen(width: 1920, height: 1080) }
+            _ = try await mac.finish { try await desk.recorder.place(.window(WindowQuery(id: window.number)), on: screen.id, at: nil) }
+            app.mute = true
+            try await desk.restart()
+            #expect(desk.recorder.screens.first?.windows == [])
+            await mac.pass(20)
+            try await desk.restart()
+            app.mute = false
+            await mac.pass(5)
+            #expect(desk.recorder.screens.first?.windows == [window.number])
+            try await mac.finish { try await desk.recorder.removeScreen(screen.id) }
+            await mac.pass(0.1)
+            #expect(window.drawn == home)
+        }
+    }
+
+    /// The app started, and Offstage crashed before its first window opened.
+    @Test func anAppThatJustStartedStillBelongsToItsTask() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "launched"].merging(area) { a, _ in a })
+            let app = mac.launch(tool), session = try #require(desk.service.sessions.values.first)
+            (session.journal.launched, session.journal.birth) = (app.pid, ProcessBirth(app.pid))
+            session.gate.external = "elsewhere"
+            try desk.service.store.save(session.journal)
+            try await desk.restart()
+            #expect(desk.service.sessions.values.first?.pendingPID == app.pid)
+            mac.quit(app)
+            // With its app gone, nothing sent to it can be under way.
+            try await desk.restart()
+            #expect(desk.service.sessions.values.first?.gate.external == nil)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
     /// Its browser hangs on a pipe, or its next test on an order that only the old run knew.
     @Test func aDisplayWithoutItsTaskIsFreeAfterARestart() async throws {
         try await FakeDesk.run { desk in
@@ -456,15 +496,14 @@ struct DesktopFlowTests {
             let session = try #require(desk.service.sessions.values.first), movie = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
             defer { try? FileManager.default.removeItem(at: movie) }
             try Data([1]).write(to: movie)
-            session.movieFile = movie
+            // It had only begun. The file is in the journal before the first picture is.
             session.journal.recording = movie.path
             try desk.service.store.save(session.journal)
-            #expect(desk.service.recording)
             try await desk.restart()
             try await desk.rpc("resume", on: task)
             try await desk.rpc("stop-recording", on: task, fails: "RECORDING_FAILED")
             let next = try #require(desk.service.sessions.values.first)
-            #expect(next.movieFile == nil && next.journal.recording == nil && !desk.service.recording)
+            #expect(next.movieFile == nil && next.journal.recording == nil)
             mac.quit(app)
             #expect(try await desk.rpc("close", on: task)["closed"] == true)
         }
@@ -1040,6 +1079,26 @@ struct DesktopFlowTests {
             let next = try await desk.rpc("open", ["task": "third", "executable": .string(tool), "width": 2560, "height": 1440])
             #expect(mac.connections == 3 && mac.screens.count == 3)
             for item in [task, next] { #expect(try await desk.rpc("close", on: item)["closed"] == true) }
+            desk.recorder.spareLife = .zero
+        }
+    }
+
+    /// Both see the free one. The second has to ask for room first.
+    @Test func oneOfTwoGetsTheFreeDisplay() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            desk.recorder.spareLife = .seconds(600)
+            let task = try await desk.rpc("open", ["task": "first"].merging(area) { a, _ in a })
+            #expect(try await desk.rpc("close", on: task)["displayParked"] == true)
+            mac.colorTime = 0.3
+            let made = try await mac.finish {
+                let all = (0..<2).map { _ in Task { try? await desk.recorder.createScreen(width: 1920, height: 1080).id } }
+                var made: [String] = []
+                for one in all { if let id = await one.value { made.append(id) } }
+                return made
+            }
+            #expect(made.count == 1 && mac.connections == 1)
+            for id in made { try await mac.finish { try await desk.recorder.removeScreen(id) } }
             desk.recorder.spareLife = .zero
         }
     }

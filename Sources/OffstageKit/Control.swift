@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// App 和命令行之间的本地通信：Unix 套接字，一次连接一问一答，各一行 JSON。
 public enum Control {
@@ -143,6 +144,8 @@ public final class ControlServer: @unchecked Sendable {
     private var endpoint: (path: String, device: dev_t, inode: ino_t)?
     private var source: DispatchSourceRead?
     private let handler: @Sendable (ControlRequest) async -> ControlResponse
+    /// Requests without an answer so far
+    private let open = OSAllocatedUnfairLock(initialState: 0)
 
     public init(handler: @escaping @Sendable (ControlRequest) async -> ControlResponse) {
         self.handler = handler
@@ -191,6 +194,11 @@ public final class ControlServer: @unchecked Sendable {
         source?.cancel()
     }
 
+    /// Until everyone who asked has an answer
+    package func drain(within seconds: Double) async {
+        _ = await waitUntil(seconds) { open.withLock { $0 } == 0 }
+    }
+
     deinit {
         stop()
         if source == nil && fd >= 0 { close(fd) }
@@ -200,7 +208,8 @@ public final class ControlServer: @unchecked Sendable {
         let c = accept(fd, nil, nil)
         guard c >= 0 else { return }
         setTimeout(c, 10)
-        let handler = self.handler
+        let handler = self.handler, open = self.open
+        open.withLock { $0 += 1 }
         DispatchQueue.global().async {
             let line = readLine(c)
             Task {
@@ -214,6 +223,7 @@ public final class ControlServer: @unchecked Sendable {
                 out.append(0x0A)
                 writeAll(c, out)
                 close(c)
+                open.withLock { $0 -= 1 }
             }
         }
     }

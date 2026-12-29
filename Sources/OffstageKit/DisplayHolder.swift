@@ -227,7 +227,7 @@ final class DisplayLink: @unchecked Sendable {
     }
 
     /// Connects to the holder of the run before this one, if it waits.
-    @MainActor static func takeOver(at path: String = DisplayHolder.socketPath) -> (link: DisplayLink, displays: Set<UInt32>, note: Data?)? {
+    @MainActor static func takeOver(at path: String = DisplayHolder.socketPath) async -> (link: DisplayLink, displays: Set<UInt32>, note: Data?)? {
         let connection = socket(AF_UNIX, SOCK_STREAM, 0)
         var address = makeAddress(path), peer: pid_t = 0, length = socklen_t(MemoryLayout<pid_t>.size)
         let size = socklen_t(MemoryLayout<sockaddr_un>.size)
@@ -239,7 +239,7 @@ final class DisplayLink: @unchecked Sendable {
         }
         let link = DisplayLink(connection, holder: peer)
         // Without this connection a holder of another version ends, and its displays with it.
-        guard let answer = link.queue.sync(execute: { link.exchange(.hello) }), answer.version == DisplayHolder.version else {
+        guard let answer = await link.ask(.hello), answer.version == DisplayHolder.version else {
             current = nil
             return nil
         }

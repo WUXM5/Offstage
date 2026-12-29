@@ -607,6 +607,7 @@ package final class DesktopService {
         if !stays { try await recorder.makeRoom() }
         defer { if !stays { recorder.room.give() } }
         if !stays { try await turn() }
+        if restarting { throw DesktopError("RESTARTING") }
         allocating = true
         defer { allocating = false }
         // Fill the list first. The calls compete with every app that is
@@ -617,7 +618,13 @@ package final class DesktopService {
         }
         defer { expected = nil }
         let before = DesktopTransition()
-        let screen = try await recorder.reserveDesktop(id, loan: loan, width: width, height: height)
+        let screen: String
+        do { screen = try await recorder.reserveDesktop(id, loan: loan, width: width, height: height, connects: !stays) }
+        catch is Recorder.SpareTaken {
+            try await recorder.makeRoom()
+            defer { recorder.room.give() }
+            screen = try await recorder.reserveDesktop(id, loan: loan, width: width, height: height, connects: true)
+        }
         lastTransition = before.measure("reserve")
         do {
             let (display, area) = try recorder.managedDisplay(screen)
@@ -659,6 +666,8 @@ package final class DesktopService {
         if case .run = s.scope {
             switch cmd.op {
             case "heartbeat":
+                // The next window would open on the user's screen. The client stops the command.
+                guard !recorder.lost(s.screen) else { throw DesktopError("SESSION_NOT_FOUND") }
                 s.deadline = now + s.ttl
                 return [:]
             case "attach":
@@ -873,8 +882,10 @@ package final class DesktopService {
             .sorted { $0.opened < $1.opened }.map(\.task)
     }
 
-    /// An update would stop a video of a task.
-    package var recording: Bool { sessions.values.contains { $0.endedAt == nil && $0.movieFile != nil } }
+    /// The tasks that an update would end, and those with a video that it would stop.
+    package var cutByUpdate: Set<UUID> {
+        Set(sessions.values.filter { $0.endedAt == nil && ($0.saved == nil || $0.stream?.movie != nil) }.map(\.id) + reservations.values.map(\.base.id))
+    }
 
     /// Those that an update would end. The others go on afterwards.
     package var tasksThatEnd: [String] {

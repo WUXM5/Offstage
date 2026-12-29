@@ -266,6 +266,11 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 已经收下的请求都答完。之后命令行看不到这个 App，会等更新后的来接
+    func drainControl() async {
+        await server?.drain(within: 30)
+    }
+
     func stopControl() {
         server?.stop()
         server = nil
@@ -274,6 +279,8 @@ final class AppModel: ObservableObject {
     func startControl() {
         desktops.onChange = { [weak self] in
             guard let self else { return }
+            // 用户按了暂停、接手，崩溃以后也得算数
+            self.handover.save()
             let next = self.desktops.overview
             guard next != self.tasks else { return }
             let layoutChanged = self.tasks.map(\.layout) != next.map(\.layout) || self.tasks.map(\.id) != next.map(\.id)

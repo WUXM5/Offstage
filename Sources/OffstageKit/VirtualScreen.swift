@@ -118,6 +118,8 @@ public final class VirtualScreen {
     }
 
     /// 上一次运行的 Offstage 接的屏，还在
+    var lost: Bool { link.map { $0 !== DisplayLink.current } ?? false }
+
     init(_ held: HeldScreen, link: DisplayLink) {
         (displayID, number, agent, isolatedTrial) = (held.display, held.number, held.agent, held.isolatedTrial)
         self.link = link

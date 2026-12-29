@@ -102,7 +102,7 @@ final class DesktopState: ObservableObject {
                 if op == .stop, self.model.managed(item.id)?.phase == "attention" { return }
                 throw error
             }
-            if op == .bringHere, let pid = item.layout.windows.first?.pid { self.finish(item.id, after: pid) }
+            if op == .bringHere, let pid = item.pid { self.finish(item.id, after: pid) }
         }
     }
 

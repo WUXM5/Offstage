@@ -69,6 +69,7 @@ final class FakeMac: Mac, @unchecked Sendable {
         private(set) var backdrop: Backdrop?
         var backdropWindow: Int? { nil }
         var held: HeldScreen { HeldScreen(display: displayID, number: 1, agent: false, isolatedTrial: isolatedTrial, backdrop: backdrop?.text) }
+        var lost: Bool { mac.screens[displayID] == nil }
         private nonisolated let mac: FakeMac
 
         init(_ id: CGDirectDisplayID, _ mac: FakeMac, isolatedTrial: Bool) {

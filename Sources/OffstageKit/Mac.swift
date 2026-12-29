@@ -78,6 +78,8 @@ protocol Mac: Sendable {
     nonisolated var displayID: CGDirectDisplayID { get }
     var isolatedTrial: Bool { get }
     var held: HeldScreen { get }
+    /// The process that had it ended, and the display with it.
+    var lost: Bool { get }
     nonisolated var bounds: CGRect { get }
     var scale: Double { get }
     var backdrop: Backdrop? { get }

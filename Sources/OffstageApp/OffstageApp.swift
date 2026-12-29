@@ -102,9 +102,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // 屏和任务留给更新后的 Offstage
                 desktops.restarting = true
                 Task {
+                    await model.drainControl()
                     await desktops.pauseForRestart()
                     await recorder.finishRecordings()
                     await model.handover.leave()
+                    await model.drainControl()
                     NSApp.reply(toApplicationShouldTerminate: true)
                 }
                 return .terminateLater
