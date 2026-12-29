@@ -63,12 +63,7 @@ struct FocusGuardTests {
         let id = UUID().uuidString, file = FileManager.default.temporaryDirectory.appendingPathComponent(id), app = Process()
         defer { try? FileManager.default.removeItem(at: file) }
         try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: file.path)
-        let sign = Process()
-        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        sign.arguments = ["-f", "-s", "-", file.path]
-        sign.standardError = FileHandle.nullDevice
-        try sign.run()
-        sign.waitUntilExit()
+        try Self.sign(file)
         (app.executableURL, app.arguments, app.environment) = (file, ["20"], [RunMark.variable: id])
         try app.run()
         defer { app.terminate() }
@@ -78,6 +73,20 @@ struct FocusGuardTests {
         }
         #expect(!holds(namedBy: "another", runs: ["another"]))
         #expect(holds(namedBy: id, runs: [id]) && holds(namedBy: "another", runs: ["another", id]))
+        // The app hides its environment, and only its parent says whose it is.
+        let shell = Process(), output = Pipe()
+        (shell.executableURL, shell.arguments) = (file.deletingLastPathComponent().appendingPathComponent(id + ".pl"), ["-e", "$| = 1; my $p = fork(); exec('/bin/sleep', '20') unless $p; print \"$p\\n\"; sleep 20"])
+        defer { try? FileManager.default.removeItem(at: shell.executableURL!) }
+        try FileManager.default.copyItem(atPath: "/usr/bin/perl", toPath: shell.executableURL!.path)
+        try Self.sign(shell.executableURL!)
+        (shell.environment, shell.standardOutput) = ([RunMark.variable: id], output)
+        try shell.run()
+        let child = try #require(pid_t(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)))
+        defer { shell.terminate(); Darwin.kill(child, SIGKILL) }
+        usleep(200_000)
+        let sleep = FocusRules.Program(path: "/bin/sleep", since: 0, run: "another")
+        #expect(!FocusRules(programs: [sleep], runs: ["another"]).holds(child, alone: true))
+        #expect(FocusRules(programs: [sleep], runs: ["another", id]).holds(child))
         // One command runs inside the other. Each has its own, and the guard holds both.
         let outer = FocusRules(processes: [getpid(): try #require(ProcessBirth(getpid()))], runs: ["another"])
         #expect(outer.holds(app.processIdentifier) && !outer.holds(app.processIdentifier, alone: true))
@@ -115,6 +124,15 @@ struct FocusGuardTests {
         #expect(RunMark.ofOpened(pid, try #require(ProcessBirth(pid))) == (try #require(Self.hides(pid)) ? id : nil))
         #expect(FocusRules(runs: [id], since: since).holds(pid))
         #expect(!FocusRules(runs: ["another"], since: since).holds(pid))
+    }
+    /// So that it is no program of Apple's any more.
+    private static func sign(_ file: URL) throws {
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["-f", "-s", "-", file.path]
+        sign.standardError = FileHandle.nullDevice
+        try sign.run()
+        sign.waitUntilExit()
     }
     /// Without System Integrity Protection, as in a VM for tests, macOS shows it.
     private static func hides(_ pid: pid_t) -> Bool? { ProcessBirth(pid).map { RunMark.of(pid, $0) == nil } }

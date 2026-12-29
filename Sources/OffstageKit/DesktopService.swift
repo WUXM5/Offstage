@@ -651,6 +651,8 @@ package final class DesktopService {
             try s.displayCheck(recorder)
             guard let workspace = s.workspace, !workspace.usable.isEmpty else { throw DesktopError("DISPLAY_CHANGED") }
             guard !stopping else { throw DesktopError(restarting ? "RESTARTING" : "SHUTTING_DOWN") }
+            // The number can have come in meanwhile.
+            try requirePorts()
             guard !Windows.visibleWindows().values.contains(where: { $0.frame.intersects(area) }) else {
                 throw DesktopError("OCCUPIED")
             }

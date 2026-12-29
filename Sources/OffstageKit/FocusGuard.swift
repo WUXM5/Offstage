@@ -26,26 +26,31 @@ struct FocusRules: Codable, Equatable {
     /// Helpers inherit the restriction from the process that spawned them.
     /// Alone: only what belongs to these runs, and nothing that carries the mark of another one, even if it was started from here.
     func holds(_ candidate: pid_t, alone: Bool = false) -> Bool {
-        var pid = candidate
+        var pid = candidate, named = false
         var seen = Set<pid_t>()
         while pid > 1, seen.insert(pid).inserted {
-            guard let birth = ProcessBirth(pid) else { return false }
+            guard let birth = ProcessBirth(pid) else { return named }
             if processes[pid] == birth { return true }
             var info = proc_bsdinfo()
             let size = Int32(MemoryLayout<proc_bsdinfo>.size)
             guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
-                  let parent = pid_t(exactly: info.pbi_ppid) else { return false }
-            let named = programs.filter { birth.started >= $0.since && $0.path == Self.path(pid) }
-            if !runs.isEmpty || !named.isEmpty {
+                  let parent = pid_t(exactly: info.pbi_ppid) else { return named }
+            let matches = programs.filter { birth.started >= $0.since && $0.path == Self.path(pid) }
+            // Of a session. Whatever its environment says, the agent has just started it.
+            if matches.contains(where: { $0.run == nil }) { return true }
+            if !matches.isEmpty { named = true }
+            if !runs.isEmpty {
                 let asks = parent == 1 && since.map { birth.started >= $0 } == true
-                let mark = RunMark.of(pid, birth) ?? (asks ? RunMark.ofOpened(pid, birth) : nil)
-                if let mark, runs.contains(mark) { return true }
-                if named.contains(where: { $0.run == nil || mark == nil || $0.run == mark }) { return true }
-                if alone, mark != nil { return false }
+                if let mark = RunMark.of(pid, birth) ?? (asks ? RunMark.ofOpened(pid, birth) : nil) {
+                    if runs.contains(mark) { return true }
+                    if alone { return false }
+                    named = false
+                }
             }
             pid = parent
         }
-        return false
+        // Nothing it came from says more than its path does.
+        return named
     }
 
     private static func path(_ pid: pid_t) -> String? {

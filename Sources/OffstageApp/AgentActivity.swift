@@ -35,6 +35,13 @@ final class PassivePanel: NSPanel {
         acceptsMouseMovedEvents = true
     }
 
+    /// A panel that is only ordered out stays, and its content goes on following the model. Each command that starts then costs
+    /// WindowServer a port, as `showLater` says.
+    func discard() {
+        contentView = nil
+        close()
+    }
+
     /// from：从屏幕上这个位置长出来，画面看着是连续放大的。
     func present(from start: NSRect? = nil) {
         let motion = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -236,12 +243,12 @@ final class AgentActivity {
             motion.duration = 0.14
             panel.animator().alphaValue = 0
         } completionHandler: {
-            Task { @MainActor in panel.orderOut(nil) }
+            Task { @MainActor in panel.discard() }
         }
     }
 
     func closeMonitor(_ id: String) {
-        monitors.removeValue(forKey:id)?.orderOut(nil)
+        monitors.removeValue(forKey:id)?.discard()
     }
 
     /// 打开小窗。不抢前台，正在打的字不受影响。from 是画面现在在屏幕上的位置。
@@ -276,17 +283,17 @@ final class AgentActivity {
     func expand(_ id: String, control: Bool) {
         let panel = monitors.removeValue(forKey:id)
         model.openStage(id, control:control)
-        guard let panel, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { panel?.orderOut(nil); return }
+        guard let panel, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { panel?.discard(); return }
         panel.ignoresMouseEvents = true
         Task {
             for _ in 0..<30 {
                 try? await Task.sleep(for:.milliseconds(16))
                 if let target = model.desktop.pictureOnScreen {
-                    panel.fly(to:target) { panel.orderOut(nil) }
+                    panel.fly(to:target) { panel.discard() }
                     return
                 }
             }
-            panel.orderOut(nil)
+            panel.discard()
         }
     }
 

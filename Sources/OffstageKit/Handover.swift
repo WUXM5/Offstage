@@ -128,6 +128,9 @@ extension DesktopSession {
         if !rules.runs.isEmpty, rules.since == nil {
             rules.since = saved.opened.timeIntervalSince1970
             rules.programs = Set(rules.programs.map { .init(path: $0.path, since: $0.since, run: saved.id.uuidString) })
+            // It also took apps of other runs for its own.
+            let runs = rules.runs
+            rules.processes = rules.processes.filter { pid, birth in RunMark.of(pid, birth).map(runs.contains) ?? true }
         }
         (controllerHandoff, chosen) = (saved.handoff, saved.chosen)
         if let movie = saved.movie ?? journal.recording.map(URL.init(fileURLWithPath:)) {
