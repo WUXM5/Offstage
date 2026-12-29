@@ -451,6 +451,12 @@ final class FakeMac: Mac, @unchecked Sendable {
         .init(color: colorShare * 100, used: colorUsed + colorShare * (uptime - colorSince), threads: threads)
     }
     func displayLoad() async -> DisplayLoad.Reading { displayLoadNow }
+    /// Seconds ColorSync takes for each display, and more for each one on record.
+    var colorTime = 0.001
+    var old = 0, mayClear = false
+    func displayRound() async -> DisplayLoad.Round { .init(displays: screens.count, seconds: Double(screens.count) * colorTime * (1 + 0.2 * Double(old))) }
+    func oldDisplays() async -> Int? { mayClear ? old : nil }
+    func clearOldDisplays() async -> Bool { old = 0; return true }
     /// Each display touches the one before it at a corner, as `DisplayLayout` places them.
     @MainActor func connect(width: Int, height: Int, isolatedTrial: Bool, agent: Bool) async throws -> any ConnectedDisplay {
         try await sleep(.milliseconds(900))

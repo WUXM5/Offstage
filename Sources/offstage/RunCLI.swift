@@ -78,7 +78,9 @@ enum RunCLI {
         } catch { stop(L("命令没有运行：", "The command did not run. ") + error.localizedDescription) }
 
         let child = start(Array(rest), session)
-        let attached = try? cli.call(["op": "attach", "session": .string(session), "args": .object(["pid": .int(Int(child))])])
+        func attach() -> DesktopFields? { try? cli.call(["op": "attach", "session": .string(session), "args": .object(["pid": .int(Int(child))])]) }
+        var attached = attach()
+        if attached == nil, DisplayHolder.waitForReturn(grace: 2) { attached = attach() }
         guard attached?["ok"] == true else {
             kill(child, SIGKILL)
             finish(session)

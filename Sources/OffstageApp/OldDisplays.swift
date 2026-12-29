@@ -2,7 +2,7 @@ import OffstageKit
 import Security
 import SwiftUI
 
-/// macOS 还记着的旧虚拟屏。记得越多，接屏越慢（见 DisplayRegistry）。清掉要管理员密码。
+/// macOS 还记着的旧虚拟屏。记得越多，接屏越慢（见 DisplayRegistry）。清掉要管理员密码，也可以输一次、以后自动清（见 CleanPermission）。
 @MainActor
 final class OldDisplays: ObservableObject {
     static let shared = OldDisplays()
@@ -31,7 +31,11 @@ final class OldDisplays: ObservableObject {
         step = .clearing
         Task {
             let before = count, prompt = L("清掉 macOS 记着的旧虚拟屏。", "Clear the old virtual displays macOS remembers.")
-            let status = await Task.detached { Self.clean(prompt: prompt) }.value
+            var status = errAuthorizationSuccess
+            if await !CleanPermission.clean() {
+                guard let always = Self.ask() else { step = .idle; return }
+                status = await Task.detached { Self.clean(prompt: prompt, always: always) }.value
+            }
             await refresh()
             if status == errAuthorizationCanceled { step = .idle; return }
             guard status == errAuthorizationSuccess, count < before else {
@@ -45,6 +49,23 @@ final class OldDisplays: ObservableObject {
         }
     }
 
+    /// true：以后自动清。nil：取消
+    private static func ask() -> Bool? {
+        let alert = NSAlert()
+        alert.messageText = L("以后自动清理旧屏的记录？", "Clear old displays automatically from now on?")
+        alert.informativeText = L("输一次密码后，Offstage 接屏前会自己清，不再问密码。它只能清旧屏的记录，做不了别的。想收回，在终端运行 sudo offstage screen clean --never。",
+                                  "Enter your password once. After that, Offstage clears them before it connects a display and does not ask again. It can do nothing else with this permission. To take it back, run sudo offstage screen clean --never in Terminal.")
+        alert.addButton(withTitle: L("以后自动清理", "Clear Automatically"))
+        alert.addButton(withTitle: L("只清这一次", "Clear Once"))
+        alert.addButton(withTitle: L("取消", "Cancel"))
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return true
+        case .alertSecondButtonReturn: return false
+        default: return nil
+        }
+    }
+
     private nonisolated static func gone() async -> Int? {
         await Task.detached { try? DisplayRegistry.gone().displays.count }.value
     }
@@ -52,7 +73,7 @@ final class OldDisplays: ObservableObject {
     /// 弹 macOS 的密码框，再以管理员身份运行自带的命令，等它做完。
     /// macOS 27 会在框里提醒 Offstage 没有公证，也不显示 prompt，交给 osascript 去要也一样。直接调 ColorSyncUnregisterDevice
     /// 只要一项窄权限，没有那段提醒，可是每块屏都要输一次密码（2026-12-26 虚拟机实测）
-    private nonisolated static func clean(prompt: String) -> OSStatus {
+    private nonisolated static func clean(prompt: String, always: Bool) -> OSStatus {
         // Swift 不让直接调这个旧接口，按名字找；系统哪天拿掉了，App 也不会因此打不开
         typealias Execute = @convention(c) (AuthorizationRef, UnsafePointer<CChar>, AuthorizationFlags, UnsafePointer<UnsafeMutablePointer<CChar>?>, UnsafeMutablePointer<UnsafeMutablePointer<FILE>?>?) -> OSStatus
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "AuthorizationExecuteWithPrivileges") else { return errAuthorizationToolExecuteFailure }
@@ -69,7 +90,7 @@ final class OldDisplays: ObservableObject {
             } }
         } } }
         guard asked == errAuthorizationSuccess else { return asked }
-        var arguments: [UnsafeMutablePointer<CChar>?] = [strdup("screen"), strdup("clean"), nil], output: UnsafeMutablePointer<FILE>?
+        var arguments: [UnsafeMutablePointer<CChar>?] = [strdup("screen"), strdup("clean")] + (always ? [strdup("--always")] : []) + [nil], output: UnsafeMutablePointer<FILE>?
         defer { arguments.forEach { free($0) } }
         let ran = execute(ref, Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/offstage").path, [], &arguments, &output)
         if let output { while fgetc(output) != EOF {}; fclose(output) }
@@ -131,6 +152,6 @@ struct DisplayNotice: View {
     private var hint: String {
         if cleared != nil { return "" }
         return old.count == 0 ? L("再接可能让整个桌面重启", "More could restart the whole desktop")
-            : L("macOS 还记着 \(old.count) 块撤掉的虚拟屏。清掉不影响在用的屏，要输一次密码。", "macOS still remembers \(old.count) displays that are gone. Clearing them needs your password once and does not touch the ones in use.")
+            : L("macOS 还记着 \(old.count) 块撤掉的虚拟屏。清掉不影响在用的屏。", "macOS still remembers \(old.count) displays that are gone. Clearing them does not touch the ones in use.")
     }
 }

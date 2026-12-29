@@ -1002,10 +1002,25 @@ public final class Recorder {
 
     /// 等系统空下来再接屏，一直忙就不接。要在 exclusive 外面等：里面等的话，别的任务也跟着停。
     func makeRoom() async throws {
+        // 旧屏的记录越多，系统给每块屏配颜色越慢。清的时候不能有屏正在接：还没上线的那块会被当成旧的
+        if let old = await mac.oldDisplays(), old >= 10 { _ = try await exclusive(displays: true) { await mac.clearOldDisplays() } }
         if await DisplayLoad.hasRoom(within: 0) { return }
         // 空着的先撤。屏少了，颜色服务才赶得上
         if stages.contains(where: \.parked) { try await exclusive(displays: true) { try await self.disconnect(self.stages.filter(\.parked)) } }
-        guard await DisplayLoad.hasRoom() else { throw DesktopError("DISPLAY_OVERLOAD") }
+        guard await DisplayLoad.hasRoom() else {
+            let why = DesktopError("DISPLAY_OVERLOAD")
+            throw DesktopError(why.code, stages.isEmpty ? nil : why.localizedDescription + occupants)
+        }
+    }
+
+    /// 拒绝接屏时说清现在的屏都给谁用着
+    private var occupants: String {
+        let list = stages.map { stage in
+            if sessions.contains(where: { $0.stage === stage }) { return stage.temporary ? L("录制", "a recording") : L("\(stage.id) 正在录", "\(stage.id) being recorded") }
+            if stage.agent != nil, !stage.parked { return L("\(stage.id) 任务在用", "\(stage.id) used by a task") }
+            return stage.placed.isEmpty ? L("\(stage.id) 空着", "\(stage.id) free") : L("\(stage.id) 有 \(stage.placed.count) 扇窗", "\(stage.id) with windows: \(stage.placed.count)")
+        }
+        return L("现在连着：", " Connected now: ") + list.joined(separator: L("、", ", ")) + L("。", ".")
     }
 
     private func makeStage(width: Int, height: Int, temporary: Bool, isolatedTrial: Bool = false, agent: UUID? = nil) async throws -> Stage {

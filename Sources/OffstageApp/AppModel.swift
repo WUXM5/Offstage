@@ -284,7 +284,10 @@ final class AppModel: ObservableObject {
             else { self.desktop.syncControl() }
             self.sync()
         }
-        recorder.onChange = { [weak self] in self?.sync() }
+        recorder.onChange = { [weak self] in
+            self?.sync()
+            self?.handover.save()
+        }
         recorder.onFinish = { [weak self] info, res in
             self?.finished = FinishedItem(url: res.output, seconds: res.seconds, bytes: res.bytes, width: res.width, height: res.height,
                                           date: Date(), restored: info.screen == nil, windows: info.pids.count)
@@ -296,7 +299,12 @@ final class AppModel: ObservableObject {
             if case .failure(let e) = result { self?.notice = e.localizedDescription }
         }
         desktops.clearSavedFiles()
-        let server = ControlServer { req in await AppModel.shared.handle(req) }
+        let server = ControlServer { req in
+            let answer = await AppModel.shared.handle(req)
+            // 先记下再回答：对方拿到的凭据、屏号，崩溃以后还得认
+            await AppModel.shared.handover.save()
+            return answer
+        }
         do {
             try server.start()
             self.server = server

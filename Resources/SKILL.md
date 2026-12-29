@@ -161,6 +161,8 @@ Offstage does not limit the number of displays, but macOS can only keep up with 
 
 The default lease is 90 seconds. Send `heartbeat` during waits. When it runs out, input pauses and `status` reports `HEARTBEAT_EXPIRED`. The app stays open for another 10 minutes. Run `resume` and read `windows` to continue. After that Offstage closes the app.
 
+Displays, windows and apps stay when Offstage crashes or is updated, and it is back in a few seconds. `offstage run` goes on by itself. Any other task pauses with the reason `RESTARTED`. Run `resume` and read `windows` again, because targets and pictures from before no longer count. A strict browser task and a reservation end with the old Offstage.
+
 After `close` the display stays connected for 10 minutes, unless the user chose otherwise, and the next task takes it. So close each task when it ends. Each time another display connects, the user's whole Mac stalls for a moment, usually a quarter of a second and sometimes a full one.
 
 If a window hides and returns, its old `target` is dead. Read `windows` again. Around a planned hide use `suspend-window` and then `rebind --window ID`, with `--previous OLD_ID` if the app made a new window. Wrap actions sent through another channel that may hide the window in `begin-action --target REF --may-hide` and `end-action --id REQUEST_ID`.
@@ -176,9 +178,10 @@ If a window hides and returns, its old `target` is dead. Read `windows` again. A
 | `OCCLUDED` | Another window covers this place, often a screenshot tool of the user. Offstage waited up to 3 seconds, and sent no click. The task keeps running. Capture again, then repeat the step |
 | `OCCLUDED_MIDWAY` | The same, but some of the clicks were sent. Capture and look before you go on |
 | `SYSTEM_DRAG` | The app started a system drag and drop, which follows the real pointer. The task keeps running. Deliver the content another way, or test it in a VM |
-| `SESSION_NOT_FOUND` | The session ended or Offstage restarted. Check `recovery`, then open a new one |
+| `RESTARTED` | Offstage was reopened, and the display and windows are still there. `resume`, then read `windows` |
+| `SESSION_NOT_FOUND` | The session ended. Check `recovery`, then open a new one |
 | `DISPLAY_CHANGED` | The task's display is gone. Close the session and open a new one |
-| `DISPLAY_OVERLOAD` | macOS cannot keep up with the displays. Take a free one, or close a task you are done with and use its display. Do not disconnect displays to make room, since every change adds work, and do not retry in a loop. If it keeps coming back, ask the user to click **Clear** in the Offstage panel, or run `offstage screen clean`, which says how to clear the displays macOS still remembers. With a monitor on HDMI, disconnecting every virtual display and unplugging the monitor for 10 seconds also helps |
+| `DISPLAY_OVERLOAD` | One more display would be too much for macOS. The error lists the displays and which are free. Take a free one, or close a task you are done with and use its display. Do not disconnect displays to make room, since every change adds work, and do not retry in a loop. If it keeps coming back, ask the user to click **Clear** in the Offstage panel, or run `offstage screen clean`, which says how to clear the displays macOS still remembers. The user can also let Offstage clear them by itself from then on. With a monitor on HDMI, disconnecting every virtual display and unplugging the monitor for 10 seconds also helps |
 | `USE_PRESET` | No display was connected. Use the size named in the error |
 | `DISPLAY_BUDGET` | macOS did not connect another display. Close the ones you no longer need, then retry |
 | `UNSAFE_DIALOG` | A borrowed app opened a dialog on the user's screen. Ask the user to answer it, then `resume` |

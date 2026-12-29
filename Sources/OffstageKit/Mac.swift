@@ -61,6 +61,10 @@ protocol Mac: Sendable {
     func isBuiltin(_ display: CGDirectDisplayID) -> boolean_t
     @MainActor func workspace(_ display: CGDirectDisplayID, area: CGRect) -> OffstageWorkspace?
     func displayLoad() async -> DisplayLoad.Reading
+    func displayRound() async -> DisplayLoad.Round
+    /// Offstage's displays that macOS remembers although they are gone. nil while Offstage may not clear them by itself.
+    func oldDisplays() async -> Int?
+    func clearOldDisplays() async -> Bool
     @MainActor func connect(width: Int, height: Int, isolatedTrial: Bool, agent: Bool) async throws -> any ConnectedDisplay
     /// A display that the last run of Offstage connected, and that is still there.
     @MainActor func reconnect(_ held: HeldScreen) -> (any ConnectedDisplay)?
@@ -283,6 +287,12 @@ struct RealMac: Mac {
     func isBuiltin(_ display: CGDirectDisplayID) -> boolean_t { CoreGraphics.CGDisplayIsBuiltin(display) }
     @MainActor func workspace(_ display: CGDirectDisplayID, area: CGRect) -> OffstageWorkspace? { .current(display: display, area: area) }
     func displayLoad() async -> DisplayLoad.Reading { await DisplayLoad.read() }
+    func displayRound() async -> DisplayLoad.Round { await DisplayLoad.round() }
+    func oldDisplays() async -> Int? {
+        guard CleanPermission.granted else { return nil }
+        return await Task.detached { try? DisplayRegistry.gone().displays.count }.value
+    }
+    func clearOldDisplays() async -> Bool { await CleanPermission.clean() }
     @MainActor func connect(width: Int, height: Int, isolatedTrial: Bool, agent: Bool) async throws -> any ConnectedDisplay {
         try await VirtualScreen(width: width, height: height, isolatedTrial: isolatedTrial, agent: agent)
     }

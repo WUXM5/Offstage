@@ -869,6 +869,44 @@ struct DesktopFlowTests {
         }
     }
 
+    /// Slow answers alone do no harm. Together with what is waiting already, one more display would be too much.
+    @Test func aDisplayThatWouldBeTooMuchIsNotConnected() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            desk.recorder.spareLife = .seconds(600)
+            // ColorSync has nothing to do yet.
+            mac.colorTime = 0.17
+            let task = try await desk.rpc("open", ["task": "first", "ttl": 600].merging(area) { a, _ in a })
+            let small = try await desk.rpc("open", ["task": "second", "ttl": 600, "executable": .string(tool)])
+            #expect(mac.connections == 2)
+            let request = DesktopRequest("open", args: ["task": "third", "executable": .string(tool)])
+            let reply = try await mac.finish { await desk.service.handle(request) }
+            #expect(reply.code == "DISPLAY_OVERLOAD")
+            #expect(reply.error?.contains(L("s1 任务在用、s2 任务在用", "s1 used by a task, s2 used by a task")) == true)
+            #expect(mac.connections == 2)
+            // The free display goes first. Another size does not fit on it.
+            #expect(try await desk.rpc("close", on: small)["displayParked"] == true)
+            let next = try await desk.rpc("open", ["task": "third", "executable": .string(tool), "width": 2560, "height": 1440])
+            #expect(mac.connections == 3 && mac.screens.count == 3)
+            for item in [task, next] { #expect(try await desk.rpc("close", on: item)["closed"] == true) }
+            desk.recorder.spareLife = .zero
+        }
+    }
+
+    @Test(arguments: [true, false]) func oldDisplaysAreClearedWithPermissionOnly(allowed: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            (mac.colorTime, mac.old, mac.mayClear) = (0.012, 90, allowed)
+            let task = try await desk.rpc("open", ["task": "first"].merging(area) { a, _ in a })
+            #expect(mac.old == (allowed ? 0 : 90))
+            if allowed {
+                let next = try await desk.rpc("open", ["task": "second", "executable": .string(tool)])
+                #expect(try await desk.rpc("close", on: next)["closed"] == true)
+            } else { try await desk.rpc("open", ["task": "second", "executable": .string(tool)], fails: "DISPLAY_OVERLOAD") }
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
     @Test func displaysStopBeforeMacOSFallsBehind() async throws {
         try await FakeDesk.run { desk in
             let mac = desk.mac

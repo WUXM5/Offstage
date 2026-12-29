@@ -1,3 +1,5 @@
+import ColorSync
+import CoreGraphics
 import Foundation
 
 /// After every display change WindowServer asks ColorSync for the profiles of all displays, and waits 50 ms for them.
@@ -21,6 +23,33 @@ enum DisplayLoad {
     /// Share of one core. Requests pile up from about 60 %. Below that they cost CPU, but none has to wait: with a display
     /// on HDMI, five others already make it 25 %, and WindowServer has as many threads as without them.
     static let limit = 0.4
+
+    /// How long ColorSync takes for one request, with the displays connected now.
+    struct Round: Equatable {
+        var displays = 1, seconds = 0.0
+        /// The same with one more display. Every display takes about the same time.
+        var next: Double { seconds * Double(displays + 1) / Double(max(displays, 1)) }
+        /// Whether one more display leaves room. Up to 50 ms nothing piles up. Beyond that, the two or three changes it takes to connect
+        /// one are asked again every 5 s from then on, and what is asked already takes longer.
+        func fits(_ share: Double) -> Bool {
+            share < limit && (next <= 0.05 || share * next / max(seconds, 0.001) + 3 * next / 5 < limit)
+        }
+    }
+
+    /// Asks ColorSync the way WindowServer does. Its own rounds took 2 to 3 times as long, in a VM with 3 to 13 displays and 25 or 91
+    /// displays on record.
+    static func round() async -> Round {
+        await Task.detached {
+            var ids = [CGDirectDisplayID](repeating: 0, count: 256), count: UInt32 = 0
+            CGGetOnlineDisplayList(256, &ids, &count)
+            let displays = ids.prefix(Int(count)).compactMap { CGDisplayCreateUUIDFromDisplayID($0)?.takeRetainedValue() }
+            let kind = kColorSyncDisplayDeviceClass.takeUnretainedValue()
+            let tries = (0..<3).map { _ in
+                ContinuousClock().measure { for id in displays { _ = ColorSyncDeviceCopyDeviceInfo(kind, id) } }
+            }
+            return Round(displays: displays.count, seconds: 2.5 * (tries.min()! / .seconds(1)))
+        }.value
+    }
 
     /// Lines of `ps -axo pid=,%cpu=,cputime=,ucomm=`. ps may read processes of the system, other programs may not.
     static func parse(_ list: String) -> (reading: Reading, server: Int?) {
@@ -61,14 +90,15 @@ enum DisplayLoad {
     /// Whether another display can be connected without adding to a pile. Connecting several in a row keeps ColorSync
     /// busy for a moment, so give it time.
     static func hasRoom(within seconds: Double = 20) async -> Bool {
+        let round = await mac.displayRound()
         var last = await mac.displayLoad()
-        guard last.busy || last.critical else { return true }
+        guard last.critical || !round.fits(last.color / 100) else { return true }
         let end = ContinuousClock.now + .seconds(seconds)
         while ContinuousClock.now < end {
             // WindowServer asks every 5 s, so a shorter look can miss all of it.
             try? await Task.sleep(for: .seconds(5))
             let next = await mac.displayLoad()
-            if !next.critical, !next.busy(since: last, seconds: 5) { return true }
+            if !next.critical, round.fits((next.used - last.used) / 5) { return true }
             last = next
         }
         return false

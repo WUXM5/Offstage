@@ -171,7 +171,9 @@ enum DesktopProbe {
             handover = Handover(recorder: display.recorder, service: service)
             let listener = ControlServer { request in
                 guard request.cmd == "desktop", let command = request.desktop else { return ControlResponse(ok: false) }
-                return await service.handle(command)
+                let answer = await service.handle(command)
+                await handover?.save()
+                return answer
             }
             server = listener
         } else if mode == "display" || mode == "host-screen" {

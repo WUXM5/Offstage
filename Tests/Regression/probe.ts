@@ -46,10 +46,16 @@ export async function start(tool: string, which: "seat" | "peer" | "service", di
 		child.kill("SIGKILL");
 		await deadline(exited, 8000, "probe survived SIGKILL");
 	}
+	/** Ends without an answer. */
+	async function end(op: string) {
+		pending.delete(close);
+		child.stdin.write(JSON.stringify({ op }) + "\n");
+		await deadline(exited, 15_000, "probe survived " + op);
+	}
 	const ready = await read<{ ready: string; pid: number }>();
 	assert.equal(ready.ready, which, ready.error);
 	assert.equal(child.pid, ready.pid);
-	return { pid: ready.pid, ask, close, crash };
+	return { pid: ready.pid, ask, close, crash, end };
 }
 
 export type Probe = Awaited<ReturnType<typeof start>>;

@@ -1,7 +1,7 @@
 import AppKit
 
 /// What Offstage knows about its displays, the windows on them and the tasks. The process that has the displays (see DisplayHolder)
-/// keeps a copy in memory for the next run.
+/// keeps a copy in memory for the next run. That can be a later version: a field added here has to be optional.
 @MainActor
 package final class Handover {
     struct State: Codable, Equatable {
@@ -14,10 +14,14 @@ package final class Handover {
     /// The names the user gave to displays
     private let names: () -> [String: String]
     private var last: State?
+    private var watch: Task<Void, Never>?, ready = false
 
     package init(recorder: Recorder, service: DesktopService, names: @escaping () -> [String: String] = { [:] }) {
         (self.recorder, self.service, self.names) = (recorder, service, names)
-        DisplayLink.onLoss = { recorder.displaysLost() }
+        DisplayLink.onLoss = { [weak self] in
+            self?.last = nil
+            recorder.displaysLost()
+        }
     }
 
     var state: State { State(recorder: recorder.saved, tasks: service.saved, names: names()) }
@@ -40,19 +44,26 @@ package final class Handover {
         recorder.finishRestoring(tasks: Set(service.saved.map(\.id)))
     }
 
-    /// From now on, note every change.
+    /// Offstage takes requests now. Clients that waited for it see that the socket of the holder is gone.
     package func start() {
-        Task {
-            while true {
-                save()
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
+        ready = true
+        save()
     }
 
-    private func save() {
-        guard let link = DisplayLink.current else { last = nil; return }
+    /// Call it when something changed, and after each request before its answer goes out: what the client was told holds after a crash.
+    package func save() {
+        guard ready, let link = DisplayLink.current else { return }
         let state = state
+        // Some changes come without a word, such as a helper that an app started.
+        if state.recorder.screens.isEmpty { watch?.cancel(); watch = nil }
+        else if watch == nil {
+            watch = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    if !Task.isCancelled { self?.save() }
+                }
+            }
+        }
         guard state != last, let note = try? JSONEncoder().encode(state) else { return }
         last = state
         link.tell(.note(note))
