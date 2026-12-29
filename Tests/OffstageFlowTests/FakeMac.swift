@@ -39,12 +39,12 @@ final class FakeMac: Mac, @unchecked Sendable {
         /// It has no main loop, so Accessibility says at once that it cannot reach it.
         var mute = false
         fileprivate(set) var questions = 0
-        fileprivate let registered: TimeInterval
+        /// When it registered as an app. A process has its number before that.
+        fileprivate(set) var registered: TimeInterval?
 
         init(_ pid: pid_t, _ file: URL, _ mac: FakeMac, parent: pid_t) {
             // The kernel counts in microseconds. Never round to a time before the task was opened.
             (self.pid, self.file, self.mac, self.parent, born) = (pid, file, mac, parent, Date().addingTimeInterval(0.001))
-            registered = mac.uptime
             super.init()
         }
         override var processIdentifier: pid_t { pid }
@@ -203,15 +203,19 @@ final class FakeMac: Mac, @unchecked Sendable {
 
     // MARK: Apps
 
-    var apps: [NSRunningApplication] { running }
-    func app(_ pid: pid_t) -> NSRunningApplication? { running.first { $0.pid == pid } }
+    var apps: [NSRunningApplication] { running.filter { $0.registered != nil } }
+    func app(_ pid: pid_t) -> NSRunningApplication? { running.first { $0.pid == pid && $0.registered != nil } }
     @MainActor var focusTool: URL? { nil }
 
-    @MainActor func launch(_ file: String, by parent: App? = nil) -> App {
+    @MainActor func launch(_ file: String, by parent: App? = nil, registersAfter delay: TimeInterval = 0) -> App {
         Self.lastPID += 1
         let app = App(Self.lastPID, URL(fileURLWithPath: file), self, parent: parent?.pid ?? 1)
         running.append(app)
-        watch?.changed()
+        func register() {
+            app.registered = uptime
+            watch?.changed()
+        }
+        if delay == 0 { register() } else { after(delay) { MainActor.assumeIsolated { register() } } }
         return app
     }
     /// It takes the front, as if nothing held it back.
@@ -310,11 +314,12 @@ final class FakeMac: Mac, @unchecked Sendable {
     /// When each process was first assigned to a display, counted from its launch.
     private(set) var assigned: [pid_t: TimeInterval] = [:]
     func assign(_ pid: pid_t, to display: CGDirectDisplayID?) {
-        guard display != nil, let app = running.first(where: { $0.pid == pid }) else { return }
-        let age = uptime - app.registered
+        guard display != nil, let app = running.first(where: { $0.pid == pid }), let registered = app.registered else { return }
+        let age = uptime - registered
         if age < 0.005 { keptPorts.insert(pid) }
         if assigned[pid] == nil { assigned[pid] = age }
     }
+    func assign(_ pid: pid_t, to display: CGDirectDisplayID, after seconds: TimeInterval) { after(seconds) { self.assign(pid, to: display) } }
 
     private enum Found { case app(App), window(Window), nothing, busy }
     private func find(_ element: AXUIElement) -> Found {

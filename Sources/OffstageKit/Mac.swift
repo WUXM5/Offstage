@@ -38,6 +38,8 @@ protocol Mac: Sendable {
     func descriptions(_ windows: CFArray?) -> CFArray?
     func spaces(_ mask: Int32, of window: Int) -> [Int]?
     func assign(_ pid: pid_t, to display: CGDirectDisplayID?)
+    /// Does not need the main thread, which can be waiting for a busy app.
+    func assign(_ pid: pid_t, to display: CGDirectDisplayID, after seconds: TimeInterval)
     func number(of window: AXUIElement) -> Int
     /// Asks from a thread of its own, and waits for as long as the app takes.
     func answers(_ pid: pid_t) async -> Bool
@@ -234,6 +236,9 @@ struct RealMac: Mac {
     func descriptions(_ windows: CFArray?) -> CFArray? { CoreGraphics.CGWindowListCreateDescriptionFromArray(windows) }
     func spaces(_ mask: Int32, of window: Int) -> [Int]? { Windows.spaces(mask, of: window) }
     func assign(_ pid: pid_t, to display: CGDirectDisplayID?) { Windows.assignSpace(pid, of: display) }
+    func assign(_ pid: pid_t, to display: CGDirectDisplayID, after seconds: TimeInterval) {
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + seconds) { Windows.assignSpace(pid, of: display) }
+    }
     func number(of window: AXUIElement) -> Int { Windows.number(of: window) }
     func answers(_ pid: pid_t) async -> Bool {
         await withCheckedContinuation { reply in

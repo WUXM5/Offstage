@@ -143,6 +143,8 @@ extension DesktopSession {
             unchecked[id] = (row.frame, looks)
             // It is still opening or on the move.
             guard last?.frame == row.frame else { continue }
+            // Its app may never answer.
+            guard looks <= 10 || looks % 30 == 0 else { continue }
             let app = AXUIElementCreateApplication(row.pid)
             AXUIElementSetMessagingTimeout(app, 0.25)
             guard let windows = AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self) else { continue }
@@ -172,16 +174,12 @@ extension DesktopSession {
     /// for a while.
     /// In the first milliseconds after a process registers, WindowServer answers by keeping one of its ports for good, also
     /// after it quit. A night of tests left 305,832 of them, and macOS ended the login session (26.7.1, 0.10.4). On 26.6.2 and 27.2
-    /// a call 5 ms later leaves none, and one within 60 ms is still ahead of the first window.
+    /// a call 1 ms later leaves none, and one within 60 ms is still ahead of the first window.
     func confine(_ pid: pid_t) {
         let now = mac.uptime
         guard let since = confined[pid] else {
             confined[pid] = now
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(30))
-                if let self, endedAt == nil, confined[pid] == now { confine(pid) }
-            }
-            return
+            return mac.assign(pid, to: display, after: 0.03)
         }
         if now - since >= 0.03, now - since < 5 { Windows.assign(pid, to: display) }
     }
@@ -310,7 +308,8 @@ extension DesktopService {
     func confine(_ s: DesktopSession) {
         guard s.owned else { return }
         if let pid = s.scopePID ?? s.pendingPID {
-            s.confine(pid)
+            // Its number is known before it registers when Offstage started it.
+            if s.confined[pid] != nil || mac.apps.contains(where: { $0.processIdentifier == pid }) { s.confine(pid) }
             for child in s.children.keys { s.confine(child) }
         } else if let mine = newcomers(s) {
             let apps = mac.apps.map(\.processIdentifier).filter(mine)
@@ -327,8 +326,8 @@ extension DesktopService {
         s.watches = s.watches.filter { apps.contains($0.key) }
         s.asked = s.asked.filter { apps.contains($0.key) }
         for pid in apps where s.watches[pid] == nil {
-            // Some never answer. Ask them less often the longer that lasts.
-            if let last = s.asked[pid], now - last < (now - (s.confined[pid] ?? now)) / 4 { continue }
+            // Some never answer. Ask them less often the longer that lasts, up to every 5 s.
+            if let last = s.asked[pid], now - last < min((now - (s.confined[pid] ?? now)) / 4, 5) { continue }
             s.asked[pid] = now
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.25)

@@ -12,14 +12,15 @@ package enum RunMark {
 
     /// Every program that starts is looked up for each run, with all its parents, on the main thread. Reading an environment
     /// is most of that work, and it stays the same. Only a process that is just starting can still show its parent's.
-    static func of(_ pid: pid_t, _ birth: ProcessBirth, read: (pid_t) -> String? = read) -> String? {
+    static func of(_ pid: pid_t, _ birth: ProcessBirth, read: (pid_t) -> String?? = read) -> String? {
         if let entry = known.withLock({ $0[pid] }), entry.birth == birth { return entry.mark }
-        let mark = read(pid)
+        guard let mark = read(pid) else { return nil }
         if Date().timeIntervalSince1970 - birth.started > 1 { known.withLock { $0[pid] = (birth, mark) } }
         return mark
     }
 
-    private static func read(_ pid: pid_t) -> String? {
+    /// Nil when macOS does not say, as while the process starts another program.
+    private static func read(_ pid: pid_t) -> String?? {
         var name = [CTL_KERN, KERN_PROCARGS2, pid], size = 0
         guard sysctl(&name, 3, nil, &size, nil, 0) == 0, size > 4 else { return nil }
         var bytes = [UInt8](repeating: 0, count: size)

@@ -66,13 +66,15 @@ struct FocusGuardTests {
         defer { child.terminate() }
         let pid = child.processIdentifier, birth = try #require(ProcessBirth(pid)), other = try #require(ProcessBirth(getpid()))
         var reads = 0
-        func mark(_ birth: ProcessBirth, _ value: String?) -> String? { RunMark.of(pid, birth) { _ in reads += 1; return value } }
+        func mark(_ birth: ProcessBirth, _ value: String??) -> String? { RunMark.of(pid, birth) { _ in reads += 1; return value } }
         #expect(mark(birth, "parent's") == "parent's")
         #expect(mark(birth, "own") == "own" && reads == 2)
         Thread.sleep(forTimeInterval: 1.1)
+        // macOS did not say.
         #expect(mark(birth, nil) == nil && reads == 3)
-        #expect(mark(birth, "late") == nil && reads == 3)
-        #expect(mark(other, "another") == "another" && reads == 4)
+        #expect(mark(birth, .some(nil)) == nil && reads == 4)
+        #expect(mark(birth, "late") == nil && reads == 4)
+        #expect(mark(other, "another") == "another" && reads == 5)
     }
 
     @Test func ledgerKeepsEveryEntryAndIgnoresAPartialLine() throws {

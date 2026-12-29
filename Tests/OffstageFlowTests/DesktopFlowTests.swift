@@ -610,6 +610,21 @@ struct DesktopFlowTests {
         }
     }
 
+    /// Offstage knows the number of a program it starts before that registers as an app.
+    @Test(arguments: [0.02, 0.3, 6]) func aProgramThatRegistersLateLeavesNoPortBehind(delay: TimeInterval) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "peer"].merging(area) { a, _ in a })
+            let app = mac.launch(tool, registersAfter: delay)
+            _ = try await desk.rpc("attach", on: task, ["pid": .int(app.pid), "window": 1, "wait": .int(Int(delay * 1000))], fails: "INSTANCE_NOT_READY")
+            await mac.pass(1)
+            #expect(mac.keptPorts.isEmpty)
+            #expect(mac.assigned[app.pid, default: 9] < 0.06)
+            mac.quit(app)
+            _ = try await desk.rpc("close", on: task)
+        }
+    }
+
     @Test func aProgramThatNeverAnswersIsAskedLessAndLess() async throws {
         try await FakeDesk.run { desk in
             let mac = desk.mac
@@ -624,7 +639,12 @@ struct DesktopFlowTests {
                 await mac.pass(10)
                 _ = try await desk.rpc("heartbeat", on: run)
             }
-            #expect(command.questions < 50)
+            #expect(command.questions < 100)
+            // Every 5 s at least, so one that answers after all is noticed.
+            let before = command.questions
+            command.mute = false
+            await mac.pass(5.3)
+            #expect(command.questions > before)
             mac.quit(command)
             #expect(try await desk.rpc("close", on: run)["closed"] == true)
         }
