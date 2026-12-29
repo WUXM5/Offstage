@@ -12,6 +12,8 @@ struct FocusRules: Codable, Equatable {
     struct Program: Codable, Hashable {
         let path: String
         let since: TimeInterval
+        /// The `offstage run` that named it. What another one starts belongs to that one.
+        var run: String?
     }
     var processes: [pid_t: ProcessBirth] = [:]
     var programs = Set<Program>()
@@ -28,13 +30,17 @@ struct FocusRules: Codable, Equatable {
         while pid > 1, seen.insert(pid).inserted {
             guard let birth = ProcessBirth(pid) else { return false }
             if processes[pid] == birth { return true }
-            if programs.contains(where: { birth.started >= $0.since && $0.path == Self.path(pid) }) { return true }
-            if !runs.isEmpty, let mark = RunMark.of(pid, birth), runs.contains(mark) { return true }
             var info = proc_bsdinfo()
             let size = Int32(MemoryLayout<proc_bsdinfo>.size)
             guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
                   let parent = pid_t(exactly: info.pbi_ppid) else { return false }
-            if parent == 1, !runs.isEmpty, let since, birth.started >= since, let mark = RunMark.ofOpened(pid, birth), runs.contains(mark) { return true }
+            let named = programs.filter { birth.started >= $0.since && $0.path == Self.path(pid) }
+            if !runs.isEmpty || !named.isEmpty {
+                let asks = parent == 1 && since.map { birth.started >= $0 } == true
+                let mark = RunMark.of(pid, birth) ?? (asks ? RunMark.ofOpened(pid, birth) : nil)
+                if let mark, runs.contains(mark) { return true }
+                if named.contains(where: { $0.run == nil || mark == nil || $0.run == mark }) { return true }
+            }
             pid = parent
         }
         return false

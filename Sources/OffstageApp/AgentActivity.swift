@@ -131,7 +131,7 @@ final class AgentActivity {
     private func showLater(_ id: String) {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
-            guard let model = self?.model, model.bannerEnabled, let task = model.tasks.first(where: { $0.id == id && $0.phase == "running" }) else { return }
+            guard let model = self?.model, model.bannerEnabled, let task = model.desktops.overview.first(where: { $0.id == id && $0.phase == "running" }) else { return }
             self?.show(task)
         }
     }

@@ -8,8 +8,11 @@ enum Launchd {
         list.split(separator: "\n").first { $0.hasPrefix("\(pid)\t") }?.split(separator: "\t").last.map(String.init)
     }
 
-    /// A variable the process was started with.
-    static func variable(_ name: String, of label: String) -> String? { variable(name, in: ask(["print", "gui/\(getuid())/\(label)"])) }
+    /// What it was started with, as text. Nil when launchd does not say.
+    static func job(_ label: String) -> String? {
+        let text = ask(["print", "gui/\(getuid())/\(label)"])
+        return text.isEmpty ? nil : text
+    }
     static func variable(_ name: String, in job: String) -> String? {
         let start = name + " => "
         return job.split(separator: "\n").lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { $0.hasPrefix(start) }

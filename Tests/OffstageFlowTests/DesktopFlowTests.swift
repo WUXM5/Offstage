@@ -981,13 +981,35 @@ struct DesktopFlowTests {
         }
     }
 
+    /// 0.10.6 did not write down since when it asks launchd about apps that hide their environment.
+    @Test func aCommandFromAnOlderVersionStillKnowsItsApps() async throws {
+        try await FakeDesk.run { desk in
+            let run = try await desk.rpc("open", ["task": "tests", "run": true])
+            let saved = try #require(desk.service.saved.first)
+            #expect(saved.rules.since == saved.opened.timeIntervalSince1970)
+            var copy = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? [String: Any])
+            var rules = try #require(copy["rules"] as? [String: Any])
+            #expect(rules.removeValue(forKey: "since") != nil)
+            copy["rules"] = rules
+            let old = try JSONDecoder().decode(DesktopSession.Saved.self, from: JSONSerialization.data(withJSONObject: copy))
+            #expect(old.rules.since == nil)
+            #expect(DesktopSession(old, area: .zero).rules == saved.rules)
+            #expect(try await desk.rpc("close", on: run)["closed"] == true)
+        }
+    }
+
     /// Logging the user out would end the open tasks too. They go on, and what they open belongs to them.
     @Test func noNewTasksWhenWindowServerHasTooManyPorts() async throws {
         try await FakeDesk.run { desk in
             let mac = desk.mac
+            // Offstage has only just started. The first task waits for the number.
             mac.ports = ServerPorts.full
+            try await desk.rpc("open", ["task": "tests", "run": true], fails: "RESTART_NEEDED")
+            mac.ports = ServerPorts.full - 1
+            await mac.pass(3601)
             let run = try await desk.rpc("open", ["task": "tests", "run": true, "ttl": 3600])
-            await mac.pass(1)
+            mac.ports = ServerPorts.full
+            await mac.pass(601)
             #expect(desk.recorder.ports == ServerPorts.full)
             for more: DesktopFields in [["run": true], ["executable": .string(tool)]] {
                 try await desk.rpc("open", ["task": "more"].merging(more) { a, _ in a }, fails: "RESTART_NEEDED")

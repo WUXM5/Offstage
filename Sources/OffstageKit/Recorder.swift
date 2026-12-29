@@ -1036,12 +1036,22 @@ public final class Recorder {
 
     /// 窗口服务攒了多少端口（见 ServerPorts）
     public private(set) var ports = 0
-    private var portsRead = -TimeInterval.infinity
+    private var portsAsked = -TimeInterval.infinity, portsKnown = -TimeInterval.infinity
+    private var portsReading: Task<Void, Never>?
     /// 十分钟最多读一次
     package func readPorts() {
-        guard mac.uptime - portsRead >= 600 else { return }
-        portsRead = mac.uptime
-        Task { if let now = await mac.serverPorts(), now != ports { ports = now; onChange?() } }
+        guard mac.uptime - portsAsked >= 600 else { return }
+        portsAsked = mac.uptime
+        portsReading = Task {
+            let now = await mac.serverPorts()
+            portsKnown = mac.uptime
+            if let now, now != ports { ports = now; onChange?() }
+        }
+    }
+    /// 读一次约一秒。一小时内涨不了多少，用旧的数；刚打开或闲了很久，就等这一次读完
+    func knowPorts() async {
+        readPorts()
+        if mac.uptime - portsKnown > 3600 { await portsReading?.value }
     }
 
     /// 系统配颜色快跟不上了。空屏照常留着给下一项用：多撤一块、多接一块，系统的活都只会更多

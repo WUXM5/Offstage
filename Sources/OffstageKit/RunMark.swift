@@ -42,9 +42,10 @@ package enum RunMark {
     static func ofOpened(_ pid: pid_t, _ birth: ProcessBirth) -> String? {
         if let entry = opened.withLock({ $0[pid] }), entry.birth == birth { return entry.mark }
         guard let (arguments, all) = strings(pid) else { return nil }
-        let label = all.count <= arguments + 1 ? Launchd.label(pid) : nil
-        let mark = label.flatMap { Launchd.variable(variable, of: $0) }
-        if label != nil || Date().timeIntervalSince1970 - birth.started > 1 { opened.withLock { $0[pid] = (birth, mark) } }
+        guard all.count <= arguments + 1 else { return nil }
+        let label = Launchd.label(pid), job = label.flatMap(Launchd.job), mark = job.flatMap { Launchd.variable(variable, in: $0) }
+        // Without a label it is no child of launchd's, or it has only just become one.
+        if job != nil || label == nil && Date().timeIntervalSince1970 - birth.started > 1 { opened.withLock { $0[pid] = (birth, mark) } }
         return mark
     }
 

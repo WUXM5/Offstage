@@ -487,6 +487,7 @@ package final class DesktopService {
     }
 
     private func open(_ cmd: DesktopRequest) async throws -> DesktopSession {
+        await recorder.knowPorts()
         // Displays connect one at a time. Later requests wait their turn.
         func turn() async throws {
             while holding || queued > 0 {
@@ -644,7 +645,7 @@ package final class DesktopService {
             if run {
                 s.active = try args.flag("active")
                 (s.rules.runs, s.rules.since) = ([id.uuidString], opened.timeIntervalSince1970)
-                s.rules.programs = Set(named.map { .init(path: $0, since: opened.timeIntervalSince1970) })
+                s.rules.programs = Set(named.map { .init(path: $0, since: opened.timeIntervalSince1970, run: id.uuidString) })
             }
             s.transition = lastTransition
             try s.displayCheck(recorder)

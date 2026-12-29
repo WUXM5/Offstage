@@ -60,7 +60,7 @@ public final class VirtualScreen {
             Self.placing = false
             Self.displaysChanged()
         }
-        let link = try DisplayLink.open()
+        let link = try await DisplayLink.open()
         guard let id = await link.ask(.make(spec))?.display else { throw OffstageError(L("建虚拟显示器失败", "Could not create the virtual display")) }
         func apply(_ sizes: [CGSize], retina: Bool) async -> Bool {
             await link.ask(.apply(id, sizes.map { .init(width: Int($0.width), height: Int($0.height)) }, retina: retina))?.ok == true

@@ -68,7 +68,7 @@ import Testing
         let next = try #require(trial.next())
         #expect(trial.reopened == 1)
         let hello = try trial.ask(.hello, on: next)
-        #expect(hello == .init(version: DisplayHolder.version, displays: [first], note: Data("one".utf8)))
+        #expect(hello == .init(version: DisplayHolder.version, revision: 2, displays: [first], note: Data("one".utf8)))
         // Clients of Offstage wait as long as the socket is there.
         #expect(trial.waiting)
         _ = try trial.ask(.note(Data("two".utf8)), on: next)

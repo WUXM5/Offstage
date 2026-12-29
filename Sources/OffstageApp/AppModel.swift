@@ -367,7 +367,7 @@ final class AppModel: ObservableObject {
         if ports != recorder.ports {
             ports = recorder.ports
             // 重启过了
-            if portsDeclined > ports { portsDeclined = 0 }
+            if ports < ServerPorts.many { portsDeclined = 0 }
         }
         let b = recorder.pending > 0
         if busy != b { busy = b }

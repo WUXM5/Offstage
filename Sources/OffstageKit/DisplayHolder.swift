@@ -25,6 +25,8 @@ package enum DisplayHolder {
     struct Answer: Codable, Equatable {
         var ok = true
         var version: Int?
+        /// Nil from 0.10.6, which opens Offstage again only after the first crash, and only once.
+        var revision: Int?
         var display: UInt32?
         var displays: [UInt32]?
         var note: Data?
@@ -83,17 +85,23 @@ package enum DisplayHolder {
     /// Runs until Offstage is gone for good. The displays go with this process.
     @MainActor package static func run() -> Never {
         signal(SIGPIPE, SIG_IGN)
+        // A process it starts inherits standard input. Without this it would be whatever got that number after the first crash, a kqueue
+        // for example, and then nothing starts.
+        let connection = fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 3), null = Darwin.open("/dev/null", O_RDWR)
+        dup2(null, STDIN_FILENO)
+        close(null)
         let owner = getppid(), app = Bundle.main.executableURL!.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         Thread.detachNewThread {
-            serve(STDIN_FILENO, owner: owner, path: socketPath, maker: .system) { crashed in
+            serve(connection, owner: owner, path: socketPath, maker: .system) { crashed in
                 // While macOS still counts the crashed one as running, it opens nothing.
-                for _ in 0..<50 where Launchd.label(crashed) != nil { usleep(100_000) }
+                let end = Date() + 2
+                while Launchd.label(crashed) != nil, Date() < end { usleep(50_000) }
                 guard !isRunning(app.appendingPathComponent("Contents/MacOS/Offstage").path) else { return }
                 holderLog.error("Offstage crashed. Opening it again")
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
                 process.arguments = ["-g", app.path, "--args", "--offstage-background"]
-                try? process.run()
+                do { try process.run() } catch { holderLog.error("open: \(error.localizedDescription, privacy: .public)") }
             }
             exit(0)
         }
@@ -118,7 +126,7 @@ package enum DisplayHolder {
             while let ask = try? JSONDecoder().decode(Ask.self, from: readLine(connection, limit: 1 << 26)) {
                 var answer = Answer()
                 switch ask {
-                case .hello: (answer.version, answer.displays, answer.note) = (version, displays.keys.sorted(), note)
+                case .hello: (answer.version, answer.revision, answer.displays, answer.note) = (version, 2, displays.keys.sorted(), note)
                 case .make(let spec):
                     if let (id, display) = maker.make(spec) { (displays[id], answer.display) = (display, id) } else { answer.ok = false }
                 case .apply(let id, let sizes, let retina): answer.ok = displays[id].map { maker.apply($0, sizes, retina) } ?? false
@@ -199,6 +207,7 @@ final class DisplayLink: @unchecked Sendable {
     private let connection: Int32
     private let queue = DispatchQueue(label: "Offstage displays", qos: .userInitiated)
     @MainActor private var watch: DispatchSourceProcess?
+    @MainActor private var outdated = false
 
     @MainActor private init(_ connection: Int32, holder: pid_t) {
         self.connection = connection
@@ -221,8 +230,12 @@ final class DisplayLink: @unchecked Sendable {
     }
     deinit { close(connection) }
 
-    @MainActor static func open() throws -> DisplayLink {
-        if let current { return current }
+    @MainActor static func open() async throws -> DisplayLink {
+        if let link = current {
+            // One from before an update stays for the displays it has. The next display after those gets a new one.
+            guard link.outdated, await link.ask(.hello)?.displays == [], current === link else { return link }
+            current = nil
+        }
         let failed = OffstageError(L("建虚拟显示器失败", "Could not create the virtual display"))
         var pair: [Int32] = [-1, -1], actions: posix_spawn_file_actions_t?, attributes: posix_spawnattr_t?, pid: pid_t = 0
         guard let tool = mac.focusTool, socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw failed }
@@ -257,6 +270,7 @@ final class DisplayLink: @unchecked Sendable {
             current = nil
             return nil
         }
+        link.outdated = answer.revision == nil
         return (link, Set(answer.displays ?? []), answer.note)
     }
 

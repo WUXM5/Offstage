@@ -57,6 +57,31 @@ struct FocusGuardTests {
         #expect(try JSONDecoder().decode(FocusRules.self, from: JSONEncoder().encode(rules)) == rules)
     }
 
+    /// Two commands use the same app. The one that names it with `--app` must not take the other's, and would quit it at its end.
+    @Test func anAppBelongsToTheRunThatStartedIt() throws {
+        // A copy of its own, because macOS hides the environment of its own programs.
+        let id = UUID().uuidString, file = FileManager.default.temporaryDirectory.appendingPathComponent(id), app = Process()
+        defer { try? FileManager.default.removeItem(at: file) }
+        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: file.path)
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["-f", "-s", "-", file.path]
+        sign.standardError = FileHandle.nullDevice
+        try sign.run()
+        sign.waitUntilExit()
+        (app.executableURL, app.arguments, app.environment) = (file, ["20"], [RunMark.variable: id])
+        try app.run()
+        defer { app.terminate() }
+        let path = file.resolvingSymlinksInPath().path
+        func holds(namedBy run: String?, runs: Set<String>) -> Bool {
+            FocusRules(programs: [.init(path: path, since: 0, run: run)], runs: runs).holds(app.processIdentifier)
+        }
+        #expect(!holds(namedBy: "another", runs: ["another"]))
+        #expect(holds(namedBy: id, runs: [id]) && holds(namedBy: "another", runs: ["another", id]))
+        // An app that an agent started for a session, whatever its environment says.
+        #expect(holds(namedBy: nil, runs: []) && holds(namedBy: nil, runs: ["another"]))
+    }
+
     /// macOS hides the environment of an app that is signed this way, and `open` makes it a child of launchd. Chrome signs the apps
     /// it makes for websites like that. This one has no window.
     @Test func aRunIncludesAnAppThatHidesItsEnvironment() throws {

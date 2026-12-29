@@ -261,9 +261,9 @@ struct RealMac: Mac {
     }
     private static let assignments = DispatchQueue(label: "Offstage assignments", qos: .userInitiated)
     func assignSoon(_ pid: pid_t, to display: CGDirectDisplayID) {
-        let end = uptime + DesktopSession.assignableWithin
+        let end = uptime + DesktopSession.assignableWithin, birth = ProcessBirth(pid)
         @Sendable func look() {
-            guard kill(pid, 0) == 0 else { return }
+            guard let birth, ProcessBirth(pid) == birth else { return }
             if assignable(pid) || uptime >= end { return Windows.assignSpace(pid, of: display) }
             Self.assignments.asyncAfter(deadline: .now() + 0.002, execute: look)
         }
