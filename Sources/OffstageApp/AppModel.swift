@@ -591,12 +591,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 正在为更新退出。新的请求等更新后的 Offstage 来做
-    var restarting = false
-
     func handle(_ req: ControlRequest) async -> ControlResponse {
         do {
-            if restarting, req.cmd != "status" { throw DesktopError("RESTARTING") }
+            // 正在为更新退出，新的请求等更新后的 Offstage 来做
+            if desktops.restarting, req.cmd != "status" { throw DesktopError("RESTARTING") }
             var r = ControlResponse(ok: true)
             switch req.cmd {
             case "desktop":

@@ -30,6 +30,8 @@ package final class DesktopService {
     var holding: Bool { allocating || holds > 0 }
     var displaysMoving: Bool { moves > 0 }
     private var stopping = false
+    /// For an update. Its clients send their requests again.
+    package var restarting = false
     private var maintenance: Task<Void, Never>?
     private var appWatch: AnyObject?
     private var running = Set<pid_t>()
@@ -371,7 +373,7 @@ package final class DesktopService {
         var session: DesktopSession?
         do {
             try command.validate(now: Date().timeIntervalSince1970)
-            guard !stopping else { throw DesktopError("SHUTTING_DOWN") }
+            guard !stopping else { throw DesktopError(restarting ? "RESTARTING" : "SHUTTING_DOWN") }
             switch command.op {
             case "preflight": response.desktop = try DesktopAdapter.preflight(command.args)
             case "open", "reserve":
@@ -631,7 +633,8 @@ package final class DesktopService {
             s.transition = lastTransition
             try s.displayCheck(recorder)
             guard let workspace = s.workspace, !workspace.usable.isEmpty else { throw DesktopError("DISPLAY_CHANGED") }
-            guard !stopping, !Windows.visibleWindows().values.contains(where: { $0.frame.intersects(area) }) else {
+            guard !stopping else { throw DesktopError(restarting ? "RESTARTING" : "SHUTTING_DOWN") }
+            guard !Windows.visibleWindows().values.contains(where: { $0.frame.intersects(area) }) else {
                 throw DesktopError("OCCUPIED")
             }
             try cmd.validate(now: Date().timeIntervalSince1970)
@@ -882,7 +885,7 @@ package final class DesktopService {
     /// Offstage is about to restart for an update.
     package func pauseForRestart() async {
         guard !stopping else { return }
-        stopping = true
+        (stopping, restarting) = (true, true)
         let ending = sessions.values.filter { $0.endedAt == nil && $0.saved == nil }
         for s in ending { interrupt(s, reason: "SHUTDOWN", human: true) }
         await endApps(of: ending)

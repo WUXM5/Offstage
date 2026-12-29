@@ -1,6 +1,14 @@
 import AppKit
 import OffstageKit
 
+/// 弹框等人回答时，Agent 的请求照样要有人答。在主队列的任务里直接弹，主队列就停在那里，所以改从运行循环里弹。
+@MainActor
+func aside<T: Sendable>(_ ask: @escaping @MainActor () -> T) async -> T {
+    await withCheckedContinuation { done in
+        RunLoop.main.perform { MainActor.assumeIsolated { done.resume(returning: ask()) } }
+    }
+}
+
 /// 退出会结束正在跑的任务，更新会停掉录制和少数接不上的任务，先问一句。确认后任务打开的应用不肯退也会强制结束。
 @MainActor
 enum Ending {

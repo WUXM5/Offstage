@@ -532,6 +532,23 @@ struct DesktopFlowTests {
         }
     }
 
+    /// The client sends it again, to the updated one.
+    @Test func aRequestThatAnUpdateCutsOffIsSentAgain() async throws {
+        try await FakeDesk.run { desk in
+            let request = DesktopRequest("open", args: ["task": "late"].merging(area) { a, _ in a })
+            let reply = try await desk.mac.finish {
+                async let reply = desk.service.handle(request)
+                try await mac.sleep(.milliseconds(300))
+                await desk.service.pauseForRestart()
+                return await reply
+            }
+            #expect(reply.code == "RESTARTING")
+            try await desk.restart()
+            let again = try await desk.mac.finish { await desk.service.handle(request) }
+            #expect(again.ok)
+        }
+    }
+
     // MARK: escape
 
     @Test func escape() async throws {

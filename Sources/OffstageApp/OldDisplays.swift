@@ -33,7 +33,7 @@ final class OldDisplays: ObservableObject {
             let before = count, prompt = L("清掉 macOS 记着的旧虚拟屏。", "Clear the old virtual displays macOS remembers.")
             var status = errAuthorizationSuccess
             if await !AppModel.shared.recorder.clearOldDisplays() {
-                guard let always = Self.ask() else { step = .idle; return }
+                guard let always = await aside({ Self.ask() }) else { step = .idle; return }
                 status = await Task.detached { Self.clean(prompt: prompt, always: always) }.value
             }
             await refresh()

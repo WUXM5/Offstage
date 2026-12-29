@@ -40,7 +40,7 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
     func checkForUpdates() {
         // 之前选了等结束后更新：Sparkle 还停在那一步，再叫它没有反应，由这里接着问
         if pendingRelaunch != nil {
-            if canRelaunch || interrupts && Ending.ask(.update, AppModel.shared) { relaunch() }
+            Task { if await confirmed() { relaunch() } }
             return
         }
         NSApp.activate(ignoringOtherApps: true)
@@ -66,10 +66,15 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
 
     func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
         // 用户刚点了「安装并重启」。有东西在跑就问：现在就更新，还是等跑完
-        guard !canRelaunch, !(interrupts && Ending.ask(.update, AppModel.shared)) else { return false }
+        guard !canRelaunch else { return false }
         pendingRelaunch = installHandler
-        Task { await relaunchWhenIdle() }
+        Task { if await confirmed() { relaunch() } else { await relaunchWhenIdle() } }
         return true
+    }
+
+    /// 有会被打断的才问
+    private func confirmed() async -> Bool {
+        interrupts ? await aside { Ending.ask(.update, .shared) } : canRelaunch
     }
 
     /// 下载并校验好了，会在退出时装上；Sparkle 自己要等一周才提。返回 false 结束这次会话，
