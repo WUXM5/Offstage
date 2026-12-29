@@ -375,7 +375,7 @@ final class DesktopSession {
         guard case .run = scope, let birth = ProcessBirth(pid) else { return false }
         if rules.processes[pid] == birth { return true }
         if strangers.contains(birth) { return false }
-        if rules.holds(pid) { rules.processes[pid] = birth; return true }
+        if rules.holds(pid, alone: true) { rules.processes[pid] = birth; return true }
         // A launch goes through other programs first.
         if Date().timeIntervalSince1970 - birth.started > 5 { strangers.insert(birth) }
         return false

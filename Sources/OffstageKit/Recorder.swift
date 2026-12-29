@@ -1038,14 +1038,14 @@ public final class Recorder {
     public private(set) var ports = 0
     private var portsAsked = -TimeInterval.infinity, portsKnown = -TimeInterval.infinity
     private var portsReading: Task<Void, Never>?
-    /// 十分钟最多读一次
+    /// 十分钟最多读一次，没读到就一分钟后再试
     package func readPorts() {
         guard mac.uptime - portsAsked >= 600 else { return }
         portsAsked = mac.uptime
         portsReading = Task {
-            let now = await mac.serverPorts()
+            guard let now = await mac.serverPorts() else { return portsAsked = mac.uptime - 540 }
             portsKnown = mac.uptime
-            if let now, now != ports { ports = now; onChange?() }
+            if now != ports { ports = now; onChange?() }
         }
     }
     /// 读一次约一秒。一小时内涨不了多少，用旧的数；刚打开或闲了很久，就等这一次读完

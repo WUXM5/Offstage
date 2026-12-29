@@ -467,7 +467,7 @@ final class FakeMac: Mac, @unchecked Sendable {
     var colorTime = 0.001
     var old = 0, mayClear = false
     func displayRound() async -> DisplayLoad.Round { .init(displays: screens.count, seconds: Double(screens.count) * colorTime * (1 + 0.2 * Double(old))) }
-    var ports = 1_000
+    var ports: Int? = 1_000
     func serverPorts() async -> Int? { ports }
     func oldDisplays() async -> Int? { mayClear ? old : nil }
     func clearOldDisplays() async -> Bool { old = 0; return true }

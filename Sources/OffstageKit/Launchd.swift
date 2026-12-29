@@ -20,14 +20,19 @@ enum Launchd {
     }
 
     private static func ask(_ arguments: [String]) -> String {
-        let process = Process(), output = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = arguments
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return "" }
-        // Not `waitUntilExit`, which runs whatever else waits for this thread.
-        return String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        // An app that is taken for a stranger once stays one, so one failure must not decide.
+        for _ in 0..<3 {
+            let process = Process(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            process.arguments = arguments
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { continue }
+            // Not `waitUntilExit`, which runs whatever else waits for this thread.
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            if !data.isEmpty { return String(decoding: data, as: UTF8.self) }
+        }
+        return ""
     }
 }

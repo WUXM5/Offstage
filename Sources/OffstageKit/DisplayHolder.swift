@@ -115,9 +115,9 @@ package enum DisplayHolder {
         return pids.prefix(max(0, Int(count))).contains { proc_pidpath($0, &path, UInt32(path.count)) > 0 && String(cString: path) == program }
     }
 
-    /// Serves one run of Offstage after the other. After a crash it is opened again, and once more after each of the waits (in seconds)
-    /// in which it did not come: macOS can fail to open an app that crashed a moment ago (26.7.1, 3 of 5 crashes).
-    static func serve(_ first: Int32, owner: pid_t, path: String, maker: Maker, crashWaits: [Double] = [3, 3, 6, 18], reopen: (pid_t) -> Void) {
+    /// Serves one run of Offstage after the other. After a crash it is opened again, and once more after each of the waits (in seconds,
+    /// 30 with the time the crashed one takes to go) in which it did not come: macOS can fail to open an app that crashed a moment ago (26.7.1, 3 of 5 crashes).
+    static func serve(_ first: Int32, owner: pid_t, path: String, maker: Maker, crashWaits: [Double] = [3, 3, 6, 10], reopen: (pid_t) -> Void) {
         var connection = first, owner = owner, displays: [UInt32: AnyObject] = [:], note: Data?, listening = false, crash: ContinuousClock.Instant?
         defer { if listening { unlink(path) } }
         while true {

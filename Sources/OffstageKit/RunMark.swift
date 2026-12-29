@@ -42,8 +42,8 @@ package enum RunMark {
     static func ofOpened(_ pid: pid_t, _ birth: ProcessBirth) -> String? {
         if let entry = opened.withLock({ $0[pid] }), entry.birth == birth { return entry.mark }
         guard let (arguments, all) = strings(pid) else { return nil }
-        guard all.count <= arguments + 1 else { return nil }
-        let label = Launchd.label(pid), job = label.flatMap(Launchd.job), mark = job.flatMap { Launchd.variable(variable, in: $0) }
+        let hidden = all.count <= arguments + 1
+        let label = hidden ? Launchd.label(pid) : nil, job = label.flatMap(Launchd.job), mark = job.flatMap { Launchd.variable(variable, in: $0) }
         // Without a label it is no child of launchd's, or it has only just become one.
         if job != nil || label == nil && Date().timeIntervalSince1970 - birth.started > 1 { opened.withLock { $0[pid] = (birth, mark) } }
         return mark
@@ -57,6 +57,6 @@ package enum RunMark {
     static func processes(_ rules: FocusRules) -> [pid_t] {
         var pids = [pid_t](repeating: 0, count: Int(max(0, proc_listallpids(nil, 0))) + 64)
         let count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
-        return pids.prefix(max(0, Int(count))).filter(rules.holds)
+        return pids.prefix(max(0, Int(count))).filter { rules.holds($0, alone: true) }
     }
 }

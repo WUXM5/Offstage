@@ -984,12 +984,13 @@ struct DesktopFlowTests {
     /// 0.10.6 did not write down since when it asks launchd about apps that hide their environment.
     @Test func aCommandFromAnOlderVersionStillKnowsItsApps() async throws {
         try await FakeDesk.run { desk in
-            let run = try await desk.rpc("open", ["task": "tests", "run": true])
+            let run = try await desk.rpc("open", ["task": "tests", "run": true, "app": "/System/Applications/Calculator.app"])
             let saved = try #require(desk.service.saved.first)
-            #expect(saved.rules.since == saved.opened.timeIntervalSince1970)
+            #expect(saved.rules.since == saved.opened.timeIntervalSince1970 && saved.rules.programs.first?.run == saved.id.uuidString)
             var copy = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? [String: Any])
-            var rules = try #require(copy["rules"] as? [String: Any])
-            #expect(rules.removeValue(forKey: "since") != nil)
+            var rules = try #require(copy["rules"] as? [String: Any]), program = try #require((rules["programs"] as? [[String: Any]])?.first)
+            #expect(rules.removeValue(forKey: "since") != nil && program.removeValue(forKey: "run") != nil)
+            rules["programs"] = [program]
             copy["rules"] = rules
             let old = try JSONDecoder().decode(DesktopSession.Saved.self, from: JSONSerialization.data(withJSONObject: copy))
             #expect(old.rules.since == nil)
@@ -1008,15 +1009,17 @@ struct DesktopFlowTests {
             mac.ports = ServerPorts.full - 1
             await mac.pass(3601)
             let run = try await desk.rpc("open", ["task": "tests", "run": true, "ttl": 3600])
-            mac.ports = ServerPorts.full
+            // It is read again after a while, and sooner when that failed.
+            mac.ports = nil
             await mac.pass(601)
+            mac.ports = ServerPorts.full
+            await mac.pass(62)
             #expect(desk.recorder.ports == ServerPorts.full)
             for more: DesktopFields in [["run": true], ["executable": .string(tool)]] {
                 try await desk.rpc("open", ["task": "more"].merging(more) { a, _ in a }, fails: "RESTART_NEEDED")
             }
             #expect(mac.connections == 1)
             #expect(try await desk.rpc("heartbeat", on: run)["state"] == "running")
-            // It is read again after a while.
             mac.ports = 1_000
             await mac.pass(601)
             #expect(desk.recorder.ports == 1_000)

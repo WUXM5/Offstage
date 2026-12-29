@@ -9,13 +9,15 @@ package enum ServerPorts {
     /// No new tasks from here on. That night added about 16,000 an hour, so the tasks under way still have hours.
     package static let full = 200_000
 
-    /// Lines of `top -stats command,ports`.
+    /// Lines of `top -stats command,ports`, the five with the most. Zero when WindowServer is not among them.
     static func parse(_ list: String) -> Int? {
-        list.split(separator: "\n").last { $0.hasPrefix("WindowServer ") }
-            .flatMap { Int($0.split(separator: " ")[1].prefix(while: \.isNumber)) }
+        let lines = list.split(separator: "\n")
+        guard let title = lines.lastIndex(where: { $0.hasPrefix("COMMAND ") }), title + 1 < lines.count else { return nil }
+        guard let line = lines[title...].first(where: { $0.hasPrefix("WindowServer ") }) else { return 0 }
+        return Int(line.split(separator: " ")[1].prefix(while: \.isNumber))
     }
 
-    /// top may read this without a password. It takes about a second of one core. Nil when WindowServer has fewer than others.
+    /// top may read this without a password. It takes about a second of one core. Nil when that failed.
     static func read() async -> Int? {
         await Task.detached {
             let process = Process(), output = Pipe()

@@ -24,7 +24,8 @@ struct FocusRules: Codable, Equatable {
     var isEmpty: Bool { processes.isEmpty && programs.isEmpty && runs.isEmpty }
 
     /// Helpers inherit the restriction from the process that spawned them.
-    func holds(_ candidate: pid_t) -> Bool {
+    /// Alone: only what belongs to these runs, and nothing that carries the mark of another one, even if it was started from here.
+    func holds(_ candidate: pid_t, alone: Bool = false) -> Bool {
         var pid = candidate
         var seen = Set<pid_t>()
         while pid > 1, seen.insert(pid).inserted {
@@ -40,6 +41,7 @@ struct FocusRules: Codable, Equatable {
                 let mark = RunMark.of(pid, birth) ?? (asks ? RunMark.ofOpened(pid, birth) : nil)
                 if let mark, runs.contains(mark) { return true }
                 if named.contains(where: { $0.run == nil || mark == nil || $0.run == mark }) { return true }
+                if alone, mark != nil { return false }
             }
             pid = parent
         }

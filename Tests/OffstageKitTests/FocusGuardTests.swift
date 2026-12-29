@@ -78,6 +78,9 @@ struct FocusGuardTests {
         }
         #expect(!holds(namedBy: "another", runs: ["another"]))
         #expect(holds(namedBy: id, runs: [id]) && holds(namedBy: "another", runs: ["another", id]))
+        // One command runs inside the other. Each has its own, and the guard holds both.
+        let outer = FocusRules(processes: [getpid(): try #require(ProcessBirth(getpid()))], runs: ["another"])
+        #expect(outer.holds(app.processIdentifier) && !outer.holds(app.processIdentifier, alone: true))
         // An app that an agent started for a session, whatever its environment says.
         #expect(holds(namedBy: nil, runs: []) && holds(namedBy: nil, runs: ["another"]))
     }

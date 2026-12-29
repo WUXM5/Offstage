@@ -124,8 +124,11 @@ extension DesktopSession {
                   now: mac.uptime, owner: saved.owner)
         (journal, host, active, known, adopted, kept) = (saved.journal, saved.host, saved.active, saved.known, saved.adopted, saved.windows)
         (adapter, executable, children, returned, rules) = (DesktopAdapter(rawValue: saved.adapter) ?? .ordinary, saved.executable, saved.children, saved.returned, saved.rules)
-        // 0.10.6 did not write it down.
-        if !rules.runs.isEmpty, rules.since == nil { rules.since = saved.opened.timeIntervalSince1970 }
+        // 0.10.6 did not write these down.
+        if !rules.runs.isEmpty, rules.since == nil {
+            rules.since = saved.opened.timeIntervalSince1970
+            rules.programs = Set(rules.programs.map { .init(path: $0.path, since: $0.since, run: saved.id.uuidString) })
+        }
         (controllerHandoff, chosen) = (saved.handoff, saved.chosen)
         if let movie = saved.movie ?? journal.recording.map(URL.init(fileURLWithPath:)) {
             // The agent has not asked for it yet. After a crash the file has no end, and nothing can play it.

@@ -12,7 +12,9 @@ struct ServerPortsTests {
         WeChat       6833
         """
         #expect(ServerPorts.parse(list) == 35_586)
-        #expect(ServerPorts.parse("COMMAND #PORTS\nlaunchd 5918") == nil && ServerPorts.parse("") == nil)
+        // Others have more, so it is far from the limit. Without the list nothing is known.
+        #expect(ServerPorts.parse("COMMAND #PORTS\nlaunchd 5918") == 0)
+        #expect(ServerPorts.parse("COMMAND #PORTS\n") == nil && ServerPorts.parse("") == nil)
     }
 
     @Test func seesThisMac() async {
