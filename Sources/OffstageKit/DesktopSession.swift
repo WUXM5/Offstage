@@ -306,7 +306,7 @@ final class DesktopSession {
     var recalled: [Int: TimeInterval] = [:]
     /// Windows whose app knows where they are, and where the others were at the last look. See inform.
     var informed = Set<Int>()
-    var unchecked: [Int: (frame: CGRect, looks: Int)] = [:]
+    var unchecked: [Int: (frame: CGRect, looks: Int, silent: Int)] = [:]
     /// When each process of the task was first told to open windows here.
     var confined: [pid_t: TimeInterval] = [:]
     /// Its display is gone or unusable.

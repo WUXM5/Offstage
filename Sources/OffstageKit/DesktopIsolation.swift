@@ -139,15 +139,18 @@ extension DesktopSession {
         informed.formIntersection(rows.keys)
         unchecked = unchecked.filter { rows[$0.key] != nil }
         for (id, row) in rows where row.layer == 0 && !informed.contains(id) && reach.contains(row.frame) && owns(row.pid) {
-            let last = unchecked[id], looks = (last?.looks ?? 0) + 1
-            unchecked[id] = (row.frame, looks)
+            let last = unchecked[id], looks = (last?.looks ?? 0) + 1, silent = last?.silent ?? 0
+            unchecked[id] = (row.frame, looks, silent)
             // It is still opening or on the move.
             guard last?.frame == row.frame else { continue }
             // Its app may never answer.
-            guard looks <= 10 || looks % 30 == 0 else { continue }
+            guard silent < 10 || looks % 30 == 0 else { continue }
             let app = AXUIElementCreateApplication(row.pid)
             AXUIElementSetMessagingTimeout(app, 0.25)
-            guard let windows = AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self) else { continue }
+            guard let windows = AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self) else {
+                unchecked[id]?.silent += 1
+                continue
+            }
             let window = windows.first { Windows.id(of: $0) == id }, frame = window.flatMap(AX.frame)
             // Accessibility can list it later than WindowServer shows it. Some it never lists.
             guard frame?.size == row.frame.size || looks >= 10 else { continue }
@@ -304,9 +307,9 @@ extension DesktopService {
         }
     }
 
-    /// Keep every process of the task on its display, as early as possible.
-    func confine(_ s: DesktopSession) {
-        guard s.owned else { return }
+    /// Keep every process of the task on its display, as early as possible. Returns those of a run.
+    @discardableResult func confine(_ s: DesktopSession) -> [pid_t] {
+        guard s.owned else { return [] }
         if let pid = s.scopePID ?? s.pendingPID {
             // Its number is known before it registers when Offstage started it.
             if s.confined[pid] != nil || mac.apps.contains(where: { $0.processIdentifier == pid }) { s.confine(pid) }
@@ -316,12 +319,13 @@ extension DesktopService {
             // A long run gets the numbers of processes that quit again.
             s.confined = s.confined.filter { apps.contains($0.key) }
             for pid in apps { s.confine(pid) }
-            listen(s, to: apps)
+            return apps
         }
+        return []
     }
 
     /// A window that an app of a run moves to the user's screen, or opens there late, comes back sooner than with the next look.
-    private func listen(_ s: DesktopSession, to apps: [pid_t]) {
+    func listen(_ s: DesktopSession, to apps: [pid_t]) {
         guard case .run = s.scope else { return }
         s.watches = s.watches.filter { apps.contains($0.key) }
         s.asked = s.asked.filter { apps.contains($0.key) }

@@ -173,11 +173,13 @@ package final class DesktopService {
             let new = now.subtracting(self.running)
             self.running = now
             guard !self.displaysMoving, !new.isEmpty else { return }
-            for s in self.sessions.values where s.endedAt == nil {
+            // An app of one task can take a while to answer. First the new ones of all tasks.
+            let runs = self.sessions.values.filter { $0.endedAt == nil }.map { s in
                 // Learn about a helper before its first window.
                 for pid in new { _ = s.ownsHelper(pid) }
-                self.confine(s)
+                return (s, self.confine(s))
             }
+            for (s, apps) in runs { self.listen(s, to: apps) }
         })
         maintenance = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -286,7 +288,7 @@ package final class DesktopService {
                 // Its client reports every few seconds, so it was killed. Nobody waits for the command any more.
                 if now > s.deadline { if !holding { Task { @MainActor in _ = try? await self.close(s) } }; continue }
                 if displaysMoving { continue }
-                confine(s)
+                listen(s, to: confine(s))
                 do {
                     try s.displayCheck(recorder)
                     if let rows { gatherEarly(s, rows); inform(s, rows) }

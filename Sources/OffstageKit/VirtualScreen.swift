@@ -153,7 +153,7 @@ public final class VirtualScreen {
                 if let mode { CGConfigureDisplayWithDisplayMode(cfg, d, mode, nil) }
             }
         }) else { return false }
-        return await waitUntil(3) { CGDisplayIsInMirrorSet(id) == 0 }
+        return await waitUntil(3) { CGDisplayIsInMirrorSet(id) == 0 && setup.allSatisfy { CGDisplayMirrorsDisplay($0.0) == $0.1 } }
     }
 
     public nonisolated var bounds: CGRect { CGDisplayBounds(displayID) }
@@ -273,7 +273,8 @@ public final class VirtualScreen {
     /// 别的屏放到 others 记的位置，这块屏挪到它们外面。mode 不为 nil 时连分辨率一起换。
     private func moveAside(restoring others: [CGDirectDisplayID: CGPoint], size: CGSize, mode: CGDisplayMode? = nil) async {
         let online = Self.origins()
-        let keep = others.filter { $0.key != displayID && online[$0.key] != nil }
+        // 镜像着别的屏的跟着那块走，单独给它位置会把镜像拆掉
+        let keep = others.filter { $0.key != displayID && online[$0.key] != nil && CGDisplayMirrorsDisplay($0.key) == kCGNullDirectDisplay }
         guard let target = Self.layout(keep).spot(for: size, hot: DisplayLayout.hotCorners) else { return }
         if mode == nil, online[displayID] == target, keep.allSatisfy({ online[$0.key] == $0.value }) { return }
         let id = displayID

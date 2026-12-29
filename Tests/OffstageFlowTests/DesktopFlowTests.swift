@@ -632,6 +632,8 @@ struct DesktopFlowTests {
             let command = mac.launch(tool)
             command.mute = true
             _ = try await desk.rpc("attach", on: run, ["pid": .int(command.pid)])
+            let area = try desk.area(run)
+            _ = mac.open(command, CGRect(x: area.minX + 80, y: area.minY + 80, width: 640, height: 480))
             await mac.pass(2)
             // One that starts slowly is noticed soon.
             #expect(command.questions >= 5)
@@ -639,7 +641,7 @@ struct DesktopFlowTests {
                 await mac.pass(10)
                 _ = try await desk.rpc("heartbeat", on: run)
             }
-            #expect(command.questions < 100)
+            #expect(command.questions < 200)
             // Every 5 s at least, so one that answers after all is noticed.
             let before = command.questions
             command.mute = false
@@ -647,6 +649,57 @@ struct DesktopFlowTests {
             #expect(command.questions > before)
             mac.quit(command)
             #expect(try await desk.rpc("close", on: run)["closed"] == true)
+        }
+    }
+
+    /// An app does not hear that its window opened on the display of the task, so Offstage tells it.
+    @Test func aWindowThatMovesForAWhileIsStillToldItsPlace() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let run = try await desk.rpc("open", ["task": "tests", "run": true])
+            let app = mac.launch(tool)
+            _ = try await desk.rpc("attach", on: run, ["pid": .int(app.pid)])
+            let area = try desk.area(run)
+            let window = mac.open(app, CGRect(x: area.minX + 80, y: area.minY + 80, width: 640, height: 480))
+            window.frame.origin = CGPoint(x: 80, y: 80)
+            var going = true
+            mac.every(0.1, while: { going }) { window.drawn.origin.x += 1 }
+            await mac.pass(3)
+            #expect(window.frame.origin == CGPoint(x: 80, y: 80))
+            going = false
+            await mac.pass(0.6)
+            #expect(window.frame.origin == window.drawn.origin)
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: run)["closed"] == true)
+        }
+    }
+
+    /// The first question to an app that hangs takes 250 ms.
+    @Test func anAppThatHangsDoesNotDelayTheProgramsOfOtherTasks() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            var runs: [(DesktopFields, FakeMac.App)] = []
+            for name in ["a", "b", "c", "d"] {
+                let run = try await desk.rpc("open", ["task": .string(name), "run": true]), command = mac.launch(tool)
+                _ = try await desk.rpc("attach", on: run, ["pid": .int(command.pid)])
+                runs.append((run, command))
+            }
+            for step in 0..<12 {
+                let busy = runs.map { mac.launch(tool, by: $0.1, registersAfter: 0.01) }
+                for app in busy { app.mute = true }
+                // At some of these moments they are due to be asked again.
+                await mac.pass(1 + Double(step) * 0.03)
+                for app in busy { (app.mute, app.hangs) = (false, true) }
+                let new = mac.launch(tool, by: runs[step % runs.count].1)
+                await mac.pass(0.5)
+                #expect(mac.assigned[new.pid, default: 9] < 0.06)
+                for app in busy { app.hangs = false }
+                for app in busy + [new] { mac.quit(app) }
+            }
+            for (run, command) in runs {
+                mac.quit(command)
+                _ = try await desk.rpc("close", on: run)
+            }
         }
     }
 

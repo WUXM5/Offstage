@@ -313,13 +313,23 @@ final class FakeMac: Mac, @unchecked Sendable {
     private(set) var keptPorts = Set<pid_t>()
     /// When each process was first assigned to a display, counted from its launch.
     private(set) var assigned: [pid_t: TimeInterval] = [:]
-    func assign(_ pid: pid_t, to display: CGDirectDisplayID?) {
-        guard display != nil, let app = running.first(where: { $0.pid == pid }), let registered = app.registered else { return }
-        let age = uptime - registered
+    func assign(_ pid: pid_t, to display: CGDirectDisplayID?) { if display != nil { assign(pid, at: uptime) } }
+    private func assign(_ pid: pid_t, at time: TimeInterval) {
+        guard let app = running.first(where: { $0.pid == pid }), let registered = app.registered else { return }
+        let age = time - registered
         if age < 0.005 { keptPorts.insert(pid) }
         if assigned[pid] == nil { assigned[pid] = age }
     }
-    func assign(_ pid: pid_t, to display: CGDirectDisplayID, after seconds: TimeInterval) { after(seconds) { self.assign(pid, to: display) } }
+    /// Those on another thread. They go on while the main thread waits for an app.
+    private var assignments: [(pid: pid_t, at: TimeInterval)] = []
+    func assign(_ pid: pid_t, to display: CGDirectDisplayID, after seconds: TimeInterval) {
+        assignments.append((pid, uptime + seconds))
+        after(seconds) { self.assign(until: self.uptime) }
+    }
+    private func assign(until time: TimeInterval) {
+        for item in assignments where item.at <= time { assign(item.pid, at: item.at) }
+        assignments.removeAll { $0.at <= time }
+    }
 
     private enum Found { case app(App), window(Window), nothing, busy }
     private func find(_ element: AXUIElement) -> Found {
@@ -333,6 +343,7 @@ final class FakeMac: Mac, @unchecked Sendable {
         }
         if app.hangs {
             // The caller waits for its timeout, and nothing else on its thread runs.
+            assign(until: uptime + 0.25)
             uptime += 0.25
             stalled += 0.25
             return .busy
