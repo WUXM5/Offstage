@@ -62,6 +62,8 @@ protocol Mac: Sendable {
     @MainActor func workspace(_ display: CGDirectDisplayID, area: CGRect) -> OffstageWorkspace?
     func displayLoad() async -> DisplayLoad.Reading
     @MainActor func connect(width: Int, height: Int, isolatedTrial: Bool, agent: Bool) async throws -> any ConnectedDisplay
+    /// A display that the last run of Offstage connected, and that is still there.
+    @MainActor func reconnect(_ held: HeldScreen) -> (any ConnectedDisplay)?
     /// The pointer cannot enter these displays.
     @MainActor func startFence(required: Bool) throws
     @MainActor func fences(_ display: CGDirectDisplayID) -> Bool
@@ -71,6 +73,7 @@ protocol Mac: Sendable {
 @MainActor protocol ConnectedDisplay: AnyObject {
     nonisolated var displayID: CGDirectDisplayID { get }
     var isolatedTrial: Bool { get }
+    var held: HeldScreen { get }
     nonisolated var bounds: CGRect { get }
     var scale: Double { get }
     var backdrop: Backdrop? { get }
@@ -283,6 +286,7 @@ struct RealMac: Mac {
     @MainActor func connect(width: Int, height: Int, isolatedTrial: Bool, agent: Bool) async throws -> any ConnectedDisplay {
         try await VirtualScreen(width: width, height: height, isolatedTrial: isolatedTrial, agent: agent)
     }
+    @MainActor func reconnect(_ held: HeldScreen) -> (any ConnectedDisplay)? { DisplayLink.current.map { VirtualScreen(held, link: $0) } }
     @MainActor func startFence(required: Bool) throws { try PointerFence.start(required: required) }
     @MainActor func fences(_ display: CGDirectDisplayID) -> Bool { PointerFence.protects(display) }
 }

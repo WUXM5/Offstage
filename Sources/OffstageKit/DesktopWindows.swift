@@ -81,17 +81,7 @@ extension DesktopService {
                 try await Task.sleep(for: .milliseconds(45))
             }
         }
-        s.watch = WindowWatch(pid: pid) { [weak self, weak s] notice in
-            guard let self, let s else { return }
-            s.dirty = true
-            guard !displaysMoving, s.gate.phase == .running || s.gate.phase == .manual || s.gate.phase == .paused else { return }
-            // Sooner than the next check, so that the user sees less of it.
-            if case .opened = notice, !s.owned, let rows = Windows.visibleWindowSnapshot(includingPanels: true) { try? adopt(s, rows) }
-            s.receive(notice)
-            guard s.dedicated, s.gate.phase != .paused else { return }
-            do { try inspectWindows(s) }
-            catch { stopped(s, error) }
-        }
+        watchWindows(s, pid)
         if s.adapter == .hidden { try await revealHidden(cmd, s) }
         if s.adapter == .chrome { try await browserWindow(cmd, s); return }
         let until = now + 6
@@ -104,6 +94,20 @@ extension DesktopService {
             try await Task.sleep(for: .milliseconds(65))
         } while now < until
         throw DesktopError("STALE_TARGET")
+    }
+
+    func watchWindows(_ s: DesktopSession, _ pid: pid_t) {
+        s.watch = WindowWatch(pid: pid) { [weak self, weak s] notice in
+            guard let self, let s else { return }
+            s.dirty = true
+            guard !displaysMoving, s.gate.phase == .running || s.gate.phase == .manual || s.gate.phase == .paused else { return }
+            // Sooner than the next check, so that the user sees less of it.
+            if case .opened = notice, !s.owned, let rows = Windows.visibleWindowSnapshot(includingPanels: true) { try? adopt(s, rows) }
+            s.receive(notice)
+            guard s.dedicated, s.gate.phase != .paused else { return }
+            do { try inspectWindows(s) }
+            catch { stopped(s, error) }
+        }
     }
 
     func detach(_ s: DesktopSession) throws {
@@ -214,7 +218,7 @@ extension DesktopService {
                 let known = Array(s.targets.values) + Array(s.suspended.values)
                 // An app can ask something before its first window opens.
                 let initialLaunch = ownedLaunch(s) && known.allSatisfy(\.dialog) && (s.gate.pending != nil || !known.isEmpty)
-                guard selected == id || (selected == nil && (s.follow && (s.owned || s.adopted.contains(id)) || initialLaunch || dialogs.contains(id))) else { continue }
+                guard selected == id || (selected == nil && (s.kept.contains(id) || s.follow && (s.owned || s.adopted.contains(id)) || initialLaunch || dialogs.contains(id))) else { continue }
             }
             if let filter = s.titleFilter, !dialogs.contains(id), !AX.title(el).contains(filter) { continue }
             if gated && AX.isMinimized(el) { continue }

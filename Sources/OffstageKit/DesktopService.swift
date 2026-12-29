@@ -152,7 +152,7 @@ package final class DesktopService {
         else if code != "APP_BUSY" { interrupt(s, reason: code, human: s.gate.human) }
     }
 
-    private func watch() {
+    func watch() {
         guard maintenance == nil, !stopping else { return }
         appWatch = mac.watchApps(activated: { [weak self] pid in
             guard let self else { return }
@@ -869,6 +869,26 @@ package final class DesktopService {
     package var taskNames: [String] {
         (sessions.values.filter { $0.endedAt == nil } + reservations.values.filter { $0.child == nil }.map(\.base))
             .sorted { $0.opened < $1.opened }.map(\.task)
+    }
+
+    /// Those that an update would end. The others go on afterwards.
+    package var tasksThatEnd: [String] {
+        (sessions.values.filter { $0.endedAt == nil && $0.saved == nil } + reservations.values.filter { $0.child == nil }.map(\.base))
+            .sorted { $0.opened < $1.opened }.map(\.task)
+    }
+
+    /// Offstage is about to restart for an update.
+    package func pauseForRestart() async {
+        guard !stopping else { return }
+        stopping = true
+        let ending = sessions.values.filter { $0.endedAt == nil && $0.saved == nil }
+        for s in ending { interrupt(s, reason: "SHUTDOWN", human: true) }
+        await endApps(of: ending)
+        for s in ending { _ = try? await close(s) }
+        for item in Array(reservations.values) where item.child == nil { _ = try? await closeReservation(item) }
+        _ = await waitUntil(5) { !self.holding && self.sessions.values.allSatisfy { $0.gate.pending == nil && !$0.scanning } }
+        for s in sessions.values where s.endedAt == nil { s.releaseInput() }
+        rest()
     }
 
     /// With force, the apps of the tasks quit whatever they still have open.

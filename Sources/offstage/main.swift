@@ -123,6 +123,7 @@ if args.first == "desktop" || args.first == "mcp" {
 if args.first == "run" { RunCLI.run(Array(args.dropFirst())) }
 // Started by the app while a task is running. See FocusGuard.
 if args.first == "focus-guard" { MainActor.assumeIsolated { FocusWarden.run() } }
+if args.first == "hold-displays" { MainActor.assumeIsolated { DisplayHolder.run() } }
 if args == ["screen", "clean"] { cleanDisplays() }
 guard let cmd = args.first, ["start", "stop", "status", "list", "screen"].contains(cmd) else {
     print(usage)
@@ -212,6 +213,7 @@ func send(_ req: ControlRequest) -> ControlResponse {
     do {
         return try ControlClient.send(req, timeout: noLaunch ? 3 : 180)
     } catch is ControlClient.NotRunning {
+        if DisplayHolder.waitForReturn(), let answer = try? ControlClient.send(req) { return answer }
         if noLaunch { fail(L("无法连接运行中的 Offstage", "Cannot reach the running Offstage app")) }
         launchApp()
         for _ in 0..<60 {

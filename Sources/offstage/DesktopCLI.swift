@@ -187,6 +187,7 @@ final class DesktopCLI {
         req.desktop = command
         let response: ControlResponse
         do { response = try ControlClient.send(req) }
+        catch is ControlClient.NotRunning where DisplayHolder.waitForReturn() { response = try ControlClient.send(req) }
         catch is ControlClient.NotRunning {
             guard !memoryOnly && creates else { throw DesktopError("SERVICE_UNAVAILABLE") }
             launchApp()

@@ -206,6 +206,7 @@ final class AppModel: ObservableObject {
 
     let recorder = Recorder()
     lazy var desktops = DesktopService(recorder: recorder)
+    lazy var handover = Handover(recorder: recorder, service: desktops) { [weak self] in self?.screenNames ?? [:] }
     lazy var desktop = DesktopState(model: self)
     @Published var screenNames: [String: String] = [:]
 
@@ -254,7 +255,15 @@ final class AppModel: ObservableObject {
         loadRecents()
         FocusGuard.recover()
         applyKeepDisplays()
-        startControl()
+        Task {
+            // 上一次运行的 Offstage 崩溃了，或者在更新：屏和任务都还在，先接过来再收新的请求
+            let names = await handover.takeOver()
+            startControl()
+            sync()
+            desktops.onChange?()
+            screenNames.merge(names) { $1 }
+            handover.start()
+        }
     }
 
     func stopControl() {

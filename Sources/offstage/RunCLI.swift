@@ -99,11 +99,15 @@ enum RunCLI {
         let beat = DispatchSource.makeTimerSource(queue: queue)
         beat.schedule(deadline: .now() + 10, repeating: 10)
         beat.setEventHandler {
-            let code: String?
-            do {
-                let out = try DesktopCLI(memoryOnly: false).call(["op": "heartbeat", "session": .string(session)])
-                code = out["ok"] == true ? nil : out["code"]?.text
-            } catch { code = (error as? DesktopError)?.code }
+            func report() -> String? {
+                do {
+                    let out = try DesktopCLI(memoryOnly: false).call(["op": "heartbeat", "session": .string(session)])
+                    return out["ok"] == true ? nil : out["code"]?.text
+                } catch { return (error as? DesktopError)?.code }
+            }
+            var code = report()
+            // Offstage can be back in a moment, with this display and this run.
+            if code == "SERVICE_UNAVAILABLE", DisplayHolder.waitForReturn(grace: 2) { code = report() }
             // Without Offstage the next window would open on the user's screen.
             guard ["SERVICE_UNAVAILABLE", "SESSION_NOT_FOUND"].contains(code) else { return }
             beat.cancel()

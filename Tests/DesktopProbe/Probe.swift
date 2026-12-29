@@ -159,7 +159,7 @@ enum DesktopProbe {
         let display = DisplayTrial()
         var fixture: Fixture?
         var server: ControlServer?
-        var desktops: DesktopService?
+        var desktops: DesktopService?, handover: Handover?
         if mode == "service" {
             // The test service owns a separate socket lifecycle inside the guest.
             guard inGuest(), !FileManager.default.fileExists(atPath: Control.socketPath) else { exit(3) }
@@ -168,11 +168,11 @@ enum DesktopProbe {
             // Most cases check what is left after the last task.
             display.recorder.spareLife = .zero
             desktops = service
+            handover = Handover(recorder: display.recorder, service: service)
             let listener = ControlServer { request in
                 guard request.cmd == "desktop", let command = request.desktop else { return ControlResponse(ok: false) }
                 return await service.handle(command)
             }
-            do { try listener.start() } catch { report(["error": error.localizedDescription]); exit(4) }
             server = listener
         } else if mode == "display" || mode == "host-screen" {
             app.setActivationPolicy(.prohibited)
@@ -184,6 +184,9 @@ enum DesktopProbe {
         Task { @MainActor in
             do { try fixture?.show(background: mode == "peer") }
             catch { report(["error": error.localizedDescription]); exit(5) }
+            _ = await handover?.takeOver()
+            do { try server?.start() } catch { report(["error": error.localizedDescription]); exit(4) }
+            handover?.start()
             report(["ready": mode, "pid": getpid()])
             do {
                 for try await line in FileHandle.standardInput.bytes.lines {
@@ -196,6 +199,11 @@ enum DesktopProbe {
                                 guard let desktops else { throw OffstageError("Missing service") }
                                 report(["readyToExit": await desktops.shutdown()])
                                 continue
+                            case "crash": raise(SIGSEGV)
+                            case "restart":
+                                await desktops?.pauseForRestart()
+                                await handover?.leave()
+                                exit(0)
                             case "loan":
                                 let screen = try await display.recorder.createScreen(width: 2600, height: 1500)
                                 report(["screen":screen.id])

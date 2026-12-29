@@ -2,7 +2,7 @@ import AppKit
 
 /// Each approved target binds to one executable. A rebuild needs a new reservation
 /// even if the launcher kept the same path.
-struct DesktopPeerIdentity: Equatable {
+struct DesktopPeerIdentity: Codable, Equatable {
     let url: URL
     private let device: UInt64
     private let inode: UInt64

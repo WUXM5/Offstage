@@ -68,6 +68,7 @@ final class FakeMac: Mac, @unchecked Sendable {
         var scale: Double { 2 }
         private(set) var backdrop: Backdrop?
         var backdropWindow: Int? { nil }
+        var held: HeldScreen { HeldScreen(display: displayID, number: 1, agent: false, isolatedTrial: isolatedTrial, backdrop: backdrop?.text) }
         private nonisolated let mac: FakeMac
 
         init(_ id: CGDirectDisplayID, _ mac: FakeMac, isolatedTrial: Bool) {
@@ -465,6 +466,9 @@ final class FakeMac: Mac, @unchecked Sendable {
         for window in stack where lost.intersects(window.frame) {
             place(window, window.frame.offsetBy(dx: -lost.minX, dy: -lost.minY))
         }
+    }
+    @MainActor func reconnect(_ held: HeldScreen) -> (any ConnectedDisplay)? {
+        screens[held.display].map { _ in Display(held.display, self, isolatedTrial: held.isolatedTrial) }
     }
     @MainActor func startFence(required: Bool) throws { fenced = true }
     @MainActor func fences(_ display: CGDirectDisplayID) -> Bool { fenced && screens[display] != nil }

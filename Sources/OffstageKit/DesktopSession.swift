@@ -2,7 +2,7 @@ import AppKit
 import ApplicationServices
 import CryptoKit
 
-struct ReturnPoint: Codable {
+struct ReturnPoint: Codable, Equatable {
     let pid: pid_t
     let birth: ProcessBirth
     let window: Int
@@ -14,7 +14,7 @@ struct ReturnPoint: Codable {
     var adopted: Bool?
 }
 
-struct DesktopJournal: Codable {
+struct DesktopJournal: Codable, Equatable {
     let session: UUID
     var windows: [ReturnPoint] = []
     var launched: pid_t?
@@ -258,7 +258,7 @@ extension AX {
 @MainActor
 final class DesktopSession {
     let id: UUID
-    let owner = UUID().uuidString + UUID().uuidString
+    let owner: String
     let task: String
     let screen: String
     let display: UInt32
@@ -287,6 +287,8 @@ final class DesktopSession {
     /// Windows a borrowed app had, or opened for the user. Those it opened for the agent belong to the task.
     var known: Set<Int>?
     var adopted = Set<Int>()
+    /// Its windows in the last run of Offstage. See Handover.
+    var kept = Set<Int>()
     var lastInput = -TimeInterval.infinity
     var app: NSRunningApplication?
     var adapter: DesktopAdapter = .ordinary
@@ -358,7 +360,7 @@ final class DesktopSession {
     var endedAt: TimeInterval?
     var scopePID: pid_t? { app?.processIdentifier }
 
-    enum Scope {
+    enum Scope: Codable, Equatable {
         case borrow(Int, pid_t, ProcessBirth)
         case launch(URL)
         case peer(URL)
@@ -378,8 +380,10 @@ final class DesktopSession {
         return false
     }
     init(id: UUID, name: String, screen: String, display: UInt32, area: CGRect, borrowed: Bool, scope: Scope,
-         follow: Bool, title: String?, existing: Set<pid_t>, ttl: Double, opened: Date, now: Double, reservation: UUID? = nil) {
+         follow: Bool, title: String?, existing: Set<pid_t>, ttl: Double, opened: Date, now: Double, reservation: UUID? = nil,
+         owner: String = UUID().uuidString + UUID().uuidString) {
         self.id = id
+        self.owner = owner
         task = name
         self.screen = screen
         self.display = display

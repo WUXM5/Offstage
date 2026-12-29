@@ -86,7 +86,7 @@ public struct ScreenInfo: Codable, Sendable, Identifiable, Equatable {
 }
 
 /// 常驻屏是人在界面里建的，还是命令行建的
-public enum ScreenCreator: String, Sendable { case user, agent }
+public enum ScreenCreator: String, Codable, Sendable { case user, agent }
 
 /// 任务结束后留着的空屏
 public struct SpareDisplays: Equatable, Sendable {
@@ -443,6 +443,76 @@ public final class Recorder {
         _ = try? await exclusive {
             for s in self.sessions { _ = try? await self.end(s.info.id) }
             for stage in self.stages.reversed() { await self.remove(stage) }
+        }
+    }
+
+    // MARK: 重新打开以后接着用
+
+    /// 屏和上面的窗口，写给下一次运行的 Offstage（见 Handover）
+    struct Saved: Codable, Equatable {
+        struct Window: Codable, Equatable { let id: Int, pid: pid_t, birth: ProcessBirth, original: CGRect, minimizeAfter: Bool }
+        struct Screen: Codable, Equatable {
+            let id: String, display: HeldScreen, bar: CGFloat, atBottom: Bool, full: CGSize, size: CGSize, temporary: Bool, agent: UUID?
+            let parkedSince: ContinuousClock.Instant?, leaving: Bool, creator: ScreenCreator?, emptySince: ContinuousClock.Instant?
+            let windows: [Window]
+        }
+        var screens: [Screen]
+        let lastScreen: Int, lastRecording: Int, menuBar: Int
+    }
+
+    var saved: Saved {
+        Saved(screens: stages.map { stage in
+            Saved.Screen(id: stage.id, display: stage.display.held, bar: stage.bar, atBottom: stage.atBottom, full: stage.full, size: stage.size,
+                         temporary: stage.temporary, agent: stage.agent, parkedSince: stage.parkedSince, leaving: stage.leaving,
+                         creator: stage.creator, emptySince: stage.emptySince, windows: stage.placed.compactMap { p in
+                let pid = Windows.pid(of: p.window)
+                return ProcessBirth(pid).map { .init(id: p.id, pid: pid, birth: $0, original: p.original, minimizeAfter: p.minimizeAfter) }
+            })
+        }, lastScreen: lastScreen, lastRecording: lastRecording, menuBar: menuBar)
+    }
+
+    func restore(_ saved: Saved) async {
+        (lastScreen, lastRecording, menuBar) = (saved.lastScreen, saved.lastRecording, saved.menuBar)
+        for item in saved.screens {
+            guard let display = mac.reconnect(item.display) else { continue }
+            let stage = Stage(id: item.id, display: display, bar: item.bar, atBottom: item.atBottom, full: item.full, size: item.size, temporary: item.temporary)
+            stage.placed = item.windows.compactMap { w in
+                guard ProcessBirth(w.pid) == w.birth, let window = try? Windows.find(WindowQuery(id: w.id)) else { return nil }
+                return Placed(window: window, id: w.id, original: w.original, minimizeAfter: w.minimizeAfter)
+            }
+            (stage.agent, stage.parkedSince, stage.leaving) = (item.agent, item.parkedSince, item.leaving)
+            (stage.creator, stage.emptySince) = (item.creator, stage.placed.isEmpty ? item.emptySince ?? .now : nil)
+            stages.append(stage)
+            if let text = item.display.backdrop, let backdrop = try? Backdrop.parse(text) { try? await display.setBackdrop(backdrop) }
+        }
+        guard !stages.isEmpty else { return }
+        try? mac.startFence(required: stages.contains { $0.agent != nil })
+        VirtualScreen.refreshFence()
+        watchLoad()
+        watchStandingWindows()
+    }
+
+    /// 没有任务来认的屏当空屏留着；录到一半断了的，把窗口放回原处
+    func finishRestoring(tasks: Set<UUID>) {
+        for stage in stages {
+            guard let owner = stage.agent, !stage.parked, !tasks.contains(owner) else { continue }
+            if stage.creator == nil { stage.parkedSince = .now } else { stage.agent = nil }
+        }
+        guard stages.contains(where: \.temporary) else { return }
+        Task { try? await self.exclusive(displays: true) { for stage in self.stages.reversed() where stage.temporary { await self.retire(stage) } } }
+    }
+
+    /// 更新前：在录的都停下存好，屏留着
+    package func finishRecordings() async {
+        _ = try? await exclusive { for s in self.sessions { _ = try? await self.end(s.info.id) } }
+    }
+
+    /// 持有虚拟屏的进程没了，屏也都没了，窗口已经被系统挪走。任务用着的等任务自己结束
+    func displaysLost() {
+        Task {
+            try? await self.exclusive(displays: true) {
+                for stage in self.stages.reversed() where !stage.temporary && (stage.agent == nil || stage.parked) { await self.remove(stage) }
+            }
         }
     }
 
@@ -1179,11 +1249,13 @@ public final class Recorder {
         }
     }
 
+    /// 只按标题找时要把每个应用问一遍（本机约半秒），放到后台线程，别卡住界面
+    private nonisolated static func find(_ q: WindowQuery) async throws -> AXUIElement { try Windows.find(q) }
+
     private func resolve(_ target: RecordTarget) async throws -> (window: AXUIElement, opened: Bool) {
         switch target {
         case .window(let q):
-            // 只按标题找时要把每个应用问一遍（本机约半秒），放到后台线程，别卡住界面
-            let window = try await Task.detached { try Windows.find(q) }.value
+            let window = try await Self.find(q)
             guard agentProcesses[Windows.pid(of: window)] == nil else { throw DesktopError("OCCUPIED") }
             return (window, false)
         case .space(let name):

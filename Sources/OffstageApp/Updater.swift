@@ -4,7 +4,8 @@ import OffstageKit
 
 /// 自动更新（Sparkle）。只有发版构建打开：scripts/build-app.sh 只在设了 OFFSTAGE_UPDATE_FEED 时写 SUFeedURL。
 /// 每小时查一次，有新版先在后台下载好，再挑不打扰的时候用 Sparkle 自己的窗口问装不装：打开设置窗口时，
-/// 或者 5 分钟没有键盘鼠标操作时。有任务或录制时不问；这时点了「安装并重启」，由用户选现在更新还是等结束。
+/// 或者 5 分钟没有键盘鼠标操作时。有任务或录制时不问；这时点了「安装并重启」，更新不影响的任务接着做，
+/// 有录制、或者有更新会结束的任务，由用户选现在更新还是等结束。
 /// 选「退出应用时安装」，这一版 24 小时内不再问，退出 Offstage 时照样会装上。
 @MainActor
 final class AppUpdater: NSObject, SPUUpdaterDelegate {
@@ -26,6 +27,8 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
     /// 下载好、等着问的版本，以及 Sparkle 的窗口是不是正在问
     private var ready: SUAppcastItem?
     private var asking = false
+    /// 马上退出，装好新版再打开
+    private(set) var relaunching = false
     /// 已经下载好、等着装的新版本
     var readyVersion: String? { ready?.displayVersionString }
 
@@ -49,10 +52,13 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
         offer(here: true)
     }
 
-    /// 重启会停掉正在进行的录制、撤掉摆着窗口的虚拟屏
+    /// 屏、窗口和大多数任务会留给更新后的 Offstage（见 Handover），录制和少数任务不行
     private var canRelaunch: Bool {
-        AppModel.shared.recorder.restful && !AppModel.shared.busy && AppModel.shared.desktops.taskNames.isEmpty
+        let model = AppModel.shared
+        return model.recorder.recordings.isEmpty && model.recorder.finishing.isEmpty && !model.busy && model.desktops.tasksThatEnd.isEmpty
     }
+
+    func updaterWillRelaunchApplication(_ updater: SPUUpdater) { relaunching = true }
 
     func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
         // 用户刚点了「安装并重启」。有东西在跑就问：现在就更新，还是等跑完
@@ -101,7 +107,7 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
     }
 
     private func offer(here: Bool) {
-        guard let item = ready, !asking, canRelaunch, Date() >= Self.remindAfter(item.versionString),
+        guard let item = ready, !asking, canRelaunch, AppModel.shared.desktops.taskNames.isEmpty, Date() >= Self.remindAfter(item.versionString),
               let updater = controller?.updater, !updater.sessionInProgress else { return }
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
         guard here || idle >= Self.awayAfter else { return }

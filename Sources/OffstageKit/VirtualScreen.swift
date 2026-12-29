@@ -1,12 +1,17 @@
 import AppKit
 import CoreGraphics
-import CVirtualDisplay
 
-/// 一块看不见的 Retina 虚拟显示器。remove() 或进程退出时消失。
+/// 重新打开 Offstage 后要靠它认回一块屏
+struct HeldScreen: Codable, Equatable {
+    let display: CGDirectDisplayID, number: Int, agent: Bool, isolatedTrial: Bool, backdrop: String?
+}
+
+/// 一块看不见的 Retina 虚拟显示器。屏在另一个进程手里（见 DisplayHolder），remove() 或 Offstage 正常退出时消失。
 @MainActor
 public final class VirtualScreen {
     public let displayID: CGDirectDisplayID
-    private var display: CGVirtualDisplay?
+    /// 撤掉以后，或者持有它的进程没了，是 nil
+    private var link: DisplayLink?
     /// 名字里的编号，同一种里取最小的空号
     private let number: Int
     private let agent: Bool
@@ -44,37 +49,29 @@ public final class VirtualScreen {
                                                                      frame: CGRect(origin: spot, size: size), name: Self.name)
         let group = Self.group(before.keys, adding: [0x7664, serial, UInt32(w), UInt32(h)])
         let start = Self.arranged.contains(group) ? nil : layout.arrival(for: size, main: CGDisplayBounds(CGMainDisplayID()))
-        let d = CGVirtualDisplayDescriptor()
-        d.setDispatchQueue(DispatchQueue.main)
-        d.name = agent ? "Offstage Agent \(number)" : (isolatedTrial ? "Offstage Test" : (number == 1 ? "Offstage" : "Offstage \(number)"))
-        d.maxPixelsWide = UInt32(max(w * 2, Int(start?.width ?? 0)))
-        d.maxPixelsHigh = UInt32(max(h * 2, Int(start?.height ?? 0)))
-        // 按约 220 ppi 报物理尺寸，系统才会把它当 Retina 屏
-        d.sizeInMillimeters = CGSize(width: Double(w * 2) / 220 * 25.4, height: Double(h * 2) / 220 * 25.4)
-        d.vendorID = 0x7664
-        d.productID = 0x7265
-        d.serialNum = serial
+        let spec = DisplayHolder.Spec(
+            name: agent ? "Offstage Agent \(number)" : (isolatedTrial ? "Offstage Test" : (number == 1 ? "Offstage" : "Offstage \(number)")),
+            serial: serial, pixels: .init(width: max(w * 2, Int(start?.width ?? 0)), height: max(h * 2, Int(start?.height ?? 0))),
+            // 按约 220 ppi 报物理尺寸，系统才会把它当 Retina 屏
+            millimeters: CGSize(width: Double(w * 2) / 220 * 25.4, height: Double(h * 2) / 220 * 25.4))
         try PointerFence.start(required: self.isolatedTrial)
         Self.placing = true
         defer {
             Self.placing = false
             Self.displaysChanged()
         }
-        guard let vd = CGVirtualDisplay(descriptor: d) else { throw OffstageError(L("建虚拟显示器失败", "Could not create the virtual display")) }
-        func settings(_ sizes: [CGSize], retina: Bool) -> CGVirtualDisplaySettings {
-            let s = CGVirtualDisplaySettings()
-            s.hiDPI = retina ? 1 : 0
-            s.modes = sizes.map { CGVirtualDisplayMode(width: UInt($0.width), height: UInt($0.height), refreshRate: 60) }
-            return s
+        let link = try DisplayLink.open()
+        guard let id = await link.ask(.make(spec))?.display else { throw OffstageError(L("建虚拟显示器失败", "Could not create the virtual display")) }
+        func apply(_ sizes: [CGSize], retina: Bool) async -> Bool {
+            await link.ask(.apply(id, sizes.map { .init(width: Int($0.width), height: Int($0.height)) }, retina: retina))?.ok == true
         }
-        let id = vd.displayID
-        display = vd
+        self.link = link
         displayID = id
         Self.live.add(self)
         Self.watchDisplays()
         Self.changed = .now
         let failed = OffstageError(L("虚拟显示器设置分辨率失败", "Could not set the virtual display's resolution"))
-        guard await Self.apply(start.map { settings([$0], retina: false) } ?? settings([size], retina: true), to: vd) else {
+        guard await apply([start ?? size], retina: start == nil) else {
             remove()
             throw failed
         }
@@ -92,7 +89,7 @@ public final class VirtualScreen {
             // 等应用自己先收到新屏再改，不然改的时候堵着主线程，窗口服务等不到回话，整台机器跟着卡。
             _ = await waitUntil(1) { NSScreen.screens.contains { Self.id(of: $0) == id } }
             // 换成最终大小和挪到位是同一次改动，中间不经过别的位置。先别去掉上线时的大小，去掉了系统会马上自己换一个。
-            guard await Self.apply(settings([size, start], retina: true), to: vd), let mode = await Self.retinaMode(id, width: w, height: h, within: 3) else {
+            guard await apply([size, start], retina: true), let mode = await Self.retinaMode(id, width: w, height: h, within: 3) else {
                 remove()
                 throw failed
             }
@@ -120,15 +117,18 @@ public final class VirtualScreen {
         Self.remember()
     }
 
+    /// 上一次运行的 Offstage 接的屏，还在
+    init(_ held: HeldScreen, link: DisplayLink) {
+        (displayID, number, agent, isolatedTrial) = (held.display, held.number, held.agent, held.isolatedTrial)
+        self.link = link
+        Self.live.add(self)
+        Self.watchDisplays()
+        Self.arranged.insert(Self.group(Self.origins().keys))
+    }
+    var held: HeldScreen { HeldScreen(display: displayID, number: number, agent: agent, isolatedTrial: isolatedTrial, backdrop: backdrop?.text) }
+
     // 屏幕上线、改排列时，窗口服务要等每个登记了显示器回调的应用回话，最多等 0.25 秒，其间整台机器收不到按键。
     // 在主线程上调用，主线程就卡在这里回不了话，等的正是自己（2026-12-22 宿主日志，每次接屏都超时）。
-    private nonisolated static func apply(_ settings: CGVirtualDisplaySettings, to display: CGVirtualDisplay) async -> Bool {
-        nonisolated(unsafe) let settings = settings, display = display
-        return await withCheckedContinuation { done in
-            DispatchQueue.global(qos: .userInitiated).async { done.resume(returning: display.apply(settings)) }
-        }
-    }
-
     private nonisolated static func configure(_ option: CGConfigureOption, _ change: @escaping @Sendable (CGDisplayConfigRef?) -> Void) async -> Bool {
         await withCheckedContinuation { done in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -160,7 +160,10 @@ public final class VirtualScreen {
 
     deinit {
         // Library clients may release a display without explicitly calling remove().
-        if display != nil { Task { @MainActor [displayID] in Self.leaving.insert(displayID); Self.refreshFence() } }
+        if let link {
+            link.tell(.release(displayID))
+            Task { @MainActor [displayID] in Self.leaving.insert(displayID); Self.refreshFence() }
+        }
     }
 
     public var scale: Double {
@@ -179,17 +182,15 @@ public final class VirtualScreen {
         cover?.close()
         cover = next
         // 等图片的时候屏已经撤了
-        if display == nil { cover?.close(); cover = nil }
+        if link == nil { cover?.close(); cover = nil }
     }
 
     public func remove() {
-        guard display != nil else { return }
+        guard let link else { return }
         cover?.close()
         cover = nil
-        // 在主线程上连撤几块，后一块会堵住主线程对前一块的回话（同 apply）
-        nonisolated(unsafe) let gone = Unmanaged.passRetained(display!)
-        display = nil
-        DispatchQueue.global(qos: .userInitiated).async { gone.release() }
+        link.tell(.release(displayID))
+        self.link = nil
         Self.changed = .now
         Self.live.remove(self)
         Self.leaving.insert(displayID)
@@ -304,7 +305,7 @@ public final class VirtualScreen {
         settle = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 500_000_000)
             guard !Task.isCancelled, !placing else { return }
-            for s in live.allObjects where s.display != nil {
+            for s in live.allObjects where s.link != nil {
                 let others = origins().filter { $0.key != s.displayID }
                 let mine = s.bounds
                 if others.contains(where: { adjoins(mine, CGRect(origin: $0.value, size: CGDisplayBounds($0.key).size)) }) {
@@ -352,7 +353,7 @@ public final class VirtualScreen {
         _ = await configure(.forSession) { CGConfigureDisplayWithDisplayMode($0, id, m, nil) }
     }
 
-    // 读可选的分辨率要等窗口服务，和 apply、configure 一样不能在主线程上等
+    // 读可选的分辨率要等窗口服务，和 configure 一样不能在主线程上等
     private nonisolated static func retinaMode(_ id: CGDirectDisplayID, width w: Int, height h: Int, within seconds: Double = 0) async -> CGDisplayMode? {
         await withCheckedContinuation { done in
             DispatchQueue.global(qos: .userInitiated).async {

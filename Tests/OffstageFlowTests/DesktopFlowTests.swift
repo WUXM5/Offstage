@@ -310,6 +310,94 @@ struct DesktopFlowTests {
         }
     }
 
+    // MARK: restart
+
+    /// The command does not notice anything. Its heartbeat goes on with the same credentials.
+    @Test func aRunGoesOnAfterARestart() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let run = try await desk.rpc("open", ["task": "tests", "run": true, "active": true]), area = try desk.area(run)
+            let command = mac.launch(tool)
+            _ = try await desk.rpc("attach", on: run, ["pid": .int(command.pid)])
+            let window = mac.open(command, CGRect(x: area.minX + 100, y: area.minY + 80, width: 640, height: 480))
+            await mac.pass(1)
+            try await desk.restart()
+            #expect(try await desk.rpc("heartbeat", on: run)["generation"] == run["generation"])
+            let status = try await desk.rpc("status", on: run)
+            #expect(status["state"] == "running" && status["screen"] == run["screen"])
+            #expect(area.contains(window.drawn))
+            // It still starts programs, and they still belong to it.
+            let next = mac.launch(tool, by: command), stray = mac.open(next, CGRect(x: 80, y: 120, width: 490, height: 320))
+            await mac.pass(1)
+            #expect(area.contains(stray.drawn))
+            #expect(mac.connections == 1)
+            // Nobody waits for the command any more.
+            for app in [command, next] { mac.quit(app) }
+            #expect(try await desk.until(120) { try await desk.rpc("list")["sessions"]?.items?.isEmpty == true })
+        }
+    }
+
+    @Test func aTaskResumesAfterARestart() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "peer"].merging(area) { a, _ in a })
+            let (app, window) = try desk.peer(task, tool)
+            try await desk.attach(task, app, window)
+            let home = CGRect(x: 120, y: 90, width: 600, height: 400), theirs = mac.launch(tool), own = mac.open(theirs, home)
+            let loan = try await desk.rpc("open", ["task": "borrowed", "window": .int(own.number)])
+            #expect(desk.windows(try await desk.rpc("bind", on: loan)) == [own.number])
+            try await desk.restart()
+            for (task, number) in [(task, window.number), (loan, own.number)] {
+                let status = try await desk.rpc("status", on: task)
+                #expect(status["state"] == "paused" && status["reason"] == "RESTARTED")
+                #expect(try await desk.rpc("resume", on: task)["state"] == "running")
+                await mac.pass(1)
+                #expect(desk.windows(try await desk.rpc("windows", on: task)) == [number])
+            }
+            // What the task opens later still comes along, and the window of the user still goes home.
+            let extra = mac.open(app, CGRect(x: 80, y: 120, width: 490, height: 320))
+            await mac.pass(1)
+            #expect(try desk.area(task).contains(extra.drawn))
+            #expect(try await desk.rpc("close", on: loan)["closed"] == true)
+            #expect(own.drawn == home && !theirs.ended)
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    @Test func aStandingDisplayKeepsItsWindowsAfterARestart() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 120, y: 90, width: 600, height: 400)
+            let app = mac.launch(tool), window = mac.open(app, home)
+            let screen = try await mac.finish { try await desk.recorder.createScreen(width: 1920, height: 1080, by: .agent, backdrop: .color(0x203040)) }
+            _ = try await mac.finish { try await desk.recorder.place(.window(WindowQuery(id: window.number)), on: screen.id, at: nil) }
+            let place = window.drawn
+            #expect(place != home)
+            try await desk.restart(names: [screen.id: "Mail"])
+            #expect(desk.recorder.screens == [ScreenInfo(id: screen.id, size: screen.size, origin: screen.origin, windows: [window.number], recording: nil, background: "#203040")])
+            #expect(window.drawn == place)
+            // The next display gets a name of its own, and the window its old place.
+            let next = try await mac.finish { try await desk.recorder.createScreen(width: 1920, height: 1080) }
+            #expect(next.id != screen.id)
+            try await mac.finish { try await desk.recorder.removeScreen(next.id) }
+            try await mac.finish { try await desk.recorder.removeScreen(screen.id) }
+            await mac.pass(0.1)
+            #expect(window.drawn == home)
+        }
+    }
+
+    /// Its browser hangs on a pipe, or its next test on an order that only the old run knew.
+    @Test func aDisplayWithoutItsTaskIsFreeAfterARestart() async throws {
+        try await FakeDesk.run { desk in
+            let kept = try await desk.rpc("reserve", ["task": "rounds", "executable": .string(tool)].merging(area) { a, _ in a })
+            #expect(desk.service.tasksThatEnd == ["rounds"])
+            desk.service.reservations = [:]
+            try await desk.restart()
+            #expect(desk.recorder.parkedDisplays == [kept["screen"]?.text])
+            #expect(try await desk.until(15) { try await desk.rpc("list")["pixels"] == 0 })
+        }
+    }
+
     // MARK: escape
 
     @Test func escape() async throws {
@@ -1015,10 +1103,12 @@ struct DesktopFlowTests {
 /// The service with its own Mac, and a client that keeps the credentials like the command line tool.
 @MainActor
 private final class FakeDesk {
-    let mac = FakeMac(), recorder: Recorder, service: DesktopService
+    let mac = FakeMac(), folder: URL
+    private(set) var recorder: Recorder, service: DesktopService
     private var grants: [String: (credential: String?, generation: Int?)] = [:]
 
     private init(_ folder: URL) {
+        self.folder = folder
         recorder = Recorder()
         recorder.spareLife = .zero
         service = DesktopService(recorder: recorder, folder: folder)
@@ -1033,6 +1123,20 @@ private final class FakeDesk {
             #expect(try await desk.mac.finish { await desk.service.shutdown() })
             await desk.mac.pass(60) // Loops that watch something end by themselves.
         }
+    }
+
+    /// Offstage ends without a word, and opens again. Its displays stay connected.
+    func restart(names: [String: String] = [:]) async throws {
+        let note = try JSONEncoder().encode(Handover(recorder: recorder, service: service) { names }.state)
+        service.sessions = [:]
+        await mac.pass(1)
+        recorder = Recorder()
+        recorder.spareLife = .zero
+        service = DesktopService(recorder: recorder, folder: folder)
+        let next = Handover(recorder: recorder, service: service)
+        let state = try JSONDecoder().decode(Handover.State.self, from: note)
+        #expect(state.names == names)
+        try await mac.finish { await next.restore(state) }
     }
 
     @discardableResult

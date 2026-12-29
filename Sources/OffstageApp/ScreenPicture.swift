@@ -27,6 +27,7 @@ extension DesktopOverview {
         case "HEARTBEAT_EXPIRED":
             guard let minutesLeft, minutesLeft > 0 else { return L("Agent 没有回应，马上结束","No response. Ending shortly.") }
             return L("Agent 没有回应，\(minutesLeft) 分钟后结束","No response. Ends in \(minutesLeft) min.")
+        case "RESTARTED": return L("Offstage 重新打开过，等 Agent 接着做","Offstage was reopened. Waiting for the agent.")
         case "STILL_RUNNING","APP_STILL_OPEN": return L("应用还开着，可能有文稿没存","The app is still open. It may have an unsaved document.")
         case "FOCUS_MISMATCH": return L("窗口焦点已变，请核对目标","Focus changed. Review the target.")
         case "OCCLUDED": return L("目标位置被遮挡","The target is covered.")

@@ -98,10 +98,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
             let model = AppModel.shared, recorder = model.recorder, desktops = model.desktops
+            if AppUpdater.shared.relaunching {
+                // 屏和任务留给更新后的 Offstage
+                Task {
+                    await desktops.pauseForRestart()
+                    await recorder.finishRecordings()
+                    await model.handover.leave()
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                }
+                return .terminateLater
+            }
             guard !recorder.idle || desktops.busy || !desktops.taskNames.isEmpty else { return .terminateNow }
             // 注销、重启、关机时应用本来就都要退出，不拦
             let leaving = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: kAEQuitReason) != nil
-            guard leaving || Ending.confirmed || desktops.taskNames.isEmpty || Ending.ask(.quit, model) else { return .terminateCancel }
+            guard leaving || desktops.taskNames.isEmpty || Ending.ask(.quit, model) else { return .terminateCancel }
             Task {
                 await desktops.shutdown(force: true)
                 await recorder.shutdown()

@@ -97,7 +97,7 @@ public struct ControlResponse: Codable, Sendable {
     }
 }
 
-private func makeAddress(_ path: String) -> sockaddr_un {
+func makeAddress(_ path: String) -> sockaddr_un {
     var addr = sockaddr_un()
     addr.sun_family = sa_family_t(AF_UNIX)
     withUnsafeMutableBytes(of: &addr.sun_path) { buf in
@@ -106,7 +106,7 @@ private func makeAddress(_ path: String) -> sockaddr_un {
     return addr
 }
 
-private func readLine(_ fd: Int32, limit: Int = 2 * 1024 * 1024) -> Data {
+func readLine(_ fd: Int32, limit: Int = 2 * 1024 * 1024) -> Data {
     var data = Data()
     var buf = [UInt8](repeating: 0, count: 4096)
     while true {
@@ -119,7 +119,7 @@ private func readLine(_ fd: Int32, limit: Int = 2 * 1024 * 1024) -> Data {
     return data
 }
 
-private func writeAll(_ fd: Int32, _ data: Data) {
+func writeAll(_ fd: Int32, _ data: Data) {
     data.withUnsafeBytes { raw in
         var off = 0
         while off < raw.count {
@@ -130,7 +130,7 @@ private func writeAll(_ fd: Int32, _ data: Data) {
     }
 }
 
-private func setTimeout(_ fd: Int32, _ seconds: Int) {
+func setTimeout(_ fd: Int32, _ seconds: Int) {
     var tv = timeval(tv_sec: seconds, tv_usec: 0)
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
     var on: Int32 = 1
