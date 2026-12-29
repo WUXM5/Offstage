@@ -207,9 +207,9 @@ final class FakeMac: Mac, @unchecked Sendable {
     func app(_ pid: pid_t) -> NSRunningApplication? { running.first { $0.pid == pid && $0.registered != nil } }
     @MainActor var focusTool: URL? { nil }
 
-    @MainActor func launch(_ file: String, by parent: App? = nil, registersAfter delay: TimeInterval = 0) -> App {
-        Self.lastPID += 1
-        let app = App(Self.lastPID, URL(fileURLWithPath: file), self, parent: parent?.pid ?? 1)
+    @MainActor func launch(_ file: String, by parent: App? = nil, pid: pid_t? = nil, registersAfter delay: TimeInterval = 0) -> App {
+        if pid == nil { Self.lastPID += 1 }
+        let app = App(pid ?? Self.lastPID, URL(fileURLWithPath: file), self, parent: parent?.pid ?? 1)
         running.append(app)
         func register() {
             app.registered = uptime

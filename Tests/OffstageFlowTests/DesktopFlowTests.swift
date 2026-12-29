@@ -625,7 +625,23 @@ struct DesktopFlowTests {
         }
     }
 
-    @Test func aProgramThatNeverAnswersIsAskedLessAndLess() async throws {
+    @Test func anAppOfTheUserThatGetsTheNumberOfALostPeerIsLeftAlone() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "peer"].merging(area) { a, _ in a })
+            let app = mac.launch(tool, registersAfter: 60)
+            _ = try await desk.rpc("attach", on: task, ["pid": .int(app.pid), "window": 1, "wait": 100], fails: "INSTANCE_NOT_READY")
+            mac.quit(app)
+            await mac.pass(1)
+            let users = mac.launch("/bin/cat", pid: app.pid)
+            await mac.pass(1)
+            #expect(mac.assigned[users.pid] == nil)
+            mac.quit(users)
+            _ = try await desk.rpc("close", on: task)
+        }
+    }
+
+    @Test(arguments: [true, false]) func aProgramThatNeverAnswersIsAskedLessAndLess(window: Bool) async throws {
         try await FakeDesk.run { desk in
             let mac = desk.mac
             let run = try await desk.rpc("open", ["task": "tests", "run": true])
@@ -633,7 +649,7 @@ struct DesktopFlowTests {
             command.mute = true
             _ = try await desk.rpc("attach", on: run, ["pid": .int(command.pid)])
             let area = try desk.area(run)
-            _ = mac.open(command, CGRect(x: area.minX + 80, y: area.minY + 80, width: 640, height: 480))
+            if window { _ = mac.open(command, CGRect(x: area.minX + 80, y: area.minY + 80, width: 640, height: 480)) }
             await mac.pass(2)
             // One that starts slowly is noticed soon.
             #expect(command.questions >= 5)
@@ -641,7 +657,7 @@ struct DesktopFlowTests {
                 await mac.pass(10)
                 _ = try await desk.rpc("heartbeat", on: run)
             }
-            #expect(command.questions < 200)
+            #expect(command.questions < (window ? 200 : 100))
             // Every 5 s at least, so one that answers after all is noticed.
             let before = command.questions
             command.mute = false

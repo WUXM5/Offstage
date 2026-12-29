@@ -311,8 +311,8 @@ extension DesktopService {
     @discardableResult func confine(_ s: DesktopSession) -> [pid_t] {
         guard s.owned else { return [] }
         if let pid = s.scopePID ?? s.pendingPID {
-            // Its number is known before it registers when Offstage started it.
-            if s.confined[pid] != nil || mac.apps.contains(where: { $0.processIdentifier == pid }) { s.confine(pid) }
+            // Its number is known before it registers when Offstage started it. If it quit first, an app of the user can get that number.
+            if s.confined[pid] != nil || mac.apps.contains(where: { $0.processIdentifier == pid }) && ProcessBirth(pid) == s.process { s.confine(pid) }
             for child in s.children.keys { s.confine(child) }
         } else if let mine = newcomers(s) {
             let apps = mac.apps.map(\.processIdentifier).filter(mine)
