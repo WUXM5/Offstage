@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 /// `offstage run` puts its session id in the environment of the command. Everything the command starts
 /// inherits it, also through `open` and after the parent has quit. macOS hides the environment of its own
@@ -7,7 +8,18 @@ import Foundation
 package enum RunMark {
     package static let variable = "OFFSTAGE_RUN"
 
-    static func of(_ pid: pid_t) -> String? {
+    private static let known = OSAllocatedUnfairLock<[pid_t: (birth: ProcessBirth, mark: String?)]>(initialState: [:])
+
+    /// Every program that starts is looked up for each run, with all its parents, on the main thread. Reading an environment
+    /// is most of that work, and it stays the same. Only a process that is just starting can still show its parent's.
+    static func of(_ pid: pid_t, _ birth: ProcessBirth, read: (pid_t) -> String? = read) -> String? {
+        if let entry = known.withLock({ $0[pid] }), entry.birth == birth { return entry.mark }
+        let mark = read(pid)
+        if Date().timeIntervalSince1970 - birth.started > 1 { known.withLock { $0[pid] = (birth, mark) } }
+        return mark
+    }
+
+    private static func read(_ pid: pid_t) -> String? {
         var name = [CTL_KERN, KERN_PROCARGS2, pid], size = 0
         guard sysctl(&name, 3, nil, &size, nil, 0) == 0, size > 4 else { return nil }
         var bytes = [UInt8](repeating: 0, count: size)

@@ -300,6 +300,8 @@ final class DesktopSession {
     var strays = StrayWindows()
     /// The apps of a run, which tell when a window opens or moves.
     var watches: [pid_t: WindowWatch] = [:]
+    /// When the others were last asked whether they can.
+    var asked: [pid_t: TimeInterval] = [:]
     /// When a window was last brought back on such a notice.
     var recalled: [Int: TimeInterval] = [:]
     /// Windows whose app knows where they are, and where the others were at the last look. See inform.

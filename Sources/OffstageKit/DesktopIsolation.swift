@@ -170,11 +170,20 @@ extension DesktopSession {
     /// New windows of this process open on the task's display from the start.
     /// WindowServer ignores a process that has not connected yet, so repeat it
     /// for a while.
+    /// In the first milliseconds after a process registers, WindowServer answers by keeping one of its ports for good, also
+    /// after it quit. A night of tests left 305,832 of them, and macOS ended the login session (26.7.1, 0.10.4). On 26.6.2 and 27.2
+    /// a call 5 ms later leaves none, and one within 60 ms is still ahead of the first window.
     func confine(_ pid: pid_t) {
         let now = mac.uptime
-        let since = confined[pid] ?? now
-        confined[pid] = since
-        if now - since < 5 { Windows.assign(pid, to: display) }
+        guard let since = confined[pid] else {
+            confined[pid] = now
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(30))
+                if let self, endedAt == nil, confined[pid] == now { confine(pid) }
+            }
+            return
+        }
+        if now - since >= 0.03, now - since < 5 { Windows.assign(pid, to: display) }
     }
 
     /// The same place on the task's display as on the screen it is on.
@@ -305,6 +314,8 @@ extension DesktopService {
             for child in s.children.keys { s.confine(child) }
         } else if let mine = newcomers(s) {
             let apps = mac.apps.map(\.processIdentifier).filter(mine)
+            // A long run gets the numbers of processes that quit again.
+            s.confined = s.confined.filter { apps.contains($0.key) }
             for pid in apps { s.confine(pid) }
             listen(s, to: apps)
         }
@@ -314,7 +325,11 @@ extension DesktopService {
     private func listen(_ s: DesktopSession, to apps: [pid_t]) {
         guard case .run = s.scope else { return }
         s.watches = s.watches.filter { apps.contains($0.key) }
+        s.asked = s.asked.filter { apps.contains($0.key) }
         for pid in apps where s.watches[pid] == nil {
+            // Some never answer. Ask them less often the longer that lasts.
+            if let last = s.asked[pid], now - last < (now - (s.confined[pid] ?? now)) / 4 { continue }
+            s.asked[pid] = now
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.25)
             // It is still starting, or busy. Each of the calls below would wait for it.

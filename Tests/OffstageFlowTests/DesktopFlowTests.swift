@@ -587,6 +587,49 @@ struct DesktopFlowTests {
         }
     }
 
+    /// A night of tests in `offstage run` starts hundreds of thousands of programs.
+    @Test func programsOfARunLeaveNoPortsBehind() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let run = try await desk.rpc("open", ["task": "tests", "run": true])
+            let command = mac.launch(tool)
+            _ = try await desk.rpc("attach", on: run, ["pid": .int(command.pid)])
+            var programs: [FakeMac.App] = []
+            for step in 0..<40 {
+                // Some register just before Offstage takes its regular look.
+                await mac.pass(0.17 + Double(step % 10) * 0.001)
+                programs.append(mac.launch(tool, by: command))
+                if step % 4 == 3 { mac.quit(programs[step - 2]) }
+            }
+            await mac.pass(1)
+            #expect(mac.keptPorts.isEmpty)
+            // Its first window can come 60 ms after it registers.
+            #expect(programs.allSatisfy { mac.assigned[$0.pid, default: 9] < 0.06 })
+            for app in programs + [command] where !app.ended { mac.quit(app) }
+            #expect(try await desk.rpc("close", on: run)["closed"] == true)
+        }
+    }
+
+    @Test func aProgramThatNeverAnswersIsAskedLessAndLess() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let run = try await desk.rpc("open", ["task": "tests", "run": true])
+            let command = mac.launch(tool)
+            command.mute = true
+            _ = try await desk.rpc("attach", on: run, ["pid": .int(command.pid)])
+            await mac.pass(2)
+            // One that starts slowly is noticed soon.
+            #expect(command.questions >= 5)
+            for _ in 0..<35 {
+                await mac.pass(10)
+                _ = try await desk.rpc("heartbeat", on: run)
+            }
+            #expect(command.questions < 50)
+            mac.quit(command)
+            #expect(try await desk.rpc("close", on: run)["closed"] == true)
+        }
+    }
+
     @Test func launchSaysWhichTaskItNeeds() async throws {
         try await FakeDesk.run { desk in
             let task = try await desk.rpc("open", ["task": "peer"].merging(area) { a, _ in a })

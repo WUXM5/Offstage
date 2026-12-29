@@ -57,6 +57,24 @@ struct FocusGuardTests {
         #expect(try JSONDecoder().decode(FocusRules.self, from: JSONEncoder().encode(rules)) == rules)
     }
 
+    /// A number that macOS gives to another process is read again, and so is a process that just started.
+    @Test func theMarkOfAProcessIsReadOnce() throws {
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["20"]
+        try child.run()
+        defer { child.terminate() }
+        let pid = child.processIdentifier, birth = try #require(ProcessBirth(pid)), other = try #require(ProcessBirth(getpid()))
+        var reads = 0
+        func mark(_ birth: ProcessBirth, _ value: String?) -> String? { RunMark.of(pid, birth) { _ in reads += 1; return value } }
+        #expect(mark(birth, "parent's") == "parent's")
+        #expect(mark(birth, "own") == "own" && reads == 2)
+        Thread.sleep(forTimeInterval: 1.1)
+        #expect(mark(birth, nil) == nil && reads == 3)
+        #expect(mark(birth, "late") == nil && reads == 3)
+        #expect(mark(other, "another") == "another" && reads == 4)
+    }
+
     @Test func ledgerKeepsEveryEntryAndIgnoresAPartialLine() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }

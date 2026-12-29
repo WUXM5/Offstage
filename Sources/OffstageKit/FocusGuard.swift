@@ -27,7 +27,7 @@ struct FocusRules: Codable, Equatable {
             guard let birth = ProcessBirth(pid) else { return false }
             if processes[pid] == birth { return true }
             if programs.contains(where: { birth.started >= $0.since && $0.path == Self.path(pid) }) { return true }
-            if !runs.isEmpty, let mark = RunMark.of(pid), runs.contains(mark) { return true }
+            if !runs.isEmpty, let mark = RunMark.of(pid, birth), runs.contains(mark) { return true }
             var info = proc_bsdinfo()
             let size = Int32(MemoryLayout<proc_bsdinfo>.size)
             guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,

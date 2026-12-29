@@ -26,7 +26,7 @@ public final class VirtualScreen {
         // 每接撤一次，所有应用都要适应约半秒。挨得太近会叠在一起，前台应用卡得更久（2026-12-22 宿主实测：
         // 相隔 0.6 秒最长卡 0.6–1.2 秒，相隔 1 秒卡 0.5–0.65 秒）。用户自己点的录制不等。
         if agent, let last = Self.changed { try await Task.sleep(until: last + .seconds(1)) }
-        let before = Self.origins()
+        let before = Self.origins(), modes = before.keys.reduce(into: [:]) { $0[$1] = CGDisplayCopyDisplayMode($1) }
         Self.remember()
         let number = (1...).first { n in !Self.live.allObjects.contains { $0.agent == agent && $0.number == n } }!
         self.number = number
@@ -84,6 +84,10 @@ public final class VirtualScreen {
             remove()
             throw DesktopError("DISPLAY_BUDGET")
         }
+        guard await Self.unmirror(id, modes) else {
+            remove()
+            throw DesktopError("DISPLAY_CHANGED")
+        }
         if let start {
             // 等应用自己先收到新屏再改，不然改的时候堵着主线程，窗口服务等不到回话，整台机器跟着卡。
             _ = await waitUntil(1) { NSScreen.screens.contains { Self.id(of: $0) == id } }
@@ -134,6 +138,21 @@ public final class VirtualScreen {
                 done.resume(returning: CGCompleteDisplayConfiguration(cfg, option) == .success)
             }
         }
+    }
+
+    /// 系统设置里选了「连接显示器时镜像」，或者这个组合上次就是镜像，系统会让用户的屏跟着新屏变，不会自己恢复
+    /// （2026-12-29 虚拟机 27.2 实测）。只解开和这块屏的镜像，用户自己设的不动。永久记下，下次再接这个组合就不会镜像。
+    /// 分辨率要一起放回，不然 26.6.2 会换成别的一档，组合也就对不上。
+    private static func unmirror(_ id: CGDirectDisplayID, _ modes: [CGDirectDisplayID: CGDisplayMode]) async -> Bool {
+        let tied = origins().keys.filter { $0 == id ? CGDisplayMirrorsDisplay(id) != kCGNullDirectDisplay : CGDisplayMirrorsDisplay($0) == id }
+        guard !tied.isEmpty else { return true }
+        guard await configure(.permanently, { cfg in
+            for d in tied {
+                CGConfigureDisplayMirrorOfDisplay(cfg, d, kCGNullDirectDisplay)
+                if let mode = modes[d] { CGConfigureDisplayWithDisplayMode(cfg, d, mode, nil) }
+            }
+        }) else { return false }
+        return await waitUntil(3) { CGDisplayIsInMirrorSet(id) == 0 }
     }
 
     public nonisolated var bounds: CGRect { CGDisplayBounds(displayID) }

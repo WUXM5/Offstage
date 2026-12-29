@@ -36,10 +36,15 @@ final class FakeMac: Mac, @unchecked Sendable {
         /// It hangs after so many more answers.
         var patience: Int?
         var ended = false
+        /// It has no main loop, so Accessibility says at once that it cannot reach it.
+        var mute = false
+        fileprivate(set) var questions = 0
+        fileprivate let registered: TimeInterval
 
         init(_ pid: pid_t, _ file: URL, _ mac: FakeMac, parent: pid_t) {
             // The kernel counts in microseconds. Never round to a time before the task was opened.
             (self.pid, self.file, self.mac, self.parent, born) = (pid, file, mac, parent, Date().addingTimeInterval(0.001))
+            registered = mac.uptime
             super.init()
         }
         override var processIdentifier: pid_t { pid }
@@ -299,8 +304,17 @@ final class FakeMac: Mac, @unchecked Sendable {
         return describe(stack.filter { numbers.contains($0.number) })
     }
     func spaces(_ mask: Int32, of window: Int) -> [Int]? { stack.contains { $0.number == window } ? [1] : [] }
-    // Not modeled: here an app opens its windows where the test says.
-    func assign(_ pid: pid_t, to display: CGDirectDisplayID?) {}
+    /// Ports that WindowServer keeps although the process quits: one for each that is assigned right after it registers.
+    /// 5 ms later is fine, also under load (26.6.2, 27.2). Where its windows open is not modeled, that is up to the test.
+    private(set) var keptPorts = Set<pid_t>()
+    /// When each process was first assigned to a display, counted from its launch.
+    private(set) var assigned: [pid_t: TimeInterval] = [:]
+    func assign(_ pid: pid_t, to display: CGDirectDisplayID?) {
+        guard display != nil, let app = running.first(where: { $0.pid == pid }) else { return }
+        let age = uptime - app.registered
+        if age < 0.005 { keptPorts.insert(pid) }
+        if assigned[pid] == nil { assigned[pid] = age }
+    }
 
     private enum Found { case app(App), window(Window), nothing, busy }
     private func find(_ element: AXUIElement) -> Found {
@@ -341,6 +355,8 @@ final class FakeMac: Mac, @unchecked Sendable {
         case .nothing: return .invalidUIElement
         case .busy: return .cannotComplete
         case .app(let app):
+            app.questions += 1
+            if app.mute { return .cannotComplete }
             switch attribute as String {
             case kAXRoleAttribute: value.pointee = kAXApplicationRole as CFString
             case kAXWindowsAttribute: value.pointee = stack.filter { $0.app === app && $0.listed }.map(\.element) as CFArray
