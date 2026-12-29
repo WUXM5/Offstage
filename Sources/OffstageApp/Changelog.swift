@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.10.6", month: 12, day: 29, items: [
+            .init(title: L("更新时任务不用停", "Tasks keep going through updates"),
+                  detail: L("从下一次更新起，虚拟屏和上面的窗口都会留着，几秒后 Agent 接着做。Offstage 意外退出时也一样，会自己重新打开。",
+                            "From the next update on, virtual displays and their windows stay, and agents go on a few seconds later. The same happens if Offstage quits unexpectedly. It opens again by itself.")),
+            .init(title: L("大量跑测试更稳", "Steadier when agents run many tests"),
+                  detail: L("Agent 连着跑很多测试后，macOS 可能突然退出登录。Offstage 引起的那部分修好了。接虚拟屏前也会先看系统撑不撑得住，接不了会说明现在的屏都给谁用着。",
+                            "After an agent had run a great many tests, macOS could suddenly log you out. The part Offstage caused is fixed. It also checks first whether macOS can take another display, and if not, says who is using the ones you have.")),
+            .init(title: L("旧虚拟屏可以自动清理", "Old displays can clear themselves"),
+                  detail: L("点「清理」时选「以后自动清理」，输一次密码，以后就不用再管了。",
+                            "Click Clear, choose Clear Automatically and enter your password once. After that you can forget about it.")),
+        ]),
         ReleaseNote(version: "0.10.5", month: 12, day: 28, items: [
             .init(title: L("窗口不会再突然变小", "Windows no longer shrink"),
                   detail: L("开着台前调度时，虚拟屏接上或撤掉的那几秒里，从侧栏切到一个窗口，它可能一下缩得很小。现在不会了。",
