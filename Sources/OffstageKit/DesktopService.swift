@@ -884,12 +884,12 @@ package final class DesktopService {
 
     /// The tasks that an update would end, and those with a video that it would stop.
     package var cutByUpdate: Set<UUID> {
-        Set(sessions.values.filter { $0.endedAt == nil && ($0.saved == nil || $0.stream?.movie != nil) }.map(\.id) + reservations.values.map(\.base.id))
+        Set(sessions.values.filter { $0.endsWithOffstage || $0.endedAt == nil && $0.stream?.movie != nil }.map(\.id) + reservations.values.map(\.base.id))
     }
 
     /// Those that an update would end. The others go on afterwards.
     package var tasksThatEnd: [String] {
-        (sessions.values.filter { $0.endedAt == nil && $0.saved == nil } + reservations.values.filter { $0.child == nil }.map(\.base))
+        (sessions.values.filter(\.endsWithOffstage) + reservations.values.filter { $0.child == nil }.map(\.base))
             .sorted { $0.opened < $1.opened }.map(\.task)
     }
 
@@ -897,7 +897,7 @@ package final class DesktopService {
     package func pauseForRestart() async {
         guard !stopping else { return }
         (stopping, restarting) = (true, true)
-        let ending = sessions.values.filter { $0.endedAt == nil && $0.saved == nil }
+        let ending = sessions.values.filter(\.endsWithOffstage)
         for s in ending { interrupt(s, reason: "SHUTDOWN", human: true) }
         await endApps(of: ending)
         for s in ending { _ = try? await close(s) }

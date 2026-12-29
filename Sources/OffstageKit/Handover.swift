@@ -102,10 +102,13 @@ extension DesktopSession {
         let returned: [DesktopValue], rules: FocusRules
     }
 
-    /// nil when the task has ended or only gives its display back, or depends on this run of Offstage: a strict browser on its pipe,
-    /// a reservation on its order.
+    /// It depends on this run of Offstage: a strict browser on its pipe, a reservation on its order. One that only gives its display
+    /// back is as good as over.
+    var endsWithOffstage: Bool { endedAt == nil && !vacated && (reservation != nil || adapter == .chrome) }
+
+    /// nil when there is nothing to go on with.
     var saved: Saved? {
-        guard endedAt == nil, !vacated, reservation == nil, adapter != .chrome else { return nil }
+        guard endedAt == nil, !vacated, !endsWithOffstage else { return nil }
         return Saved(id: id, owner: owner, task: task, screen: screen, display: display, borrowed: borrowed, scope: scope, follow: follow,
                      title: titleFilter, existing: existing, ttl: ttl, opened: opened, deadline: deadline, phase: gate.phase.rawValue,
                      reason: gate.reason, human: gate.human, generation: gate.generation, layout: gate.layout, external: gate.external,

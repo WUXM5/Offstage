@@ -545,6 +545,7 @@ struct DesktopFlowTests {
         try await FakeDesk.run { desk in
             _ = try await desk.rpc("open", ["task": "ending"].merging(area) { a, _ in a })
             try #require(desk.service.sessions.values.first).vacated = true
+            #expect(desk.service.tasksThatEnd.isEmpty && desk.service.cutByUpdate.isEmpty)
             try await desk.restart()
             #expect(try await desk.rpc("list")["sessions"]?.items?.isEmpty == true)
             #expect(desk.recorder.parkedDisplays.count == 1)
