@@ -107,7 +107,7 @@ func cleanDisplays(always: Bool = false, never: Bool = false) -> Never {
             // App 里的「清理」只给有效身份，系统查的是真实身份，不换就每块屏再问一次密码
             setuid(0)
             if never {
-                try CleanPermission.revoke()
+                try CleanPermission.revoke(from: user)
                 done.note = L("以后不再自动清理旧屏", "Old displays are no longer cleared by themselves")
                 print(json(done))
                 exit(0)
@@ -226,9 +226,8 @@ func launchApp() {
 
 func send(_ req: ControlRequest) -> ControlResponse {
     do {
-        return try ControlClient.send(req, timeout: noLaunch ? 3 : 180)
+        return noLaunch ? try ControlClient.send(req, timeout: 3) : try ControlClient.deliver(req)
     } catch is ControlClient.NotRunning {
-        if DisplayHolder.waitForReturn(), let answer = try? ControlClient.send(req) { return answer }
         if noLaunch { fail(L("无法连接运行中的 Offstage", "Cannot reach the running Offstage app")) }
         launchApp()
         for _ in 0..<60 {

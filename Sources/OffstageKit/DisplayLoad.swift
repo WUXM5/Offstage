@@ -15,7 +15,6 @@ enum DisplayLoad {
         var used = 0.0
         /// WindowServer runs 20 to 40 threads. Each request that waits holds one, and there are about 90 to hold.
         var threads = 0
-        var busy: Bool { color >= DisplayLoad.limit * 100 }
         var critical: Bool { threads >= 80 }
         /// Whether ColorSync was that busy all the time since `last`.
         func busy(since last: Reading, seconds: Double) -> Bool { used - last.used >= DisplayLoad.limit * seconds }
@@ -45,7 +44,7 @@ enum DisplayLoad {
             let displays = ids.prefix(Int(count)).compactMap { CGDisplayCreateUUIDFromDisplayID($0)?.takeRetainedValue() }
             let kind = kColorSyncDisplayDeviceClass.takeUnretainedValue()
             let tries = (0..<3).map { _ in
-                ContinuousClock().measure { for id in displays { _ = ColorSyncDeviceCopyDeviceInfo(kind, id) } }
+                ContinuousClock().measure { for id in displays { ColorSyncDeviceCopyDeviceInfo(kind, id)?.release() } }
             }
             return Round(displays: displays.count, seconds: 2.5 * (tries.min()! / .seconds(1)))
         }.value
@@ -90,15 +89,19 @@ enum DisplayLoad {
     /// Whether another display can be connected without adding to a pile. Connecting several in a row keeps ColorSync
     /// busy for a moment, so give it time.
     static func hasRoom(within seconds: Double = 20) async -> Bool {
-        let round = await mac.displayRound()
         var last = await mac.displayLoad()
-        guard last.critical || !round.fits(last.color / 100) else { return true }
+        // When requests have piled up, one more would wait behind them all.
+        var round = last.critical ? nil : await mac.displayRound()
+        if let round, round.fits(last.color / 100) { return true }
         let end = ContinuousClock.now + .seconds(seconds)
         while ContinuousClock.now < end {
             // WindowServer asks every 5 s, so a shorter look can miss all of it.
             try? await Task.sleep(for: .seconds(5))
             let next = await mac.displayLoad()
-            if !next.critical, round.fits((next.used - last.used) / 5) { return true }
+            if !next.critical {
+                if round == nil { round = await mac.displayRound() }
+                if round!.fits((next.used - last.used) / 5) { return true }
+            }
             last = next
         }
         return false

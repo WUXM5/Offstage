@@ -227,6 +227,18 @@ public enum ControlClient {
         try send(req, to: Control.socketPath, timeout: timeout)
     }
 
+    /// Waits while Offstage restarts, after a crash or for an update. A request that may have arrived is not sent again.
+    package static func deliver(_ req: ControlRequest, grace: Double = 0.3) throws -> ControlResponse {
+        let end = Date() + 150
+        while true {
+            do {
+                let answer = try send(req)
+                guard answer.code == "RESTARTING", Date() < end else { return answer }
+                usleep(250_000)
+            } catch is NotRunning where Date() < end && DisplayHolder.waitForReturn(grace: grace) {}
+        }
+    }
+
     static func send(_ req: ControlRequest, to path: String, timeout: Int) throws -> ControlResponse {
         guard path.utf8.count < MemoryLayout.size(ofValue: sockaddr_un().sun_path) else { throw DesktopError("INVALID_SOCKET") }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)

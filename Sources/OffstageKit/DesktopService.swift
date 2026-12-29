@@ -503,7 +503,7 @@ package final class DesktopService {
         }
         // A command of `offstage run` operates what it started. That is on the run's display already.
         var host = args["inside"]?.text.flatMap(UUID.init(uuidString:)).flatMap { sessions[$0] }.flatMap { $0.endedAt == nil && $0.gate.phase == .running ? $0 : nil }
-        var chosen: (number: Int, pid: pid_t, birth: ProcessBirth)?
+        var chosen: DesktopSession.Chosen?
         let scope: DesktopSession.Scope
         if let first = reserved.first {
             scope = first.scope
@@ -516,7 +516,7 @@ package final class DesktopService {
             let pid = Windows.pid(of: w)
             if let host, host.runs(pid), let file = mac.app(pid)?.executableURL {
                 scope = .peer(file.resolvingSymlinksInPath())
-                chosen = (number, pid, birth)
+                chosen = .init(number: number, pid: pid, birth: birth)
             } else {
                 // It has no place of the user's to return to.
                 guard !recorder.busyWindows.contains(number), AX.frame(w).map(recorder.shows) != true else { throw DesktopError("ON_DISPLAY") }
@@ -602,10 +602,9 @@ package final class DesktopService {
         try requireIdleIfRequested(cmd, displayStays: stays)
         connecting = true
         defer { connecting = false }
-        if !stays {
-            try await recorder.makeRoom()
-            try await turn()
-        }
+        if !stays { try await recorder.makeRoom() }
+        defer { if !stays { recorder.room.give() } }
+        if !stays { try await turn() }
         allocating = true
         defer { allocating = false }
         // Fill the list first. The calls compete with every app that is
@@ -871,6 +870,9 @@ package final class DesktopService {
             .sorted { $0.opened < $1.opened }.map(\.task)
     }
 
+    /// An update would stop a video of a task.
+    package var recording: Bool { sessions.values.contains { $0.endedAt == nil && $0.movieFile != nil } }
+
     /// Those that an update would end. The others go on afterwards.
     package var tasksThatEnd: [String] {
         (sessions.values.filter { $0.endedAt == nil && $0.saved == nil } + reservations.values.filter { $0.child == nil }.map(\.base))
@@ -887,7 +889,13 @@ package final class DesktopService {
         for s in ending { _ = try? await close(s) }
         for item in Array(reservations.values) where item.child == nil { _ = try? await closeReservation(item) }
         _ = await waitUntil(5) { !self.holding && self.sessions.values.allSatisfy { $0.gate.pending == nil && !$0.scanning } }
-        for s in sessions.values where s.endedAt == nil { s.releaseInput() }
+        for s in sessions.values where s.endedAt == nil {
+            s.releaseInput()
+            if let stream = s.stream { (s.finishingFeed, s.stream, s.streamTarget) = (stream.stop(), nil, nil) }
+            // The agent asks for its video later. One that the user started goes to their folder now.
+            if s.keepsMovie { _ = try? await finishFeed(s) } else { _ = await s.finishingFeed?.value }
+            try? store.save(s.journal)
+        }
         rest()
     }
 

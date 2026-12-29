@@ -168,11 +168,16 @@ extension DesktopService {
               let real = NSScreen.screens.first(where: { !VirtualScreen.owns($0) }) else { throw DesktopError("CONTROL_REVOKED") }
         Windows.assign(pid, to: nil)
         let top = NSScreen.screens[0].frame.maxY, room = real.visibleFrame
-        for target in s.targets.values where ProcessBirth(target.pid) == target.birth && Windows.id(of: target.element) == target.number {
-            guard let frame = AX.frame(target.element) else { continue }
+        var windows = s.targets.values.filter { ProcessBirth($0.pid) == $0.birth && Windows.id(of: $0.element) == $0.number }.map(\.element)
+        // After a restart the task has not listed its windows yet.
+        if windows.isEmpty {
+            windows = (AX.value(AXUIElementCreateApplication(pid), kAXWindowsAttribute, as: [AXUIElement].self) ?? []).filter { AX.frame($0).map(s.reach.intersects) == true }
+        }
+        for window in windows {
+            guard let frame = AX.frame(window) else { continue }
             var origin = CGPoint(x: room.midX - min(frame.width, room.width) / 2, y: top - room.maxY + max(0, (room.height - frame.height) / 3))
-            if let value = AXValueCreate(.cgPoint, &origin) { AX.set(target.element, kAXPositionAttribute, value) }
-            AXUIElementPerformAction(target.element, kAXRaiseAction as CFString)
+            if let value = AXValueCreate(.cgPoint, &origin) { AX.set(window, kAXPositionAttribute, value) }
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
         }
         app.activate()
     }

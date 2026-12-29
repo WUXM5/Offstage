@@ -473,6 +473,8 @@ final class FakeMac: Mac, @unchecked Sendable {
             place(window, window.frame.offsetBy(dx: -lost.minX, dy: -lost.minY))
         }
     }
+    /// The process that has them ended.
+    func loseDisplays() { for id in screens.keys where id != Self.main { disconnect(id) } }
     @MainActor func reconnect(_ held: HeldScreen) -> (any ConnectedDisplay)? {
         screens[held.display].map { _ in Display(held.display, self, isolatedTrial: held.isolatedTrial) }
     }

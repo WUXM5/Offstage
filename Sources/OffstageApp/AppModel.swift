@@ -302,7 +302,7 @@ final class AppModel: ObservableObject {
         let server = ControlServer { req in
             let answer = await AppModel.shared.handle(req)
             // 先记下再回答：对方拿到的凭据、屏号，崩溃以后还得认
-            await AppModel.shared.handover.save()
+            await AppModel.shared.handover.settle()
             return answer
         }
         do {
@@ -591,8 +591,12 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 正在为更新退出。新的请求等更新后的 Offstage 来做
+    var restarting = false
+
     func handle(_ req: ControlRequest) async -> ControlResponse {
         do {
+            if restarting, req.cmd != "status" { throw DesktopError("RESTARTING") }
             var r = ControlResponse(ok: true)
             switch req.cmd {
             case "desktop":

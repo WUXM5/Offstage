@@ -83,9 +83,9 @@ extension DesktopService {
         guard let file = s.movieFile else { return [:] }
         let keep = s.keepsMovie
         (s.movieFile, s.keepsMovie) = (nil, false)
-        guard ok else { throw DesktopError("RECORDING_FAILED") }
         s.journal.recording = nil
         try store.save(s.journal)
+        guard ok else { throw DesktopError("RECORDING_FAILED") }
         if keep { try SavedFiles.keep(file, in: store.folder) }
         return ["movie": .string(file.path)].merging(keep ? [:] : ["expiresInDays": .int(SavedFiles.movieDays)]) { a, _ in a }
     }

@@ -148,6 +148,7 @@ package struct DesktopError: LocalizedError, Equatable {
                                           "macOS cannot keep up, and one more display could restart the whole desktop, so none was connected. Use a free one. To recover, run offstage screen clean in Terminal and clear the old displays as it says. If a monitor is on the HDMI port, you can also disconnect every virtual display and then unplug that monitor for about 10 seconds.")
         case "ISOLATION_BREACH": return L("任务应用抢到了前台或键盘，或鼠标进了虚拟屏，已暂停。", "Paused. The task's app took the front or the keyboard, or the pointer entered its display.")
         case "CLEANUP_PENDING": return L("仍有待处理的资源，请检查恢复记录。", "Some resources still need attention. Check recovery records.")
+        case "RESTARTING": return L("Offstage 正在更新，马上回来。请稍后再试。", "Offstage is being updated and will be back in a moment. Try again then.")
         case "RESTARTED": return L("Offstage 重新打开了，屏和窗口都还在。恢复后重新列出窗口就能接着做。", "Offstage was reopened. The display and its windows are still there. Resume, then list the windows again.")
         case "DISPLAY_CHANGED": return L("屏幕配置已变，输入已暂停。", "Display configuration changed. Input is paused.")
         case "RESERVATION_REVOKED": return L("常驻屏授权已失效，请关闭后重新申请。", "The display reservation expired or was revoked. Close it before requesting a new one.")
@@ -234,7 +235,10 @@ struct DesktopGate {
 
     init() {}
     /// A task that the last run of Offstage had. What was sent then is not known any more.
-    init(generation: Int, layout: Int) { (self.generation, self.layout) = (generation, layout) }
+    init(generation: Int, layout: Int, phase: Phase, reason: String?, human: Bool, external: String?) {
+        (self.generation, self.layout, self.phase, self.reason, self.human, self.external) = (generation, layout, phase, reason, human, external)
+        if let external { receipts[external] = (Data(), ["delivery":"unknown","effect":"unknown","interference":"unknown"]) }
+    }
 
     mutating func invalidateLayout() {
         layout += 1
@@ -257,7 +261,7 @@ struct DesktopGate {
         invalidateLayout()
     }
     func check(_ epoch: Int?) throws {
-        guard phase == .running, generation == epoch else { throw DesktopError("CONTROL_REVOKED") }
+        guard phase == .running, generation == epoch else { throw DesktopError(phase == .paused && reason == "RESTARTED" ? "RESTARTED" : "CONTROL_REVOKED") }
     }
     func receipt(_ id: String) -> DesktopFields? { receipts[id]?.1 }
 

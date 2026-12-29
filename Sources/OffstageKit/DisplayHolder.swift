@@ -41,7 +41,9 @@ package enum DisplayHolder {
         let end = Date() + 150
         var seen = Date()
         while Date() < end {
-            if FileManager.default.fileExists(atPath: socketPath) { seen = Date() }
+            // One that was left behind, for example by a restart of the Mac, is older than any wait.
+            let made = (try? FileManager.default.attributesOfItem(atPath: socketPath))?[.modificationDate] as? Date
+            if let made, made + 150 > Date() { seen = Date() }
             else if (try? ControlClient.send(ControlRequest(cmd: "status"), timeout: 5)) != nil { return true }
             else if Date().timeIntervalSince(seen) >= grace { return false }
             usleep(250_000)
@@ -98,8 +100,8 @@ package enum DisplayHolder {
 
     /// Serves one run of Offstage after the other.
     static func serve(_ first: Int32, owner: pid_t, path: String, maker: Maker, crashWait: Double = 30, reopen: () -> Void) {
-        var connection = first, owner = owner, displays: [UInt32: AnyObject] = [:], note: Data?, taken: ContinuousClock.Instant?
-        defer { if taken != nil { unlink(path) } }
+        var connection = first, owner = owner, displays: [UInt32: AnyObject] = [:], note: Data?, listening = false, crash: ContinuousClock.Instant?
+        defer { if listening { unlink(path) } }
         while true {
             let ending = ExitWatch(owner)
             var wait: Double?
@@ -113,33 +115,39 @@ package enum DisplayHolder {
                 case .release(let id): displays[id] = nil
                 case .note(let data):
                     note = data
-                    if taken != nil { unlink(path) }
+                    if listening { unlink(path); listening = false }
                 case .wait(let seconds): wait = seconds
                 }
                 writeAll(connection, try! JSONEncoder().encode(answer) + [0x0A])
             }
             close(connection)
             guard !displays.isEmpty else { return }
+            // At once, so that clients of Offstage see that it comes back.
+            let server = socket(AF_UNIX, SOCK_STREAM, 0)
+            defer { close(server) }
+            listening = listen(server, at: path)
+            guard listening else { return }
             if wait == nil {
                 // After a normal end, or when the user forced it to quit, the windows go back to the user's screen. One crash
                 // right after the other must not open it again and again.
-                guard ending.crashed, taken.map({ .now - $0 > .seconds(60) }) ?? true else { return }
+                guard ending.crashed, crash.map({ .now - $0 > .seconds(60) }) ?? true else { return }
+                crash = .now
+                reopen()
             }
-            guard let next = accept(at: path, within: wait ?? crashWait, listening: { if wait == nil { reopen() } }) else { unlink(path); return }
+            guard let next = accept(server, within: wait ?? crashWait) else { return }
             (connection, owner) = next
-            taken = .now
         }
     }
 
-    private static func accept(at path: String, within seconds: Double, listening: () -> Void) -> (Int32, pid_t)? {
-        let server = socket(AF_UNIX, SOCK_STREAM, 0)
-        defer { close(server) }
+    private static func listen(_ server: Int32, at path: String) -> Bool {
         unlink(path)
         var address = makeAddress(path)
         let size = socklen_t(MemoryLayout<sockaddr_un>.size)
-        guard withUnsafePointer(to: &address, { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(server, $0, size) } }) == 0,
-              chmod(path, 0o600) == 0, listen(server, 1) == 0 else { return nil }
-        listening()
+        return withUnsafePointer(to: &address, { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(server, $0, size) } }) == 0
+            && chmod(path, 0o600) == 0 && Darwin.listen(server, 1) == 0
+    }
+
+    private static func accept(_ server: Int32, within seconds: Double) -> (Int32, pid_t)? {
         var ready = pollfd(fd: server, events: Int16(POLLIN), revents: 0)
         guard poll(&ready, 1, Int32(seconds * 1000)) == 1 else { return nil }
         let connection = Darwin.accept(server, nil, nil)
@@ -181,7 +189,8 @@ final class DisplayLink: @unchecked Sendable {
     @MainActor private init(_ connection: Int32, holder: pid_t) {
         self.connection = connection
         _ = fcntl(connection, F_SETFD, FD_CLOEXEC)
-        setTimeout(connection, 30)
+        // No limit. An answer that comes late would be taken for the answer to the next request.
+        setTimeout(connection, 0)
         let watch = DispatchSource.makeProcessSource(identifier: holder, eventMask: .exit, queue: .main)
         watch.setEventHandler { [weak self] in
             waitpid(holder, nil, WNOHANG)
@@ -248,4 +257,6 @@ final class DisplayLink: @unchecked Sendable {
         await withCheckedContinuation { done in queue.async { done.resume(returning: self.exchange(ask)) } }
     }
     func tell(_ ask: DisplayHolder.Ask) { queue.async { _ = self.exchange(ask) } }
+    /// Until the holder has everything it was told.
+    func settle() async { await withCheckedContinuation { done in queue.async { done.resume() } } }
 }

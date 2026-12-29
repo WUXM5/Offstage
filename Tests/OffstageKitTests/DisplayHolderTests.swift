@@ -107,6 +107,30 @@ import Testing
         #expect(trial.ended(within: 5))
     }
 
+    /// The run after an update crashes. That is the first crash, and only the next one is too much.
+    @Test func aCrashAfterAnUpdateIsTheFirst() throws {
+        let trial = try Trial()
+        _ = try trial.ask(.make(Self.spec))
+        _ = try trial.ask(.wait(5))
+        trial.end(SIGTERM)
+        for _ in 0..<2 {
+            // Another process, as the next run would be.
+            let next = Process()
+            next.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
+            next.arguments = ["-U", trial.path]
+            let input = Pipe(), output = Pipe()
+            (next.standardInput, next.standardOutput) = (input, output)
+            for _ in 0..<40 where !trial.waiting { usleep(50_000) }
+            try next.run()
+            input.fileHandleForWriting.write(try JSONEncoder().encode(DisplayHolder.Ask.note(Data())) + [0x0A])
+            _ = output.fileHandleForReading.availableData
+            Darwin.kill(next.processIdentifier, SIGSEGV)
+            next.waitUntilExit()
+        }
+        #expect(trial.ended(within: 5))
+        #expect(!trial.waiting && trial.reopened == 1)
+    }
+
     @Test func theDisplaysDoNotStayWhenNobodyComes() throws {
         let trial = try Trial(crashWait: 0.5)
         _ = try trial.ask(.make(Self.spec))

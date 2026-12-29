@@ -95,6 +95,21 @@ public struct SpareDisplays: Equatable, Sendable {
     public let minutes: Int?
 }
 
+/// 一次只让一个过去，按先来后到。
+@MainActor
+final class Turn {
+    private var taken = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func take() async {
+        if taken { await withCheckedContinuation { waiting.append($0) } }
+        taken = true
+    }
+    func give() {
+        if waiting.isEmpty { taken = false } else { waiting.removeFirst().resume() }
+    }
+}
+
 /// 录制都在虚拟屏上进行：
 /// - 录一个窗口：建一块临时虚拟屏 → 把窗口挪过去调成指定大小 → 只录这个应用在窗口区域里的画面 → 停止后放回、移除虚拟屏。
 /// - 几个窗口一起录：临时虚拟屏上并排摆好，录整块画面。
@@ -150,6 +165,8 @@ public final class Recorder {
         var parked: Bool { parkedSince != nil }
         /// 已经要撤了，等接在它后面的屏用完
         var leaving = false
+        /// 持有它的进程没了
+        var lost = false
         var standing: Bool { !temporary && agent == nil && !parked }
         /// 常驻屏是谁建的；任务屏和录制屏为 nil
         var creator: ScreenCreator?
@@ -253,6 +270,7 @@ public final class Recorder {
         var changes = true
         if targets.count == 1, case .screen = targets[0] { changes = false }
         if changes { try await makeRoom() }
+        defer { if changes { room.give() } }
         return try await exclusive(displays: changes) { try await self.begin(targets, o) }
     }
 
@@ -265,7 +283,9 @@ public final class Recorder {
     public func createScreen(width: Int, height: Int, by creator: ScreenCreator = .user, backdrop: Backdrop? = nil) async throws -> ScreenInfo {
         let size = CGSize(width: width, height: height), full = DisplayPreset.holding(size) ?? size
         let width = Int(full.width), height = Int(full.height)
-        if vacantDesktop(width: width, height: height) == nil { try await makeRoom() }
+        let connects = vacantDesktop(width: width, height: height) == nil
+        if connects { try await makeRoom() }
+        defer { if connects { room.give() } }
         return try await exclusive(displays: true) {
             // 接一次屏，系统就多一份配颜色的活（见 DisplayLoad），所以有留着的先用
             let stage: Stage
@@ -473,21 +493,33 @@ public final class Recorder {
 
     func restore(_ saved: Saved) async {
         (lastScreen, lastRecording, menuBar) = (saved.lastScreen, saved.lastRecording, saved.menuBar)
+        var found: [(Stage, Saved.Screen)] = []
         for item in saved.screens {
             guard let display = mac.reconnect(item.display) else { continue }
             let stage = Stage(id: item.id, display: display, bar: item.bar, atBottom: item.atBottom, full: item.full, size: item.size, temporary: item.temporary)
-            stage.placed = item.windows.compactMap { w in
-                guard ProcessBirth(w.pid) == w.birth, let window = try? Windows.find(WindowQuery(id: w.id)) else { return nil }
-                return Placed(window: window, id: w.id, original: w.original, minimizeAfter: w.minimizeAfter)
-            }
             (stage.agent, stage.parkedSince, stage.leaving) = (item.agent, item.parkedSince, item.leaving)
-            (stage.creator, stage.emptySince) = (item.creator, stage.placed.isEmpty ? item.emptySince ?? .now : nil)
+            (stage.creator, stage.emptySince) = (item.creator, item.emptySince ?? .now)
             stages.append(stage)
-            if let text = item.display.backdrop, let backdrop = try? Backdrop.parse(text) { try? await display.setBackdrop(backdrop) }
+            found.append((stage, item))
         }
         guard !stages.isEmpty else { return }
+        // 先护住指针，再慢慢认窗口
         try? mac.startFence(required: stages.contains { $0.agent != nil })
         VirtualScreen.refreshFence()
+        let limit = mac.uptime + 5
+        for (stage, item) in found {
+            for w in item.windows {
+                var window: AXUIElement?
+                while window == nil, ProcessBirth(w.pid) == w.birth, Windows.exists(w.id) {
+                    window = try? await Self.find(WindowQuery(id: w.id))
+                    // 应用正忙时一扇也列不出来，等它一会儿。认不回来的窗口，撤屏时回不到原处
+                    guard window == nil, mac.uptime < limit else { break }
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+                if let window { stage.placed.append(Placed(window: window, id: w.id, original: w.original, minimizeAfter: w.minimizeAfter)) }
+            }
+            if let text = item.display.backdrop, let backdrop = try? Backdrop.parse(text) { try? await stage.display.setBackdrop(backdrop) }
+        }
         watchLoad()
         watchStandingWindows()
     }
@@ -509,9 +541,10 @@ public final class Recorder {
 
     /// 持有虚拟屏的进程没了，屏也都没了，窗口已经被系统挪走。任务用着的等任务自己结束
     func displaysLost() {
+        for stage in stages { stage.lost = true }
         Task {
             try? await self.exclusive(displays: true) {
-                for stage in self.stages.reversed() where !stage.temporary && (stage.agent == nil || stage.parked) { await self.remove(stage) }
+                for stage in self.stages.reversed() where stage.lost && !stage.temporary && (stage.agent == nil || stage.parked) { await self.remove(stage) }
             }
         }
     }
@@ -710,6 +743,9 @@ public final class Recorder {
         agentProcesses[pid] = owner
     }
 
+    /// 上一次运行时已经认过的，见 Handover
+    func reclaimProcess(_ pid: pid_t, owner: UUID) { agentProcesses[pid] = owner }
+
     func dropProcess(_ pid: pid_t, owner: UUID) {
         if agentProcesses[pid] == owner { agentProcesses[pid] = nil }
     }
@@ -769,6 +805,7 @@ public final class Recorder {
                 stage.emptySince = .now
             } else { stage.parkedSince = .now }
             self.onChange?()
+            if stage.lost { return await self.remove(stage) }
             guard self.spareLife == .zero, !self.desktopsInUse else { return }
             try await self.disconnect(self.stages.filter(\.parked), ending: owner)
         }
@@ -1000,10 +1037,22 @@ public final class Recorder {
         }
     }
 
+    /// 一次只接一块：后一个要等前一块接好，才算得准
+    let room = Turn()
+
     /// 等系统空下来再接屏，一直忙就不接。要在 exclusive 外面等：里面等的话，别的任务也跟着停。
+    /// 没有报错时，接完屏要 room.give()
     func makeRoom() async throws {
-        // 旧屏的记录越多，系统给每块屏配颜色越慢。清的时候不能有屏正在接：还没上线的那块会被当成旧的
-        if let old = await mac.oldDisplays(), old >= 10 { _ = try await exclusive(displays: true) { await mac.clearOldDisplays() } }
+        await room.take()
+        do { try await waitForRoom() } catch { room.give(); throw error }
+    }
+
+    /// 清的时候不能有屏正在接：还没上线的那块会被当成旧的
+    package func clearOldDisplays() async -> Bool { (try? await exclusive(displays: true) { await mac.clearOldDisplays() }) ?? false }
+
+    private func waitForRoom() async throws {
+        // 旧屏的记录越多，系统给每块屏配颜色越慢
+        if let old = await mac.oldDisplays(), old >= 10 { _ = await clearOldDisplays() }
         if await DisplayLoad.hasRoom(within: 0) { return }
         // 空着的先撤。屏少了，颜色服务才赶得上
         if stages.contains(where: \.parked) { try await exclusive(displays: true) { try await self.disconnect(self.stages.filter(\.parked)) } }

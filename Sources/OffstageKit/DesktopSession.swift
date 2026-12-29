@@ -281,7 +281,8 @@ final class DesktopSession {
     /// The run that this task was opened in. It has the display, and it cleans up at the end.
     var host: UUID?
     /// The window of the run that this task was opened for.
-    var chosen: (number: Int, pid: pid_t, birth: ProcessBirth)?
+    var chosen: Chosen?
+    struct Chosen: Codable, Equatable { let number: Int, pid: pid_t, birth: ProcessBirth }
     /// The apps of this run are told that they are active. See activateFront.
     var active = false
     /// Windows a borrowed app had, or opened for the user. Those it opened for the agent belong to the task.

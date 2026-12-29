@@ -40,7 +40,7 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
     func checkForUpdates() {
         // 之前选了等结束后更新：Sparkle 还停在那一步，再叫它没有反应，由这里接着问
         if pendingRelaunch != nil {
-            if canRelaunch || Ending.ask(.update, AppModel.shared) { relaunch() }
+            if canRelaunch || interrupts && Ending.ask(.update, AppModel.shared) { relaunch() }
             return
         }
         NSApp.activate(ignoringOtherApps: true)
@@ -53,16 +53,20 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
     }
 
     /// 屏、窗口和大多数任务会留给更新后的 Offstage（见 Handover），录制和少数任务不行
-    private var canRelaunch: Bool {
+    private var interrupts: Bool {
         let model = AppModel.shared
-        return model.recorder.recordings.isEmpty && model.recorder.finishing.isEmpty && !model.busy && model.desktops.tasksThatEnd.isEmpty
+        return !model.recorder.recordings.isEmpty || !model.recorder.finishing.isEmpty || model.desktops.recording || !model.desktops.tasksThatEnd.isEmpty
     }
+    /// 正在接撤屏时等几秒就好，不用问
+    private var canRelaunch: Bool { !interrupts && !AppModel.shared.busy }
 
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) { relaunching = true }
+    /// 没装成，Offstage 接着运行。之后退出就是普通的退出
+    func updater(_ updater: SPUUpdater, didAbortWithError error: Error) { relaunching = false }
 
     func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
         // 用户刚点了「安装并重启」。有东西在跑就问：现在就更新，还是等跑完
-        guard !canRelaunch, !Ending.ask(.update, AppModel.shared) else { return false }
+        guard !canRelaunch, !(interrupts && Ending.ask(.update, AppModel.shared)) else { return false }
         pendingRelaunch = installHandler
         Task { await relaunchWhenIdle() }
         return true

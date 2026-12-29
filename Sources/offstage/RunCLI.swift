@@ -107,11 +107,8 @@ enum RunCLI {
                     return out["ok"] == true ? nil : out["code"]?.text
                 } catch { return (error as? DesktopError)?.code }
             }
-            var code = report()
-            // Offstage can be back in a moment, with this display and this run.
-            if code == "SERVICE_UNAVAILABLE", DisplayHolder.waitForReturn(grace: 2) { code = report() }
             // Without Offstage the next window would open on the user's screen.
-            guard ["SERVICE_UNAVAILABLE", "SESSION_NOT_FOUND"].contains(code) else { return }
+            guard ["SERVICE_UNAVAILABLE", "SESSION_NOT_FOUND"].contains(report()) else { return }
             beat.cancel()
             say(L("Offstage 已退出，正在停止命令", "Offstage is no longer running. Stopping the command"))
             for number in [SIGTERM, SIGKILL] {

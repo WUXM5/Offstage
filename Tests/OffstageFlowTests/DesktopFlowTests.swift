@@ -348,8 +348,8 @@ struct DesktopFlowTests {
             #expect(desk.windows(try await desk.rpc("bind", on: loan)) == [own.number])
             try await desk.restart()
             for (task, number) in [(task, window.number), (loan, own.number)] {
-                let status = try await desk.rpc("status", on: task)
-                #expect(status["state"] == "paused" && status["reason"] == "RESTARTED")
+                // The next command says what happened, and the credentials from before still do.
+                try await desk.rpc("windows", on: task, fails: "RESTARTED")
                 #expect(try await desk.rpc("resume", on: task)["state"] == "running")
                 await mac.pass(1)
                 #expect(desk.windows(try await desk.rpc("windows", on: task)) == [number])
@@ -386,6 +386,15 @@ struct DesktopFlowTests {
         }
     }
 
+    /// What this version leaves for a later one. A field that is added must be optional, or an update would drop every display.
+    @Test func theCopyOfAnOlderVersionCanBeRead() throws {
+        let note = #"""
+        {"names":{"s1":"Mail"},"recorder":{"lastRecording":0,"lastScreen":1,"menuBar":30,"screens":[{"agent":"F150D644-5398-42F2-B967-55A89FD95235","atBottom":false,"bar":30,"display":{"agent":false,"display":502,"isolatedTrial":false,"number":1},"emptySince":{"_value":[13417,16329292204945604352]},"full":[1920,1080],"id":"s1","leaving":false,"size":[1920,1080],"temporary":false,"windows":[]}]},"tasks":[{"active":false,"adapter":"ordinary","adopted":[],"attached":true,"borrowed":false,"children":[],"deadline":10090.9,"display":502,"executable":{"device":16777233,"inode":1152921500312490122,"modified":819329830,"url":"file:///usr/bin/true"},"existing":[],"follow":false,"generation":1,"human":false,"id":"F150D644-5398-42F2-B967-55A89FD95235","journal":{"pendingRelease":false,"session":"F150D644-5398-42F2-B967-55A89FD95235","windows":[]},"keepsMovie":false,"layout":2,"opened":820230067.410509,"owner":"secret","phase":"running","pid":900029,"process":{"micros":425950,"pid":900029,"seconds":1798537267},"returned":[],"rules":{"processes":[],"programs":[],"runs":[]},"scope":{"peer":{"_0":"file:///usr/bin/true"}},"screen":"s1","task":"peer","ttl":90,"windows":[26]}]}
+        """#
+        let state = try JSONDecoder().decode(Handover.State.self, from: Data(note.utf8))
+        #expect(state.recorder.screens.first?.display.display == 502 && state.tasks.first?.owner == "secret")
+    }
+
     /// Its browser hangs on a pipe, or its next test on an order that only the old run knew.
     @Test func aDisplayWithoutItsTaskIsFreeAfterARestart() async throws {
         try await FakeDesk.run { desk in
@@ -395,6 +404,131 @@ struct DesktopFlowTests {
             try await desk.restart()
             #expect(desk.recorder.parkedDisplays == [kept["screen"]?.text])
             #expect(try await desk.until(15) { try await desk.rpc("list")["pixels"] == 0 })
+        }
+    }
+
+    /// The app asks whether to save, and the user moves it to their screen to answer.
+    @Test func aTaskThatNeedsThePersonStillDoesAfterARestart() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "unsaved"].merging(area) { a, _ in a })
+            let (app, window) = try desk.peer(task, tool)
+            try await desk.attach(task, app, window)
+            try await desk.rpc("close", on: task, fails: "CLEANUP_PENDING")
+            try await desk.restart()
+            let status = try await desk.rpc("status", on: task)
+            #expect(status["state"] == "attention" && status["reason"] == "STILL_RUNNING")
+            let item = try #require(desk.service.overview.first)
+            _ = try await mac.finish { try await desk.service.operate(.bringHere, on: item) }
+            await mac.pass(5)
+            #expect(try !desk.area(task).intersects(window.drawn))
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// Nobody can say any more what was held down.
+    @Test func aCrashWithAKeyDownIsNotForgotten() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "held"].merging(area) { a, _ in a })
+            let (app, window) = try desk.peer(task, tool)
+            try await desk.attach(task, app, window)
+            let session = try #require(desk.service.sessions.values.first)
+            session.journal.pendingRelease = true
+            try desk.service.store.save(session.journal)
+            try await desk.restart()
+            let status = try await desk.rpc("status", on: task)
+            #expect(status["state"] == "attention" && status["reason"] == "RELEASE_UNKNOWN")
+            mac.quit(app)
+            try await desk.restart()
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// A video has no end after a crash. The task is told once and can record again.
+    @Test func aVideoThatACrashCutOffIsReported() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "movie"].merging(area) { a, _ in a })
+            let (app, window) = try desk.peer(task, tool)
+            try await desk.attach(task, app, window)
+            let session = try #require(desk.service.sessions.values.first), movie = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+            defer { try? FileManager.default.removeItem(at: movie) }
+            try Data([1]).write(to: movie)
+            session.movieFile = movie
+            session.journal.recording = movie.path
+            try desk.service.store.save(session.journal)
+            #expect(desk.service.recording)
+            try await desk.restart()
+            try await desk.rpc("resume", on: task)
+            try await desk.rpc("stop-recording", on: task, fails: "RECORDING_FAILED")
+            let next = try #require(desk.service.sessions.values.first)
+            #expect(next.movieFile == nil && next.journal.recording == nil && !desk.service.recording)
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// Offstage ended before it could pass on that it had moved the window. That is on disk.
+    @Test func aWindowMovedInTheLastMomentStillGoesHome() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 120, y: 90, width: 600, height: 400)
+            let own = mac.open(mac.launch(tool), home)
+            let loan = try await desk.rpc("open", ["task": "borrowed", "window": .int(own.number)]), before = desk.state()
+            try await desk.rpc("bind", on: loan)
+            #expect(own.drawn != home)
+            try await desk.restart(from: before)
+            #expect(try await desk.rpc("close", on: loan)["closed"] == true)
+            await mac.pass(1)
+            #expect(own.drawn == home)
+        }
+    }
+
+    /// What was sent through another channel can still be under way.
+    @Test func anActionElsewhereStaysOpenAfterARestart() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "elsewhere"].merging(area) { a, _ in a })
+            let (app, window) = try desk.peer(task, tool), target = try await desk.attach(task, app, window)
+            let action = try await desk.rpc("begin-action", on: task, ["target": target])
+            try await desk.restart()
+            try await desk.rpc("resume", on: task, fails: "CONTROL_REVOKED")
+            try await desk.rpc("end-action", on: task, ["id": action["receipt"]?.fields?["id"] ?? .null])
+            #expect(try await desk.rpc("resume", on: task)["state"] == "running")
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// Its app has quit, and it was about to give back the display.
+    @Test func aTaskThatWasEndingIsOverAfterARestart() async throws {
+        try await FakeDesk.run { desk in
+            _ = try await desk.rpc("open", ["task": "ending"].merging(area) { a, _ in a })
+            try #require(desk.service.sessions.values.first).vacated = true
+            try await desk.restart()
+            #expect(try await desk.rpc("list")["sessions"]?.items?.isEmpty == true)
+            #expect(desk.recorder.parkedDisplays.count == 1)
+            #expect(try await desk.until(15) { try await desk.rpc("list")["pixels"] == 0 })
+        }
+    }
+
+    /// The process with the displays ended. The next window of the command would open on the user's screen.
+    @Test func aRunEndsWithItsDisplay() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            desk.recorder.spareLife = .seconds(600)
+            let run = try await desk.rpc("open", ["task": "tests", "run": true]), command = mac.launch(tool)
+            _ = try await desk.rpc("attach", on: run, ["pid": .int(command.pid)])
+            mac.loseDisplays()
+            desk.recorder.displaysLost()
+            desk.service.displaysLost()
+            await mac.pass(15)
+            #expect(try await desk.rpc("status", on: run)["state"] == "closed")
+            mac.quit(command)
+            #expect(try await desk.rpc("list")["pixels"] == 0)
+            #expect(desk.recorder.parkedDisplays.isEmpty)
+            desk.recorder.spareLife = .zero
         }
     }
 
@@ -893,6 +1027,22 @@ struct DesktopFlowTests {
         }
     }
 
+    /// Each counts those before it. Asked for together, all of them would see an empty Mac.
+    @Test func displaysAskedForTogetherConnectOneByOne() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            mac.colorTime = 0.17
+            let made = try await mac.finish {
+                let all = (0..<4).map { _ in Task { try? await desk.recorder.createScreen(width: 1920, height: 1080).id } }
+                var made: [String] = []
+                for one in all { if let id = await one.value { made.append(id) } }
+                return made
+            }
+            #expect(made.count == 2 && mac.connections == 2)
+            for id in made { try await mac.finish { try await desk.recorder.removeScreen(id) } }
+        }
+    }
+
     @Test(arguments: [true, false]) func oldDisplaysAreClearedWithPermissionOnly(allowed: Bool) async throws {
         try await FakeDesk.run { desk in
             let mac = desk.mac
@@ -1163,9 +1313,11 @@ private final class FakeDesk {
         }
     }
 
+    func state(_ names: [String: String] = [:]) -> Handover.State { Handover(recorder: recorder, service: service) { names }.state }
+
     /// Offstage ends without a word, and opens again. Its displays stay connected.
-    func restart(names: [String: String] = [:]) async throws {
-        let note = try JSONEncoder().encode(Handover(recorder: recorder, service: service) { names }.state)
+    func restart(names: [String: String] = [:], from state: Handover.State? = nil) async throws {
+        let note = try JSONEncoder().encode(state ?? self.state(names))
         service.sessions = [:]
         await mac.pass(1)
         recorder = Recorder()

@@ -100,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let model = AppModel.shared, recorder = model.recorder, desktops = model.desktops
             if AppUpdater.shared.relaunching {
                 // 屏和任务留给更新后的 Offstage
+                model.restarting = true
                 Task {
                     await desktops.pauseForRestart()
                     await recorder.finishRecordings()

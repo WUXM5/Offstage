@@ -356,6 +356,11 @@ public enum Windows {
         }
     }
 
+    /// 窗口服务器还认得它，不管它的应用这时答不答话。
+    static func exists(_ id: Int) -> Bool {
+        (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [Any])?.isEmpty == false
+    }
+
     /// 找到恰好一个窗口；没有或不止一个都报错（不止一个时列出候选，不替调用的人猜）。
     public static func find(_ q: WindowQuery) throws -> AXUIElement {
         if let id = q.id {

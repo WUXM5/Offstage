@@ -161,7 +161,7 @@ Offstage does not limit the number of displays, but macOS can only keep up with 
 
 The default lease is 90 seconds. Send `heartbeat` during waits. When it runs out, input pauses and `status` reports `HEARTBEAT_EXPIRED`. The app stays open for another 10 minutes. Run `resume` and read `windows` to continue. After that Offstage closes the app.
 
-Displays, windows and apps stay when Offstage crashes or is updated, and it is back in a few seconds. `offstage run` goes on by itself. Any other task pauses with the reason `RESTARTED`. Run `resume` and read `windows` again, because targets and pictures from before no longer count. A strict browser task and a reservation end with the old Offstage.
+Displays, windows and apps stay when Offstage crashes or is updated, and it is back in a few seconds. `offstage run` goes on by itself. Any other task pauses, and its next command fails with `RESTARTED`. Send the `end-action` of an open `begin-action`, run `resume` and read `windows` again, because targets and pictures from before no longer count. A video ends there too. After an update `stop-recording` still returns it, after a crash it fails with `RECORDING_FAILED`. A strict browser task and a reservation end with the old Offstage.
 
 After `close` the display stays connected for 10 minutes, unless the user chose otherwise, and the next task takes it. So close each task when it ends. Each time another display connects, the user's whole Mac stalls for a moment, usually a quarter of a second and sometimes a full one.
 

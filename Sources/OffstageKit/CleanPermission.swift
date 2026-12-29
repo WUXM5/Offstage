@@ -34,12 +34,11 @@ public enum CleanPermission {
         try install(Data(text(user).utf8), at: rule(user), mode: 0o440) { run("/usr/sbin/visudo", "-cqf", $0) }
     }
 
-    /// As root. Takes the permission back from every user.
-    public static func revoke() throws {
-        for name in try FileManager.default.contentsOfDirectory(atPath: "/etc/sudoers.d") where name.hasPrefix("offstage_clean_") {
-            try FileManager.default.removeItem(atPath: "/etc/sudoers.d/" + name)
-        }
-        if access(tool, F_OK) == 0 { try FileManager.default.removeItem(atPath: tool) }
+    /// As root. The tool goes with the last rule.
+    public static func revoke(from user: uid_t) throws {
+        if access(rule(user), F_OK) == 0 { try FileManager.default.removeItem(atPath: rule(user)) }
+        let left = try FileManager.default.contentsOfDirectory(atPath: "/etc/sudoers.d").contains { $0.hasPrefix("offstage_clean_") }
+        if !left, access(tool, F_OK) == 0 { try FileManager.default.removeItem(atPath: tool) }
     }
 
     private static var failed: OffstageError { OffstageError(L("没能设好自动清理", "Could not set up automatic clearing")) }
