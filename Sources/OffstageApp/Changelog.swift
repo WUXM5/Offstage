@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.10.7", month: 12, day: 30, items: [
+            .init(title: L("快被 macOS 注销时会提醒", "A warning before macOS logs you out"),
+                  detail: L("Mac 连着跑几十万次应用后，macOS 可能突然退出登录，没保存的内容会丢。现在离得还远就会提醒你重启，太近了就先不接新任务。",
+                            "After a few hundred thousand app launches, macOS can suddenly log you out, and unsaved work is lost. Offstage now asks you to restart long before that, and starts no new tasks when it gets close.")),
+            .init(title: L("Mac 很忙时也更稳", "Steadier on a busy Mac"),
+                  detail: L("上一版没修干净的注销问题补上了。Offstage 意外退出后没能重新打开时，会再试几次，虚拟屏一直留着。",
+                            "The last version didn't fully fix those logouts when the Mac was busy. This one does its part. And if Offstage can't reopen after it quits unexpectedly, it keeps trying while your virtual displays stay.")),
+            .init(title: L("更多应用留在虚拟屏上", "More apps stay on the virtual display"),
+                  detail: L("Agent 跑命令时打开的系统应用、Chrome 和网页小程序，不会再跑到你的屏上抢键盘。几秒就结束的命令也不再弹提示。",
+                            "System apps, Chrome and web apps that an agent's command opens no longer show up on your screen or take the keyboard. Commands that end right away no longer show a notification.")),
+        ]),
         ReleaseNote(version: "0.10.6", month: 12, day: 29, items: [
             .init(title: L("更新时任务不用停", "Tasks keep going through updates"),
                   detail: L("从下一次更新起，虚拟屏和上面的窗口都会留着，几秒后 Agent 接着做。Offstage 意外退出时也一样，会自己重新打开。",

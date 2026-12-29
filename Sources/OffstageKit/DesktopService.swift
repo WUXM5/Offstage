@@ -12,7 +12,8 @@ package final class DesktopService {
     let store: DesktopStore
     let focus = FocusGuard()
     /// The peer of a session whose display is still being connected.
-    var expected: FocusRules.Program?
+    /// The rules of a task that is about to open.
+    var expected = FocusRules()
     var sessions: [UUID: DesktopSession] = [:]
     var reservations: [UUID: DesktopReservation] = [:]
     var held: [pid_t: HeldApp] = [:]
@@ -260,6 +261,7 @@ package final class DesktopService {
     private func tick() {
         Task { @MainActor in await self.syncFocus() }
         recorder.updateSpare()
+        recorder.readPorts()
         if !holding && recorder.pending == 0 && recorder.parkedTooLong && !DesktopIdle.recentInput {
             Task { @MainActor in try? await self.recorder.releaseParked() }
         }
@@ -412,6 +414,7 @@ package final class DesktopService {
                         try command.validate(now: Date().timeIntervalSince1970)
                         try item.authorize(command)
                         guard !openIDs.contains(command.request) else { throw DesktopError("ALREADY_OPENED") }
+                        try requirePorts()
                         let child = try acquire(command, from: item)
                         openIDs.insert(command.request)
                         response.credential = child.owner
@@ -476,6 +479,11 @@ package final class DesktopService {
         guard try cmd.args.flag("ifIdle"), !displayStays else { return }
         guard !holding && recorder.pending == 0 else { throw DesktopError("OCCUPIED") }
         guard !DesktopIdle.recentInput else { throw DesktopError("USER_ACTIVE") }
+    }
+
+    /// Every program that starts can cost WindowServer a port. Tasks that are open go on.
+    private func requirePorts() throws {
+        guard recorder.ports < ServerPorts.full else { throw DesktopError("RESTART_NEEDED") }
     }
 
     private func open(_ cmd: DesktopRequest) async throws -> DesktopSession {
@@ -600,6 +608,7 @@ package final class DesktopService {
             onChange?()
             return s
         }
+        try requirePorts()
         let stays = loan != nil || recorder.hasSpare(width: width, height: height)
         try requireIdleIfRequested(cmd, displayStays: stays)
         connecting = true
@@ -612,11 +621,17 @@ package final class DesktopService {
         defer { allocating = false }
         // Fill the list first. The calls compete with every app that is
         // adapting to a new display.
-        if case .peer(let url) = scope, reserved.isEmpty {
-            expected = .init(path: url.path, since: opened.timeIntervalSince1970)
+        // The guard also has to run before the task shows. A program that registers while the menu bar icon changes costs
+        // WindowServer a port for good (26.6.2), and each command of `offstage run` starts a guard.
+        if reserved.isEmpty {
+            switch scope {
+            case .peer(let url): expected.programs = [.init(path: url.path, since: opened.timeIntervalSince1970)]
+            case .run: (expected.runs, expected.since) = ([id.uuidString], opened.timeIntervalSince1970)
+            default: break
+            }
             await syncFocus()
         }
-        defer { expected = nil }
+        defer { expected = FocusRules() }
         let before = DesktopTransition()
         let screen = try await recorder.reserveDesktop(id, loan: loan, width: width, height: height)
         lastTransition = before.measure("reserve")
@@ -628,7 +643,7 @@ package final class DesktopService {
             s.adapter = adapter
             if run {
                 s.active = try args.flag("active")
-                s.rules.runs = [id.uuidString]
+                (s.rules.runs, s.rules.since) = ([id.uuidString], opened.timeIntervalSince1970)
                 s.rules.programs = Set(named.map { .init(path: $0, since: opened.timeIntervalSince1970) })
             }
             s.transition = lastTransition

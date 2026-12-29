@@ -8,7 +8,7 @@ enum RunCLI {
     offstage run [--task 名称] [-s laptop|宽x高 | --screen 空闲屏] [--active] [--app /路径/App.app]… [--] 命令 [参数…]
       运行命令。命令和它启动的应用（包括用 open 启动的、反复重启的）窗口都开在虚拟屏上，到不了前台，也拿不到键盘。
       不用知道应用在哪，不用改测试。输出和退出码是命令自己的，Offstage 的提示写到标准错误。
-      命令用 open 启动系统自带应用、Google Chrome 或 ego lite 时，加 --app 写上它。直接运行二进制不用写。
+      命令用 open 启动的应用如果还是开在了用户的屏上，加 --app 写上它。
       测试要查应用是不是在前台时加 --active，应用会以为自己在前台，用户的前台和键盘不变。
       命令里可以用 offstage desktop 操作它自己开的窗口，和命令共用这块屏，见 offstage desktop help。
       没写 -s 和 --screen 时先用空闲的屏，没有再新开。-s 有 laptop、1920x1080、2560x1440 三档，自定义的大小现成的放得下时不会运行，会说明该用哪一档。命令结束后，它留下没关的应用会退出。
@@ -18,7 +18,7 @@ enum RunCLI {
     offstage run [--task NAME] [-s laptop|WxH | --screen FREE_DISPLAY] [--active] [--app /path/App.app]… [--] COMMAND [ARGUMENTS…]
       Run a command. Every window it opens goes to a virtual display, including apps it starts with open or restarts.
       They cannot take the front or the keyboard. You need no app path and no change to the tests.
-      Add --app when the command uses open to start an app that ships with macOS, Google Chrome or ego lite. Running the binary needs nothing.
+      Add --app when an app that the command starts with open still shows up on the user's screen.
       Add --active for tests that check whether the app is in front. The app takes itself for the active one, and the user keeps the front.
       The command can use offstage desktop on the windows it opened. They share this display. See offstage desktop help.
       Output and exit code are the command's own. Offstage writes its notes to standard error.

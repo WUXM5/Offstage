@@ -153,7 +153,7 @@ final class AppScenes: ObservableObject {
                                 recording: mine != nil || model.tasks.contains(where: \.recording),
                                 running: model.showDemo || model.tasks.contains { $0.phase == "running" },
                                 tasks: model.tasks.count + (model.showDemo ? 1 : 0),
-                                warn: !(model.axOK && model.screenOK) || model.tasks.contains { $0.phase == "attention" })
+                                warn: !(model.axOK && model.screenOK) || model.tasks.contains { $0.phase == "attention" } || model.portsHigh)
     }
 }
 

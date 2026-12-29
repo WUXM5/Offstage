@@ -44,7 +44,7 @@ offstage run --task "Settings tests" -- ./scripts/e2e.sh --headed
 Put `offstage run` in front of the command you would run anyway. Every window that the command or anything it starts opens goes to a virtual display, and none of them can take the user's front or keyboard. That holds for test runners, scripts that build an app and open it, `open`, several apps at once, and an app started again and again. You don't need the path of the binary, and the test needs no change. Output, input and exit code stay the command's own.
 
 - Apps the command leaves open are quit when it ends, and named on stderr. To keep an app open and look at it, use a session.
-- `--app /path/App.app`, once per app, is needed when the command uses `open` to start an app that hides its environment. Those are the apps that come with macOS, Google Chrome and ego lite. Started directly by their binary they need nothing.
+- Some apps hide their environment: those that come with macOS, Google Chrome and the apps it makes for websites, and ego lite. Offstage also recognizes them when the command starts them with `open`. If a window of one still opens on the user's screen, add `--app /path/App.app`, once per app.
 - `offstage run --active …` tells the app in front on the display that it is active, for tests that check `isActive`, `isKeyWindow` or the focus. The user keeps the front and the keyboard. It takes up to a second after the window appears, so let the test wait for the state.
 - Inside the command, `offstage desktop open` works on what the command started: `--window ID` with `bind`, `--executable` with `attach`, or `--app` with `launch`. The task shares the display of the run, so leave out the size. That way one `offstage run` covers a whole suite that also clicks and captures. `close` leaves the app to the command.
 - Exit code 125 means Offstage did not run the command, 127 that it was not found.
@@ -182,6 +182,7 @@ If a window hides and returns, its old `target` is dead. Read `windows` again. A
 | `SESSION_NOT_FOUND` | The session ended. Check `recovery`, then open a new one |
 | `DISPLAY_CHANGED` | The task's display is gone. Close the session and open a new one |
 | `DISPLAY_OVERLOAD` | One more display would be too much for macOS. The error lists the displays and which are free. Take a free one, or close a task you are done with and use its display. Do not disconnect displays to make room, since every change adds work, and do not retry in a loop. If it keeps coming back, ask the user to click **Clear** in the Offstage panel, or run `offstage screen clean`, which says how to clear the displays macOS still remembers. The user can also let Offstage clear them by itself from then on. With a monitor on HDMI, disconnecting every virtual display and unplugging the monitor for 10 seconds also helps |
+| `RESTART_NEEDED` | macOS is close to logging the user out without warning, because its window server ran out of ports. No new task starts. Do not retry. Ask the user to restart the Mac. Logging out does not help. Tasks that are already open go on |
 | `USE_PRESET` | No display was connected. Use the size named in the error |
 | `DISPLAY_BUDGET` | macOS did not connect another display. Close the ones you no longer need, then retry |
 | `UNSAFE_DIALOG` | A borrowed app opened a dialog on the user's screen. Ask the user to answer it, then `resume` |

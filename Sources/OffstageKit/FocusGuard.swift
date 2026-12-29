@@ -17,6 +17,8 @@ struct FocusRules: Codable, Equatable {
     var programs = Set<Program>()
     /// Session ids of `offstage run`.
     var runs = Set<String>()
+    /// When the first of them began. What launchd started earlier is not asked about.
+    var since: TimeInterval?
     var isEmpty: Bool { processes.isEmpty && programs.isEmpty && runs.isEmpty }
 
     /// Helpers inherit the restriction from the process that spawned them.
@@ -32,6 +34,7 @@ struct FocusRules: Codable, Equatable {
             let size = Int32(MemoryLayout<proc_bsdinfo>.size)
             guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
                   let parent = pid_t(exactly: info.pbi_ppid) else { return false }
+            if parent == 1, !runs.isEmpty, let since, birth.started >= since, let mark = RunMark.ofOpened(pid, birth), runs.contains(mark) { return true }
             pid = parent
         }
         return false
@@ -434,13 +437,13 @@ extension DesktopService {
     /// windows must keep working. It is in `held`, which lets go when the user turns to it. A task that needs attention
     /// is waiting for a person to act in the app itself.
     var focusRules: FocusRules {
-        var rules = FocusRules()
-        if let expected { rules.programs.insert(expected) }
+        var rules = expected
         for (pid, item) in held { rules.processes[pid] = item.birth }
         for s in sessions.values where s.endedAt == nil && !s.vacated && s.gate.phase != .attention {
             guard s.owned else { continue }
             if case .run = s.scope {
                 rules.runs.formUnion(s.rules.runs)
+                rules.since = [rules.since, s.rules.since].compactMap(\.self).min()
                 rules.programs.formUnion(s.rules.programs)
                 for (pid, birth) in s.rules.processes {
                     if ProcessBirth(pid) == birth { rules.processes[pid] = birth } else { s.rules.processes[pid] = nil }
@@ -455,6 +458,6 @@ extension DesktopService {
 
     func syncFocus() async {
         await focus.apply(focusRules)
-        if expected == nil && held.isEmpty && reservations.isEmpty && !sessions.values.contains(where: { $0.endedAt == nil }) { focus.stop() }
+        if expected.isEmpty && held.isEmpty && reservations.isEmpty && !sessions.values.contains(where: { $0.endedAt == nil }) { focus.stop() }
     }
 }

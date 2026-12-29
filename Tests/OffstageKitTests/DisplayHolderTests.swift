@@ -11,7 +11,7 @@ import Testing
         private var count = 0
         var reopened: Int { lock.withLock { count } }
 
-        init(crashWait: Double = 3) throws {
+        init(crashWaits: [Double] = [3]) throws {
             var pair: [Int32] = [-1, -1]
             guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw OffstageError("socketpair") }
             app = try Self.run()
@@ -21,7 +21,7 @@ import Testing
             nonisolated(unsafe) var next: UInt32 = 40
             let maker = DisplayHolder.Maker { _ in next += 1; return (next, NSObject()) } apply: { _, sizes, _ in !sizes.isEmpty }
             Thread.detachNewThread { [self] in
-                DisplayHolder.serve(end, owner: owner, path: path, maker: maker, crashWait: crashWait) { lock.withLock { count += 1 } }
+                DisplayHolder.serve(end, owner: owner, path: path, maker: maker, crashWaits: crashWaits) { _ in lock.withLock { count += 1 } }
                 done.signal()
             }
         }
@@ -132,10 +132,23 @@ import Testing
     }
 
     @Test func theDisplaysDoNotStayWhenNobodyComes() throws {
-        let trial = try Trial(crashWait: 0.5)
+        let trial = try Trial(crashWaits: [0.2, 0.3])
         _ = try trial.ask(.make(Self.spec))
         trial.end(SIGSEGV)
         #expect(trial.ended(within: 3))
-        #expect(!trial.waiting && trial.reopened == 1)
+        #expect(!trial.waiting && trial.reopened == 2)
+    }
+
+    /// macOS can fail to open an app that crashed a moment ago.
+    @Test func itIsOpenedAgainUntilItComes() throws {
+        let trial = try Trial(crashWaits: [0.2, 0.2, 5]), id = try #require(try trial.ask(.make(Self.spec)).display)
+        trial.end(SIGSEGV)
+        for _ in 0..<60 where trial.reopened < 3 { usleep(50_000) }
+        #expect(trial.waiting)
+        let next = try #require(trial.next())
+        #expect(try trial.ask(.hello, on: next).displays == [id])
+        #expect(trial.reopened == 3)
+        close(next)
+        #expect(trial.ended(within: 5))
     }
 }

@@ -122,7 +122,17 @@ final class AgentActivity {
         for item in ready where new.contains(item.id) {
             if model.showDemo { endExample() }
             model.lastTask = nil
-            if model.bannerEnabled { show(item) }
+            if item.command { showLater(item.id) } else if model.bannerEnabled { show(item) }
+        }
+    }
+
+    /// A panel that is made while a program starts costs WindowServer a port for good (26.6.2), and a command starts its first one
+    /// right away. Nobody can read about one that is over in a moment either.
+    private func showLater(_ id: String) {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let model = self?.model, model.bannerEnabled, let task = model.tasks.first(where: { $0.id == id && $0.phase == "running" }) else { return }
+            self?.show(task)
         }
     }
 

@@ -55,6 +55,7 @@ struct MenuView: View {
 
     @ViewBuilder private var content: some View {
         let picked = !m.selected.isEmpty
+        PortNotice()
         DisplayNotice()
         if let notice = m.notice { Failure(text: notice) }
         if let update {
@@ -91,6 +92,7 @@ struct MenuView: View {
         update = AppUpdater.shared.readyVersion
         m.refreshPermissions()
         m.loadRecents()
+        m.recorder.readPorts()
         await OldDisplays.shared.refresh()
         await m.refreshTargets()
     }

@@ -1,0 +1,30 @@
+import Foundation
+
+/// What launchd knows about a process it started, such as an app that was opened with `open`. Each question takes about 5 ms.
+enum Launchd {
+    /// Nil once the process is gone and macOS has cleaned up after it.
+    static func label(_ pid: pid_t) -> String? { label(pid, in: ask(["list"])) }
+    static func label(_ pid: pid_t, in list: String) -> String? {
+        list.split(separator: "\n").first { $0.hasPrefix("\(pid)\t") }?.split(separator: "\t").last.map(String.init)
+    }
+
+    /// A variable the process was started with.
+    static func variable(_ name: String, of label: String) -> String? { variable(name, in: ask(["print", "gui/\(getuid())/\(label)"])) }
+    static func variable(_ name: String, in job: String) -> String? {
+        let start = name + " => "
+        return job.split(separator: "\n").lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { $0.hasPrefix(start) }
+            .map { String($0.dropFirst(start.count)) }
+    }
+
+    private static func ask(_ arguments: [String]) -> String {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return "" }
+        // Not `waitUntilExit`, which runs whatever else waits for this thread.
+        return String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    }
+}

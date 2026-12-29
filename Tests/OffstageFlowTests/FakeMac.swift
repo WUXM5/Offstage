@@ -41,6 +41,8 @@ final class FakeMac: Mac, @unchecked Sendable {
         fileprivate(set) var questions = 0
         /// When it registered as an app. A process has its number before that.
         fileprivate(set) var registered: TimeInterval?
+        /// How long it takes from there through `NSApplication.init`. Nil without AppKit.
+        fileprivate(set) var initializes: TimeInterval?
 
         init(_ pid: pid_t, _ file: URL, _ mac: FakeMac, parent: pid_t) {
             // The kernel counts in microseconds. Never round to a time before the task was opened.
@@ -207,11 +209,14 @@ final class FakeMac: Mac, @unchecked Sendable {
 
     var apps: [NSRunningApplication] { running.filter { $0.registered != nil } }
     func app(_ pid: pid_t) -> NSRunningApplication? { running.first { $0.pid == pid && $0.registered != nil } }
-    @MainActor var focusTool: URL? { nil }
+    /// Called when Offstage is about to start the guard.
+    @MainActor var guardStarts: (() -> Void)?
+    @MainActor var focusTool: URL? { guardStarts?(); return nil }
 
-    @MainActor func launch(_ file: String, by parent: App? = nil, pid: pid_t? = nil, registersAfter delay: TimeInterval = 0) -> App {
+    @MainActor func launch(_ file: String, by parent: App? = nil, pid: pid_t? = nil, registersAfter delay: TimeInterval = 0, initializes: TimeInterval? = 0.012) -> App {
         if pid == nil { Self.lastPID += 1 }
         let app = App(pid ?? Self.lastPID, URL(fileURLWithPath: file), self, parent: parent?.pid ?? 1)
+        app.initializes = initializes
         running.append(app)
         func register() {
             app.registered = uptime
@@ -310,8 +315,8 @@ final class FakeMac: Mac, @unchecked Sendable {
         return describe(stack.filter { numbers.contains($0.number) })
     }
     func spaces(_ mask: Int32, of window: Int) -> [Int]? { stack.contains { $0.number == window } ? [1] : [] }
-    /// Ports that WindowServer keeps although the process quits: one for each that is assigned right after it registers.
-    /// 5 ms later is fine, also under load (26.6.2, 27.2). Where its windows open is not modeled, that is up to the test.
+    /// Ports that WindowServer keeps although the process quits: one for each that is assigned before it is through with
+    /// `NSApplication.init` (26.6.2). Where its windows open is not modeled, that is up to the test.
     private(set) var keptPorts = Set<pid_t>()
     /// When each process was first assigned to a display, counted from its launch.
     private(set) var assigned: [pid_t: TimeInterval] = [:]
@@ -319,14 +324,20 @@ final class FakeMac: Mac, @unchecked Sendable {
     private func assign(_ pid: pid_t, at time: TimeInterval) {
         guard let app = running.first(where: { $0.pid == pid }), let registered = app.registered else { return }
         let age = time - registered
-        if age < 0.005 { keptPorts.insert(pid) }
+        if let needs = app.initializes, time < registered + needs { keptPorts.insert(pid) }
         if assigned[pid] == nil { assigned[pid] = age }
     }
     /// Those on another thread. They go on while the main thread waits for an app.
     private var assignments: [(pid: pid_t, at: TimeInterval)] = []
-    func assign(_ pid: pid_t, to display: CGDirectDisplayID, after seconds: TimeInterval) {
-        assignments.append((pid, uptime + seconds))
-        after(seconds) { self.assign(until: self.uptime) }
+    func assignable(_ pid: pid_t) -> Bool {
+        guard let app = running.first(where: { $0.pid == pid }), let registered = app.registered, let needs = app.initializes else { return false }
+        return uptime >= registered + needs
+    }
+    func assignSoon(_ pid: pid_t, to display: CGDirectDisplayID) {
+        guard let app = running.first(where: { $0.pid == pid }) else { return }
+        let end = uptime + 1, ready = app.registered.flatMap { registered in app.initializes.map { registered + $0 } } ?? end
+        assignments.append((pid, min(end, max(uptime, ready))))
+        after(assignments.last!.at - uptime) { self.assign(until: self.uptime) }
     }
     private func assign(until time: TimeInterval) {
         for item in assignments where item.at <= time { assign(item.pid, at: item.at) }
@@ -456,6 +467,8 @@ final class FakeMac: Mac, @unchecked Sendable {
     var colorTime = 0.001
     var old = 0, mayClear = false
     func displayRound() async -> DisplayLoad.Round { .init(displays: screens.count, seconds: Double(screens.count) * colorTime * (1 + 0.2 * Double(old))) }
+    var ports = 1_000
+    func serverPorts() async -> Int? { ports }
     func oldDisplays() async -> Int? { mayClear ? old : nil }
     func clearOldDisplays() async -> Bool { old = 0; return true }
     /// Each display touches the one before it at a corner, as `DisplayLayout` places them.

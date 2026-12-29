@@ -155,3 +155,25 @@ struct DisplayNotice: View {
             : L("macOS 还记着 \(old.count) 块撤掉的虚拟屏。清掉不影响在用的屏。", "macOS still remembers \(old.count) displays that are gone. Clearing them does not touch the ones in use.")
     }
 }
+
+/// 窗口服务攒的端口快满了（见 ServerPorts）。只有重启能清零，重启由用户自己来
+struct PortNotice: View {
+    @EnvironmentObject private var m: AppModel
+
+    var body: some View {
+        if m.portsHigh {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 12))
+                Text(m.portsFull ? L("请重启 Mac。为免你突然被注销，先不接新任务。", "Restart your Mac. No new tasks until then, or macOS could log you out.")
+                    : L("找时间重启 Mac，不然可能突然被注销。", "Restart your Mac when you can, or macOS could log you out."))
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                if !m.portsFull { Key(symbol: "xmark", kind: .small, label: L("以后再说", "Not now"), id: "ports.later") { m.laterForPorts() } }
+            }
+            .font(.system(size: 12)).foregroundStyle(Theme.amber)
+            .padding(.leading, 16).padding(.trailing, 10).padding(.vertical, 9).background(Theme.amberTint)
+            .help(L("macOS 的窗口服务攒了 \(m.ports) 个收不回的端口，约 30 万个时会突然注销，没保存的内容会丢。注销清不掉，只有重启可以。",
+                    "WindowServer has kept \(m.ports) ports. At about 300,000 macOS logs you out without warning, and unsaved work is lost. Logging out does not clear them. Only a restart does."))
+            .accessibilityElement(children: .contain).accessibilityIdentifier(m.portsFull ? "ports.full" : "ports.many")
+        }
+    }
+}

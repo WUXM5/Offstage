@@ -175,17 +175,20 @@ extension DesktopSession {
     /// New windows of this process open on the task's display from the start.
     /// WindowServer ignores a process that has not connected yet, so repeat it
     /// for a while.
-    /// In the first milliseconds after a process registers, WindowServer answers by keeping one of its ports for good, also
-    /// after it quit. A night of tests left 305,832 of them, and macOS ended the login session (26.7.1, 0.10.4). On 26.6.2 and 27.2
-    /// a call 1 ms later leaves none, and one within 60 ms is still ahead of the first window.
+    /// Until the process is through with `NSApplication.init`, WindowServer answers by keeping one of its ports for good, also
+    /// after it quit. A night of tests left 305,832 of them, and macOS ended the login session (26.7.1, 0.10.4). Any fixed time is too
+    /// short on a busy Mac (0.10.6). The last thing `init` does is to start a thread with a name of its own, and the first window needs
+    /// three times as much work again (26.6.2).
     func confine(_ pid: pid_t) {
         let now = mac.uptime
         guard let since = confined[pid] else {
             confined[pid] = now
-            return mac.assign(pid, to: display, after: 0.03)
+            return mac.assignSoon(pid, to: display)
         }
-        if now - since >= 0.03, now - since < 5 { Windows.assign(pid, to: display) }
+        if now - since < 5, now - since >= Self.assignableWithin || mac.assignable(pid) { Windows.assign(pid, to: display) }
     }
+    /// A program without AppKit never gets that thread.
+    nonisolated static let assignableWithin: TimeInterval = 1
 
     /// The same place on the task's display as on the screen it is on.
     private func destination(for frame: CGRect) -> CGRect {

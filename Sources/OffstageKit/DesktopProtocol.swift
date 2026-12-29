@@ -144,6 +144,8 @@ package struct DesktopError: LocalizedError, Equatable {
                                     "This window is on a virtual display already. Move it back first, with offstage screen remove or in the Offstage window, and then borrow it.")
         case "NEEDS_APP": return L("这个任务是用 --executable 开的，应用要你自己启动，再用 attach 接入。要由 Offstage 启动，开任务时改用 --app。",
                                    "This task was opened with --executable, so start the app yourself and use attach. To have Offstage start it, open the task with --app.")
+        case "RESTART_NEEDED": return L("macOS 的窗口服务攒了太多收不回的端口，再多会突然注销用户，所以没有开始新任务。请让用户重启 Mac，注销没有用。",
+                                         "WindowServer has kept too many ports, and more could end the user's login session without warning, so no task was started. Ask the user to restart the Mac. Logging out does not help.")
         case "DISPLAY_OVERLOAD": return L("macOS 处理不过来，再接一块屏可能让整个桌面重启，所以没有接。先用已有的空闲屏。要恢复，在终端运行 offstage screen clean，按提示清掉旧屏的记录。有显示器接在 HDMI 口时，也可以先断开全部虚拟屏，再把它拔掉约 10 秒。",
                                           "macOS cannot keep up, and one more display could restart the whole desktop, so none was connected. Use a free one. To recover, run offstage screen clean in Terminal and clear the old displays as it says. If a monitor is on the HDMI port, you can also disconnect every virtual display and then unplug that monitor for about 10 seconds.")
         case "ISOLATION_BREACH": return L("任务应用抢到了前台或键盘，或鼠标进了虚拟屏，已暂停。", "Paused. The task's app took the front or the keyboard, or the pointer entered its display.")

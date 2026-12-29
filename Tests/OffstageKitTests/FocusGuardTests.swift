@@ -57,6 +57,49 @@ struct FocusGuardTests {
         #expect(try JSONDecoder().decode(FocusRules.self, from: JSONEncoder().encode(rules)) == rules)
     }
 
+    /// macOS hides the environment of an app that is signed this way, and `open` makes it a child of launchd. Chrome signs the apps
+    /// it makes for websites like that. This one has no window.
+    @Test func aRunIncludesAnAppThatHidesItsEnvironment() throws {
+        func run(_ tool: String, _ arguments: [String], _ environment: [String: String]? = nil) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: tool)
+            process.arguments = arguments
+            if let environment { process.environment = environment }
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            try #require(process.terminationStatus == 0)
+        }
+        let id = UUID().uuidString, name = "Hidden" + id.prefix(8), files = FileManager.default
+        let app = files.temporaryDirectory.appendingPathComponent(name + ".app"), program = app.appendingPathComponent("Contents/MacOS/" + name)
+        defer { try? files.removeItem(at: app) }
+        try files.createDirectory(at: program.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(atPath: "/bin/sleep", toPath: program.path)
+        let info: [String: Any] = ["CFBundleExecutable": name, "CFBundleIdentifier": "test." + name, "CFBundlePackageType": "APPL", "LSBackgroundOnly": true]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: app.appendingPathComponent("Contents/Info.plist"))
+        try run("/usr/bin/codesign", ["-f", "-s", "-", "-o", "runtime,restrict", app.path])
+        let since = Date().timeIntervalSince1970
+        try run("/usr/bin/open", ["-g", "-n", app.path, "--args", "20"], [RunMark.variable: id])
+        func find() -> pid_t? { RunMark.processes(FocusRules(programs: [.init(path: program.resolvingSymlinksInPath().path, since: since - 1)])).first }
+        for _ in 0..<40 where find() == nil { usleep(50_000) }
+        let pid = try #require(find())
+        defer { Darwin.kill(pid, SIGKILL) }
+        #expect(RunMark.ofOpened(pid, try #require(ProcessBirth(pid))) == (try #require(Self.hides(pid)) ? id : nil))
+        #expect(FocusRules(runs: [id], since: since).holds(pid))
+        #expect(!FocusRules(runs: ["another"], since: since).holds(pid))
+    }
+    /// Without System Integrity Protection, as in a VM for tests, macOS shows it.
+    private static func hides(_ pid: pid_t) -> Bool? { ProcessBirth(pid).map { RunMark.of(pid, $0) == nil } }
+
+    @Test func whatLaunchdSaysIsRead() {
+        let list = "PID\tStatus\tLabel\n-\t0\tcom.example.idle\n71\t0\tapplication.com.example.app.1.2\n712\t0\tcom.example.other\n"
+        #expect(Launchd.label(71, in: list) == "application.com.example.app.1.2")
+        #expect(Launchd.label(7, in: list) == nil)
+        let job = "gui/501/application.com.example.app.1.2 = {\n\tpid = 71\n\tenvironment = {\n\t\tOFFSTAGE_RUNS => no\n\t\tOFFSTAGE_RUN => 1 => 2\n\t}\n}\n"
+        #expect(Launchd.variable("OFFSTAGE_RUN", in: job) == "1 => 2")
+        #expect(Launchd.variable("OFFSTAGE", in: job) == nil)
+    }
+
     /// A number that macOS gives to another process is read again, and so is a process that just started.
     @Test func theMarkOfAProcessIsReadOnce() throws {
         let child = Process()
@@ -125,13 +168,13 @@ struct FocusGuardTests {
     @Test func theListIsFilledBeforeADisplayConnectsAndClearedBeforeItLeaves() {
         let service = DesktopService(recorder: Recorder())
         let peer = URL(fileURLWithPath: "/usr/bin/true"), opened = Date()
-        service.expected = .init(path: peer.path, since: opened.timeIntervalSince1970)
+        service.expected.programs = [.init(path: peer.path, since: opened.timeIntervalSince1970)]
         let before = service.focusRules
         #expect(!before.isEmpty)
         let s = DesktopSession(id: UUID(), name: "t", screen: "s1", display: 17, area: .zero, borrowed: false, scope: .peer(peer),
             follow: false, title: nil, existing: [], ttl: 90, opened: opened, now: 0)
         service.sessions[s.id] = s
-        service.expected = nil
+        service.expected = FocusRules()
         // No second round of calls once the display is there.
         #expect(service.focusRules == before)
         s.vacated = true

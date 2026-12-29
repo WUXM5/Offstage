@@ -104,6 +104,8 @@ public final class VirtualScreen {
             let after = Self.origins()
             let screen = CGDisplayBounds(id)
             guard before.allSatisfy({ after[$0.key] == $0.value && !Self.adjoins(screen, CGDisplayBounds($0.key)) }) else {
+                // macOS 记着这一组屏的另一种摆法，连用户主屏的分辨率也会改回去。记下来，下次换一个身份
+                Self.remember()
                 remove()
                 throw DesktopError("DISPLAY_CHANGED")
             }

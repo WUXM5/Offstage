@@ -1034,6 +1034,16 @@ public final class Recorder {
         return s
     }
 
+    /// 窗口服务攒了多少端口（见 ServerPorts）
+    public private(set) var ports = 0
+    private var portsRead = -TimeInterval.infinity
+    /// 十分钟最多读一次
+    package func readPorts() {
+        guard mac.uptime - portsRead >= 600 else { return }
+        portsRead = mac.uptime
+        Task { if let now = await mac.serverPorts(), now != ports { ports = now; onChange?() } }
+    }
+
     /// 系统配颜色快跟不上了。空屏照常留着给下一项用：多撤一块、多接一块，系统的活都只会更多
     public private(set) var strained = false
     /// 已经积压到桌面随时可能重启

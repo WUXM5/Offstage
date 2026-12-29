@@ -145,6 +145,14 @@ final class AppModel: ObservableObject {
             if turn == toastTurn { toast = nil }
         }
     }
+    /// 窗口服务攒的端口（见 ServerPorts）
+    @Published var ports = 0
+    /// 上次点「以后再说」时有多少
+    @AppStorage("ports.declined") private var portsDeclined = 0
+    var portsFull: Bool { ports >= ServerPorts.full }
+    /// 说过以后再说，就等再多 2.5 万个
+    var portsHigh: Bool { portsFull || ports >= ServerPorts.many && ports >= portsDeclined + 25_000 }
+    func laterForPorts() { portsDeclined = ports; objectWillChange.send() }
     /// 屏太多，系统忙不过来
     @Published var strained = false
     @Published var busy = false
@@ -277,6 +285,7 @@ final class AppModel: ObservableObject {
     }
 
     func startControl() {
+        recorder.readPorts()
         desktops.onChange = { [weak self] in
             guard let self else { return }
             // 用户按了暂停、接手，崩溃以后也得算数
@@ -355,6 +364,11 @@ final class AppModel: ObservableObject {
         }
         if spare != recorder.spare { spare = recorder.spare }
         if strained != recorder.strained { strained = recorder.strained }
+        if ports != recorder.ports {
+            ports = recorder.ports
+            // 重启过了
+            if portsDeclined > ports { portsDeclined = 0 }
+        }
         let b = recorder.pending > 0
         if busy != b { busy = b }
     }

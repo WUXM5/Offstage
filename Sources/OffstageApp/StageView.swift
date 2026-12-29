@@ -210,6 +210,7 @@ private struct Rail: View {
                 }
                 .onChange(of: state.current, initial: true) { if let id = state.current { reader.scrollTo(id) } }
             }
+            PortNotice().clipShape(RoundedRectangle(cornerRadius: 9)).padding(.horizontal, 14).padding(.top, 6)
             DisplayNotice(narrow: true).clipShape(RoundedRectangle(cornerRadius: 9)).padding(.horizontal, 14).padding(.top, 6)
             if let spare = m.spare { SpareRow(spare: spare, gap: Theme.rail).padding(.leading, 24).padding(.trailing, 20).padding(.top, 6) }
             Menu {

@@ -85,7 +85,10 @@ package enum DisplayHolder {
         signal(SIGPIPE, SIG_IGN)
         let owner = getppid(), app = Bundle.main.executableURL!.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         Thread.detachNewThread {
-            serve(STDIN_FILENO, owner: owner, path: socketPath, maker: .system) {
+            serve(STDIN_FILENO, owner: owner, path: socketPath, maker: .system) { crashed in
+                // While macOS still counts the crashed one as running, it opens nothing.
+                for _ in 0..<50 where Launchd.label(crashed) != nil { usleep(100_000) }
+                guard !isRunning(app.appendingPathComponent("Contents/MacOS/Offstage").path) else { return }
                 holderLog.error("Offstage crashed. Opening it again")
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
@@ -98,8 +101,15 @@ package enum DisplayHolder {
         while true { RunLoop.main.run(mode: .default, before: .distantFuture) }
     }
 
-    /// Serves one run of Offstage after the other.
-    static func serve(_ first: Int32, owner: pid_t, path: String, maker: Maker, crashWait: Double = 30, reopen: () -> Void) {
+    private static func isRunning(_ program: String) -> Bool {
+        var pids = [pid_t](repeating: 0, count: Int(max(0, proc_listallpids(nil, 0))) + 64), path = [CChar](repeating: 0, count: 4096)
+        let count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+        return pids.prefix(max(0, Int(count))).contains { proc_pidpath($0, &path, UInt32(path.count)) > 0 && String(cString: path) == program }
+    }
+
+    /// Serves one run of Offstage after the other. After a crash it is opened again, and once more after each of the waits (in seconds)
+    /// in which it did not come: macOS can fail to open an app that crashed a moment ago (26.7.1, 3 of 5 crashes).
+    static func serve(_ first: Int32, owner: pid_t, path: String, maker: Maker, crashWaits: [Double] = [3, 3, 6, 18], reopen: (pid_t) -> Void) {
         var connection = first, owner = owner, displays: [UInt32: AnyObject] = [:], note: Data?, listening = false, crash: ContinuousClock.Instant?
         defer { if listening { unlink(path) } }
         while true {
@@ -132,9 +142,13 @@ package enum DisplayHolder {
                 // right after the other must not open it again and again.
                 guard ending.crashed, crash.map({ .now - $0 > .seconds(60) }) ?? true else { return }
                 crash = .now
-                reopen()
             }
-            guard let next = accept(server, within: wait ?? crashWait) else { return }
+            var next: (Int32, pid_t)?
+            for seconds in wait.map({ [$0] }) ?? crashWaits where next == nil {
+                if wait == nil { reopen(owner) }
+                next = accept(server, within: seconds)
+            }
+            guard let next else { return }
             (connection, owner) = next
         }
     }

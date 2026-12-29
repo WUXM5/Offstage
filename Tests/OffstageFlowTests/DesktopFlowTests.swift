@@ -922,6 +922,23 @@ struct DesktopFlowTests {
         }
     }
 
+    /// On a busy Mac `NSApplication.init` takes as long as it takes. A program without AppKit is not waited for forever.
+    @Test(arguments: [0.05, 0.2, 0.6, nil]) func aProgramThatStartsSlowlyLeavesNoPortBehind(initializes: TimeInterval?) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let run = try await desk.rpc("open", ["task": "tests", "run": true])
+            let command = mac.launch(tool)
+            _ = try await desk.rpc("attach", on: run, ["pid": .int(command.pid)])
+            let program = mac.launch(tool, by: command, initializes: initializes)
+            await mac.pass(2)
+            #expect(mac.keptPorts.isEmpty)
+            let ready = initializes ?? 1
+            #expect(abs(mac.assigned[program.pid, default: 9] - ready) < 0.01)
+            for app in [program, command] { mac.quit(app) }
+            #expect(try await desk.rpc("close", on: run)["closed"] == true)
+        }
+    }
+
     /// Offstage knows the number of a program it starts before that registers as an app.
     @Test(arguments: [0.02, 0.3, 6]) func aProgramThatRegistersLateLeavesNoPortBehind(delay: TimeInterval) async throws {
         try await FakeDesk.run { desk in
@@ -950,6 +967,39 @@ struct DesktopFlowTests {
             #expect(mac.assigned[users.pid] == nil)
             mac.quit(users)
             _ = try await desk.rpc("close", on: task)
+        }
+    }
+
+    /// A program that registers while the menu bar icon changes costs WindowServer a port for good. The guard is one, and each command starts it.
+    @Test func theGuardOfACommandStartsBeforeItsTaskShows() async throws {
+        try await FakeDesk.run { desk in
+            var shown: [Int] = []
+            desk.mac.guardStarts = { shown.append(desk.service.overview.count) }
+            let run = try await desk.rpc("open", ["task": "tests", "run": true])
+            #expect(shown.first == 0)
+            #expect(try await desk.rpc("close", on: run)["closed"] == true)
+        }
+    }
+
+    /// Logging the user out would end the open tasks too. They go on, and what they open belongs to them.
+    @Test func noNewTasksWhenWindowServerHasTooManyPorts() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            mac.ports = ServerPorts.full
+            let run = try await desk.rpc("open", ["task": "tests", "run": true, "ttl": 3600])
+            await mac.pass(1)
+            #expect(desk.recorder.ports == ServerPorts.full)
+            for more: DesktopFields in [["run": true], ["executable": .string(tool)]] {
+                try await desk.rpc("open", ["task": "more"].merging(more) { a, _ in a }, fails: "RESTART_NEEDED")
+            }
+            #expect(mac.connections == 1)
+            #expect(try await desk.rpc("heartbeat", on: run)["state"] == "running")
+            // It is read again after a while.
+            mac.ports = 1_000
+            await mac.pass(601)
+            #expect(desk.recorder.ports == 1_000)
+            let next = try await desk.rpc("open", ["task": "more", "run": true])
+            for task in [next, run] { #expect(try await desk.rpc("close", on: task)["closed"] == true) }
         }
     }
 

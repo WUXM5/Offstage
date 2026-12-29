@@ -38,8 +38,10 @@ protocol Mac: Sendable {
     func descriptions(_ windows: CFArray?) -> CFArray?
     func spaces(_ mask: Int32, of window: Int) -> [Int]?
     func assign(_ pid: pid_t, to display: CGDirectDisplayID?)
-    /// Does not need the main thread, which can be waiting for a busy app.
-    func assign(_ pid: pid_t, to display: CGDirectDisplayID, after seconds: TimeInterval)
+    /// Whether the program is past the part of its start in which an assignment costs WindowServer a port. See DesktopSession.confine.
+    func assignable(_ pid: pid_t) -> Bool
+    /// As soon as it is. Does not need the main thread, which can be waiting for a busy app.
+    func assignSoon(_ pid: pid_t, to display: CGDirectDisplayID)
     func number(of window: AXUIElement) -> Int
     /// Asks from a thread of its own, and waits for as long as the app takes.
     func answers(_ pid: pid_t) async -> Bool
@@ -62,6 +64,8 @@ protocol Mac: Sendable {
     @MainActor func workspace(_ display: CGDirectDisplayID, area: CGRect) -> OffstageWorkspace?
     func displayLoad() async -> DisplayLoad.Reading
     func displayRound() async -> DisplayLoad.Round
+    /// How many ports WindowServer has. See ServerPorts.
+    func serverPorts() async -> Int?
     /// Offstage's displays that macOS remembers although they are gone. nil while Offstage may not clear them by itself.
     func oldDisplays() async -> Int?
     func clearOldDisplays() async -> Bool
@@ -245,8 +249,25 @@ struct RealMac: Mac {
     func descriptions(_ windows: CFArray?) -> CFArray? { CoreGraphics.CGWindowListCreateDescriptionFromArray(windows) }
     func spaces(_ mask: Int32, of window: Int) -> [Int]? { Windows.spaces(mask, of: window) }
     func assign(_ pid: pid_t, to display: CGDirectDisplayID?) { Windows.assignSpace(pid, of: display) }
-    func assign(_ pid: pid_t, to display: CGDirectDisplayID, after seconds: TimeInterval) {
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + seconds) { Windows.assignSpace(pid, of: display) }
+    func assignable(_ pid: pid_t) -> Bool {
+        var threads = [UInt64](repeating: 0, count: 512)
+        let size = proc_pidinfo(pid, PROC_PIDLISTTHREADS, 0, &threads, Int32(threads.count * MemoryLayout<UInt64>.stride))
+        return threads.prefix(max(0, Int(size)) / MemoryLayout<UInt64>.stride).contains { thread in
+            var info = proc_threadinfo()
+            let size = Int32(MemoryLayout<proc_threadinfo>.size)
+            guard proc_pidinfo(pid, PROC_PIDTHREADINFO, thread, &info, size) == size else { return false }
+            return withUnsafeBytes(of: &info.pth_name) { $0.starts(with: Array("com.apple.NSEventThread".utf8)) }
+        }
+    }
+    private static let assignments = DispatchQueue(label: "Offstage assignments", qos: .userInitiated)
+    func assignSoon(_ pid: pid_t, to display: CGDirectDisplayID) {
+        let end = uptime + DesktopSession.assignableWithin
+        @Sendable func look() {
+            guard kill(pid, 0) == 0 else { return }
+            if assignable(pid) || uptime >= end { return Windows.assignSpace(pid, of: display) }
+            Self.assignments.asyncAfter(deadline: .now() + 0.002, execute: look)
+        }
+        Self.assignments.async(execute: look)
     }
     func number(of window: AXUIElement) -> Int { Windows.number(of: window) }
     func answers(_ pid: pid_t) async -> Bool {
@@ -290,6 +311,7 @@ struct RealMac: Mac {
     @MainActor func workspace(_ display: CGDirectDisplayID, area: CGRect) -> OffstageWorkspace? { .current(display: display, area: area) }
     func displayLoad() async -> DisplayLoad.Reading { await DisplayLoad.read() }
     func displayRound() async -> DisplayLoad.Round { await DisplayLoad.round() }
+    func serverPorts() async -> Int? { await ServerPorts.read() }
     func oldDisplays() async -> Int? {
         guard CleanPermission.granted else { return nil }
         return await Task.detached { try? DisplayRegistry.gone().displays.count }.value
