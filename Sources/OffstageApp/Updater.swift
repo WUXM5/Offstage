@@ -55,7 +55,7 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
     /// 屏、窗口和大多数任务会留给更新后的 Offstage（见 Handover），录制和少数任务不行
     private var interrupted: Set<String> {
         let model = AppModel.shared
-        return Set(model.recorder.recordings.map(\.id) + model.recorder.finishing.map(\.path) + model.desktops.cutByUpdate.map(\.uuidString))
+        return Set(model.recorder.recordings.map(\.id) + model.recorder.finishing.map(\.path) + model.desktops.cutByUpdate)
     }
     /// 正在接撤屏时等几秒就好，不用问
     private var canRelaunch: Bool { interrupted.isEmpty && !AppModel.shared.busy }

@@ -1113,6 +1113,7 @@ public final class Recorder {
         // 应用自己开的窗口，系统贴着虚拟屏朝主屏的那条边放。虚拟屏在主屏上方时画面要贴底，窗口才落在画面里
         let above = display.bounds.maxY <= CGDisplayBounds(CGMainDisplayID()).minY
         await restoreDisplacedWindows(others)
+        guard !display.lost else { throw OffstageError(L("建虚拟显示器失败", "Could not create the virtual display")) }
         if !temporary { lastScreen += 1 }
         let stage = Stage(id: temporary ? "" : "s\(lastScreen)", display: display, bar: bar, atBottom: above, full: full, size: size, temporary: temporary)
         stage.agent = agent
@@ -1256,6 +1257,8 @@ public final class Recorder {
                         return AXUIElementCopyAttributeValue(p.window, kAXRoleAttribute as CFString, &role) == .invalidUIElement
                     }
                     await recognize(stage)
+                    // 屏已经移除、留着备用，窗口这时才认回来
+                    if stage.parked { for p in stage.placed { await restore(p) }; stage.placed = [] }
                     if count != stage.placed.count { changed = true }
                 }
                 if changed { onChange?() }

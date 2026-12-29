@@ -416,6 +416,39 @@ struct DesktopFlowTests {
         }
     }
 
+    /// Its display is removed while it is still busy, and stays as a spare. The window must not stay there unseen.
+    @Test func aBusyWindowLeavesADisplayThatWasRemoved() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 120, y: 90, width: 600, height: 400)
+            let app = mac.launch(tool), window = mac.open(app, home)
+            let screen = try await mac.finish { try await desk.recorder.createScreen(width: 1920, height: 1080) }
+            _ = try await mac.finish { try await desk.recorder.place(.window(WindowQuery(id: window.number)), on: screen.id, at: nil) }
+            app.mute = true
+            try await desk.restart()
+            desk.recorder.spareLife = .seconds(600)
+            #expect(try await mac.finish { try await desk.recorder.removeScreen(screen.id, keep: true) } == .spare)
+            #expect(window.drawn != home)
+            app.mute = false
+            await mac.pass(10)
+            #expect(window.drawn == home && desk.recorder.parkedDisplays == [screen.id])
+            desk.recorder.spareLife = .zero
+        }
+    }
+
+    /// The app started, and Offstage crashed before it knew its window. Closing the task quits it.
+    @Test func anAppLaunchedInTheLastMomentQuitsWithItsTask() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, chess = "/System/Applications/Chess.app"
+            let task = try await desk.rpc("open", ["task": "launch", "app": .string(chess)])
+            let app = mac.launch(try #require(Bundle(path: chess)?.executablePath)), session = try #require(desk.service.sessions.values.first)
+            (session.journal.launched, session.journal.birth) = (app.pid, ProcessBirth(app.pid))
+            try desk.service.store.save(session.journal)
+            try await desk.restart()
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+            #expect(app.ended)
+        }
+    }
+
     /// The app started, and Offstage crashed before its first window opened.
     @Test func anAppThatJustStartedStillBelongsToItsTask() async throws {
         try await FakeDesk.run { desk in
@@ -1100,6 +1133,23 @@ struct DesktopFlowTests {
             }
             #expect(made.count == 1 && mac.connections == 1)
             for id in made { try await mac.finish { try await desk.recorder.removeScreen(id) } }
+            desk.recorder.spareLife = .zero
+        }
+    }
+
+    /// A task and a standing display want the free one at the same moment.
+    @Test func aTaskWhoseFreeDisplayIsTakenGetsAnother() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            desk.recorder.spareLife = .seconds(600)
+            let first = try await desk.rpc("open", ["task": "first"].merging(area) { a, _ in a })
+            #expect(try await desk.rpc("close", on: first)["displayParked"] == true)
+            let made = Task { try await desk.recorder.createScreen(width: 1920, height: 1080).id }
+            let task = try await desk.rpc("open", ["task": "second"].merging(area) { a, _ in a })
+            let screen = try await mac.finish { try await made.value }
+            #expect(mac.connections == 2 && task["screen"] != .string(screen))
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+            try await mac.finish { try await desk.recorder.removeScreen(screen) }
             desk.recorder.spareLife = .zero
         }
     }

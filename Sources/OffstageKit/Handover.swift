@@ -134,7 +134,7 @@ extension DesktopSession {
         // The journal knows an app from the moment it starts.
         if let pid = saved.pid ?? journal.launched, let birth = saved.process ?? journal.birth, ProcessBirth(pid) == birth {
             process = birth
-            if saved.attached { app = mac.app(pid) }
+            if case .launch = saved.scope { app = mac.app(pid) } else if saved.attached { app = mac.app(pid) }
             if app == nil { pendingPID = pid }
         } else { (journal.pendingRelease, external) = (false, nil) }
         var phase = DesktopGate.Phase(rawValue: saved.phase) ?? .paused, reason = saved.reason

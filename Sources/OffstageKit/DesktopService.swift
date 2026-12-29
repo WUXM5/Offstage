@@ -621,8 +621,13 @@ package final class DesktopService {
         let screen: String
         do { screen = try await recorder.reserveDesktop(id, loan: loan, width: width, height: height, connects: !stays) }
         catch is Recorder.SpareTaken {
+            // The others go on while this one waits.
+            allocating = false
+            try requireIdleIfRequested(cmd, displayStays: false)
             try await recorder.makeRoom()
             defer { recorder.room.give() }
+            try await turn()
+            allocating = true
             screen = try await recorder.reserveDesktop(id, loan: loan, width: width, height: height, connects: true)
         }
         lastTransition = before.measure("reserve")
@@ -883,8 +888,9 @@ package final class DesktopService {
     }
 
     /// The tasks that an update would end, and those with a video that it would stop.
-    package var cutByUpdate: Set<UUID> {
-        Set(sessions.values.filter { $0.endsWithOffstage || $0.endedAt == nil && $0.stream?.movie != nil }.map(\.id) + reservations.values.map(\.base.id))
+    package var cutByUpdate: Set<String> {
+        let videos = sessions.values.compactMap { $0.stream?.movie == nil ? nil : $0.stream?.id }
+        return Set(videos + (sessions.values.filter(\.endsWithOffstage).map(\.id) + reservations.values.map(\.base.id)).map(\.uuidString))
     }
 
     /// Those that an update would end. The others go on afterwards.
