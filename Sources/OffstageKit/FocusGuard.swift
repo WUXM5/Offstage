@@ -338,6 +338,7 @@ package final class FocusGuard {
     private var input: FileHandle?
     private var replies: [CheckedContinuation<Bool, Never>] = []
     private var answered = false
+    private var resting: Task<Void, Never>?
     var state: String { failed ? "unavailable" : rules.isEmpty ? "off" : "active" }
 
     static var tool: URL? {
@@ -349,6 +350,7 @@ package final class FocusGuard {
 
     /// Returns once WindowServer enforces the new rules.
     func apply(_ next: FocusRules) async {
+        if !next.isEmpty { resting?.cancel(); resting = nil }
         guard next != rules || !replies.isEmpty || failed else { return }
         rules = next
         if failed {
@@ -375,8 +377,21 @@ package final class FocusGuard {
         if ready { reason = nil } else { focusLog.error("Focus guard did not confirm the rules") }
     }
 
-    /// Called when no task is left. The warden clears the list on its way out.
+    /// Called when no task is left. The warden has cleared the list by then, and holds nobody. It stays for the next task, because it is
+    /// a graphical program itself: each start costs WindowServer a port on macOS 27, and every `offstage run` would start it.
+    func rest() {
+        guard warden != nil else { return stop() }
+        guard resting == nil else { return }
+        resting = Task {
+            try? await Task.sleep(for: .seconds(600))
+            if !Task.isCancelled { stop() }
+        }
+    }
+
+    /// The warden clears the list on its way out.
     func stop() {
+        resting?.cancel()
+        resting = nil
         rules = FocusRules()
         failed = false
         reason = nil
@@ -397,7 +412,7 @@ package final class FocusGuard {
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
         process.terminationHandler = { ended in
-            Task { @MainActor in if self.warden === ended { self.fail("exited") } }
+            Task { @MainActor in if self.warden === ended { self.rules.isEmpty ? self.stop() : self.fail("exited") } }
         }
         stdout.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
@@ -471,6 +486,6 @@ extension DesktopService {
 
     func syncFocus() async {
         await focus.apply(focusRules)
-        if expected.isEmpty && held.isEmpty && reservations.isEmpty && !sessions.values.contains(where: { $0.endedAt == nil }) { focus.stop() }
+        if expected.isEmpty && held.isEmpty && reservations.isEmpty && !sessions.values.contains(where: { $0.endedAt == nil }) { focus.rest() }
     }
 }

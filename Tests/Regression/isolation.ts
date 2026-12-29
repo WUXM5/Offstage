@@ -516,7 +516,16 @@ async function focus() {
 	await task.peer.close();
 	assert(rpc("close", task.id).closed);
 	await delay(600);
-	assert.equal(wardens().length, 0);
+	// It stays for the next task and lets everyone in.
+	const resting = wardens();
+	assert.equal(resting.length, 1);
+	const anyone = await seat();
+	await delay(2600);
+	await finish(anyone);
+	const next = await openGuarded("again");
+	assert.deepEqual(wardens(), resting);
+	await next.peer.close();
+	assert(rpc("close", next.id).closed);
 
 	// Without the warden the task falls back to detection, and typing survives.
 	for (const op of ["stealPanel", "stealMenu"]) {
