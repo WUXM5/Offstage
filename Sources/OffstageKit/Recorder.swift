@@ -735,7 +735,7 @@ public final class Recorder {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard sessions.contains(where: { $0 === s }), !Task.isCancelled else { return }
             let timeUp = duration.map { Date().timeIntervalSince(s.info.startedAt) >= $0 } ?? false
-            let windowGone = s.window.map { AX.frame($0) == nil && !StuckApps.contains($0) && !mac.locked } ?? false
+            let windowGone = s.window.map { AX.frame($0) == nil && !StuckApps.contains($0) && !screenJustLocked() } ?? false
             if timeUp || windowGone || s.delegate.streamStopped {
                 do { onAutoStop?(s.info, .success(try await stop(s.info.id))) } catch { onAutoStop?(s.info, .failure(error)) }
                 return
@@ -1357,13 +1357,13 @@ public final class Recorder {
                     stage.placed.removeAll { p in
                         var role: CFTypeRef?
                         // 锁屏时应用的窗口都读成无效，不是关了
-                        return AXUIElementCopyAttributeValue(p.window, kAXRoleAttribute as CFString, &role) == .invalidUIElement && !mac.locked
+                        return AXUIElementCopyAttributeValue(p.window, kAXRoleAttribute as CFString, &role) == .invalidUIElement && !screenJustLocked()
                     }
                     await recognize(stage)
                     // 屏已经移除、留着备用，窗口这时才认回来
                     if stage.parked {
                         for p in stage.placed { await restore(p) }
-                        if mac.locked {
+                        if cutOff(stage) {
                             // 又锁上了，放没放回说不准，下次再放
                             stage.missing += stage.placed.compactMap(Self.saved)
                         } else if stage.owing > 0 {
@@ -1378,6 +1378,11 @@ public final class Recorder {
                 if standing.allSatisfy({ $0.placed.isEmpty && $0.missing.isEmpty && $0.owing == 0 }) { windowWatch = nil; return }
             }
         }
+    }
+
+    /// 用户锁了屏，窗口这时放不回去
+    private func cutOff(_ stage: Stage) -> Bool {
+        stage.placed.contains { AX.frame($0.window) == nil } ? screenJustLocked() : mac.locked
     }
 
     private func restore(_ p: Placed) async {
@@ -1420,15 +1425,13 @@ public final class Recorder {
     private func retire(_ stage: Stage, keep: Bool = false) async {
         guard keep || userAway || removable([stage]).isEmpty else { return await remove(stage) }
         await recognize(stage)
-        if mac.locked {
+        if !mac.locked { for p in stage.placed { await restore(p) } }
+        if cutOff(stage) {
             // 解锁后才挪得动，到时认回来再放回去
             if !stage.placed.isEmpty || !stage.missing.isEmpty || !isClear(stage.area) { stage.owing = 10 }
             stage.missing += stage.placed.compactMap(Self.saved)
             watchStandingWindows()
-        } else {
-            for p in stage.placed { await restore(p) }
-            evacuate(stage)
-        }
+        } else { evacuate(stage) }
         stage.placed = []
         if stage.temporary { lastScreen += 1 }
         stage.leave(as: stage.temporary ? "s\(lastScreen)" : stage.id, leaving: !keep)

@@ -81,7 +81,14 @@ extension DesktopService {
     /// The app is the task's. Wait for its windows.
     private func finishConnecting(_ cmd: DesktopRequest, _ s: DesktopSession, selected: Int?, owned: Bool, again: Bool = false) async throws {
         s.halfway = nil
-        defer { if locked, s.targets.isEmpty { s.halfway = .init(operation: cmd.op, args: cmd.args, selected: selected, owned: owned) } }
+        do { try await waitForWindows(cmd, s, selected: selected, owned: owned, again: again) }
+        catch {
+            if s.targets.isEmpty, lockedJustNow { s.halfway = .init(operation: cmd.op, args: cmd.args, selected: selected, owned: owned) }
+            throw error
+        }
+    }
+
+    private func waitForWindows(_ cmd: DesktopRequest, _ s: DesktopSession, selected: Int?, owned: Bool, again: Bool) async throws {
         guard let app = s.app, let born = s.process else { throw DesktopError("STALE_TARGET") }
         let pid = app.processIdentifier
         try validateConnection(cmd, s)
@@ -190,7 +197,8 @@ extension DesktopService {
         }
         let dialogs = try dialogs(windows, visible: visible, pid: pid, session: s, since: start)
         // Or the user locked the screen in the meantime.
-        guard !locked else { s.dirty = true; throw DesktopError("SCREEN_LOCKED") }
+        let gone = s.targets.keys.contains { id in !windows.contains { $0.id == id } }
+        guard !(gone ? lockedJustNow : locked) else { s.dirty = true; throw DesktopError("SCREEN_LOCKED") }
         // It stopped answering halfway, so windows are missing from the list that are still there.
         if StuckApps.contains(root) { s.unsettled = nil; return }
         let gated = s.dedicated

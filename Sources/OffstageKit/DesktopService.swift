@@ -45,6 +45,7 @@ package final class DesktopService {
         return now - lastLocked < 1
     }
     private var lastLocked = -TimeInterval.infinity
+    var lockedJustNow: Bool { locked || screenJustLocked() }
     package var busy: Bool { allocating || recorder.desktopsInUse }
     /// An agent may think for minutes or lose its connection. Its app stays
     /// open that long after the lease ends, so that the agent can resume.
@@ -159,7 +160,7 @@ package final class DesktopService {
     /// A command found something wrong with the task. Returns what to say.
     private func refuse(_ s: DesktopSession, _ error: Error) -> DesktopError {
         // The user locked the screen at this moment.
-        if locked { return DesktopError("SCREEN_LOCKED") }
+        if lockedJustNow { return DesktopError("SCREEN_LOCKED") }
         let failure = Self.failure(error)
         interrupt(s, reason: failure.code)
         return failure
@@ -170,7 +171,7 @@ package final class DesktopService {
         if s.gate.phase == .running, let pid = s.app?.processIdentifier, ProcessBirth(pid) != s.process, (try? detach(s)) != nil { return }
         let code = Self.failure(error).code
         if code == "DISPLAY_CHANGED" { followDisplays() }
-        else if code != "APP_BUSY", !locked { interrupt(s, reason: code, human: s.gate.human) }
+        else if code != "APP_BUSY", !lockedJustNow { interrupt(s, reason: code, human: s.gate.human) }
     }
 
     func watch() {
@@ -871,7 +872,8 @@ package final class DesktopService {
             onChange?()
             return extra
         } catch {
-            let failure = locked ? DesktopError(sent ? "SCREEN_LOCKED_MIDWAY" : "SCREEN_LOCKED") : Self.failure(error)
+            let found = Self.failure(error), harmless = ["SYSTEM_DRAG", "APP_BUSY", "OCCLUDED", "OCCLUDED_MIDWAY"].contains(found.code)
+            let locked = harmless ? self.locked : lockedJustNow, failure = locked ? DesktopError(sent ? "SCREEN_LOCKED_MIDWAY" : "SCREEN_LOCKED") : found
             // Nobody can say now when the rest of a drag would follow.
             if locked, sent, s.device?.pressed == true || (s.device?.keysHeld ?? 0) > 0 {
                 s.releaseInput()

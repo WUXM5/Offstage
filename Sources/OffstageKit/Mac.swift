@@ -151,6 +151,14 @@ func CGDisplaySerialNumber(_ display: CGDirectDisplayID) -> UInt32 { mac.serial(
 func isConnected(_ display: CGDirectDisplayID) -> Bool { mac.isActive(display) == 1 || mac.isAsleep(display) == 1 }
 /// Apps go on and open windows. There are no pictures, and no display disconnects until they are awake.
 var displaysAsleep: Bool { mac.isAsleep(CGMainDisplayID()) == 1 }
+/// After something failed. The windows are gone a few milliseconds before macOS says that the screen is locked, up to 4 in 10 tries (27.2).
+func screenJustLocked() -> Bool {
+    for _ in 0..<50 {
+        if mac.locked { return true }
+        usleep(1_000)
+    }
+    return mac.locked
+}
 /// Windows cannot be moved, or displays disconnected. That waits until the user is back.
 var userAway: Bool { displaysAsleep || mac.locked }
 func CGDisplayIsMain(_ display: CGDirectDisplayID) -> boolean_t { mac.isMain(display) }

@@ -106,7 +106,12 @@ final class FakeMac: Mac, @unchecked Sendable {
     var asleep = false { didSet { if !asleep { for id in removed { disconnect(id) }; removed = [] } } }
     private var removed = Set<CGDirectDisplayID>()
     /// Accessibility then shows one window for each app, without a number and in the role of an app. Its real ones are invalid (26.6.2).
-    var locked = false
+    var locked: Bool {
+        get { windowsGone && DispatchTime.now() >= flagged }
+        set { (windowsGone, flagged) = (newValue, .now()) }
+    }
+    /// The windows go first. macOS says why some milliseconds later (27.2). In real time, like the wait for it.
+    private var windowsGone = false, flagged = DispatchTime.now()
     /// The user locks the screen when an app has been asked this often about its windows.
     var locksAfter: Int?
     /// Windows of apps that had one on the next display before. macOS takes them there when it connects.
@@ -362,7 +367,7 @@ final class FakeMac: Mac, @unchecked Sendable {
         let window = stack.first { $0.reference == pid }
         if window != nil, let left = locksAfter {
             locksAfter = left > 0 ? left - 1 : nil
-            if left == 0 { locked = true }
+            if left == 0 { (windowsGone, flagged) = (true, .now() + .milliseconds(5)) }
         }
         guard let app = window?.app ?? running.first(where: { $0.pid == pid }) else { return .nothing }
         if let left = app.patience {
@@ -376,7 +381,7 @@ final class FakeMac: Mac, @unchecked Sendable {
             stalled += 0.25
             return .busy
         }
-        if locked, window != nil { return .nothing }
+        if windowsGone, window != nil { return .nothing }
         return window.map(Found.window) ?? .app(app)
     }
     func number(of window: AXUIElement) -> Int {
@@ -414,7 +419,7 @@ final class FakeMac: Mac, @unchecked Sendable {
         case .app(let app):
             switch attribute as String {
             case kAXRoleAttribute: value.pointee = kAXApplicationRole as CFString
-            case kAXWindowsAttribute: value.pointee = (locked ? [AXUIElementCreateApplication(app.pid)] : stack.filter { $0.app === app && $0.listed }.map(\.element)) as CFArray
+            case kAXWindowsAttribute: value.pointee = (windowsGone ? [AXUIElementCreateApplication(app.pid)] : stack.filter { $0.app === app && $0.listed }.map(\.element)) as CFArray
             default: return .attributeUnsupported
             }
         case .window(let w):
