@@ -260,7 +260,7 @@ package final class VirtualInput {
         try self.init(area: DesktopSession.reach(display.area, on: display.id), frame: frame, observe: { pressed in
             guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else { throw Refusal.unsupported }
             guard let live = try? recorder.managedDisplay(screen), live.id == display.id,
-                  live.area == display.area, CGDisplayIsActive(display.id) != 0,
+                  live.area == display.area, isConnected(display.id),
                   !process.isTerminated, ProcessBirth(pid) == started,
                   let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0)
                     as? [[String: Any]],

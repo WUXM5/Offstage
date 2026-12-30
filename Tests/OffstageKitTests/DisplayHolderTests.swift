@@ -11,7 +11,7 @@ import Testing
         private var count = 0
         var reopened: Int { lock.withLock { count } }
 
-        init(crashWaits: [Double] = [3]) throws {
+        init(crashWaits: [Double] = [3], pauses: [Double] = [0]) throws {
             var pair: [Int32] = [-1, -1]
             guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw OffstageError("socketpair") }
             app = try Self.run()
@@ -21,7 +21,7 @@ import Testing
             nonisolated(unsafe) var next: UInt32 = 40
             let maker = DisplayHolder.Maker { _ in next += 1; return (next, NSObject()) } apply: { _, sizes, _ in !sizes.isEmpty }
             Thread.detachNewThread { [self] in
-                DisplayHolder.serve(end, owner: owner, path: path, maker: maker, crashWaits: crashWaits) { _ in lock.withLock { count += 1 } }
+                DisplayHolder.serve(end, owner: owner, path: path, maker: maker, crashWaits: crashWaits, pauses: pauses) { _ in lock.withLock { count += 1 } }
                 done.signal()
             }
         }
@@ -68,7 +68,7 @@ import Testing
         let next = try #require(trial.next())
         #expect(trial.reopened == 1)
         let hello = try trial.ask(.hello, on: next)
-        #expect(hello == .init(version: DisplayHolder.version, revision: 2, displays: [first], note: Data("one".utf8)))
+        #expect(hello == .init(version: DisplayHolder.version, revision: DisplayHolder.revision, displays: [first], note: Data("one".utf8)))
         // Clients of Offstage wait as long as the socket is there.
         #expect(trial.waiting)
         _ = try trial.ask(.note(Data("two".utf8)), on: next)
@@ -107,13 +107,14 @@ import Testing
         #expect(trial.ended(within: 5))
     }
 
-    /// The run after an update crashes. That is the first crash, and only the next one is too much.
-    @Test func aCrashAfterAnUpdateIsTheFirst() throws {
-        let trial = try Trial()
+    /// The run after an update crashes. That is the first crash. The next ones come after a pause each, until there were too many.
+    @Test func oneThatCrashesAgainAndAgainIsOpenedLaterAndLater() throws {
+        let trial = try Trial(pauses: [0, 0.5, 1])
         _ = try trial.ask(.make(Self.spec))
         _ = try trial.ask(.wait(5))
         trial.end(SIGTERM)
-        for _ in 0..<2 {
+        var seconds: [Double] = []
+        for crash in 0..<4 {
             // Another process, as the next run would be.
             let next = Process()
             next.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
@@ -126,9 +127,13 @@ import Testing
             _ = output.fileHandleForReading.availableData
             Darwin.kill(next.processIdentifier, SIGSEGV)
             next.waitUntilExit()
+            let start = Date()
+            while trial.reopened == crash, Date().timeIntervalSince(start) < 2 { usleep(10_000) }
+            seconds.append(Date().timeIntervalSince(start))
         }
         #expect(trial.ended(within: 5))
-        #expect(!trial.waiting && trial.reopened == 1)
+        #expect(!trial.waiting && trial.reopened == 3)
+        #expect(seconds[0] < 0.3 && (0.45...0.9).contains(seconds[1]) && (0.95...1.5).contains(seconds[2]), "\(seconds)")
     }
 
     @Test func theDisplaysDoNotStayWhenNobodyComes() throws {

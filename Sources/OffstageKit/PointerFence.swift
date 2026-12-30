@@ -24,6 +24,16 @@ struct PointerLayout: Equatable {
         return result
     }
 
+    @MainActor static func now(owned: Set<CGDirectDisplayID>) -> PointerLayout {
+        var layout = PointerLayout()
+        for id in VirtualScreen.origins().keys where isConnected(id) {
+            let rect = CGDisplayBounds(id)
+            if owned.contains(id), CGDisplayIsMain(id) == 0, CGDisplayIsInMirrorSet(id) == 0 { layout.hidden[id] = rect } else { layout.visible.append(rect) }
+        }
+        return layout
+    }
+    func hides(_ id: CGDirectDisplayID) -> Bool { !visible.isEmpty && hidden[id] == CGDisplayBounds(id) }
+
     /// One point further in than `q`, away from `p`.
     static func beside(_ q: CGPoint, from p: CGPoint) -> CGPoint {
         func step(_ d: CGFloat) -> CGFloat { d > 0 ? 1 : d < 0 ? -1 : 0 }
@@ -60,22 +70,13 @@ final class PointerFence: @unchecked Sendable {
             self.current = nil
             return
         }
-        var snapshot = PointerLayout()
-        for id in VirtualScreen.origins().keys where CGDisplayIsActive(id) != 0 {
-            let rect = CGDisplayBounds(id)
-            if owned.contains(id), CGDisplayIsMain(id) == 0, CGDisplayIsInMirrorSet(id) == 0 {
-                snapshot.hidden[id] = rect
-            } else {
-                snapshot.visible.append(rect)
-            }
-        }
-        current.layout.withLock { [snapshot] in $0 = snapshot }
+        let next = PointerLayout.now(owned: owned)
+        current.layout.withLock { $0 = next }
     }
 
     @MainActor static func protects(_ id: CGDirectDisplayID) -> Bool {
         guard let current, let port = current.port, CFMachPortIsValid(port), current.enabled(port) else { return false }
-        let bounds = CGDisplayBounds(id)
-        return current.layout.withLock { !$0.visible.isEmpty && $0.hidden[id] == bounds }
+        return current.layout.withLock { $0 }.hides(id)
     }
 
     /// WindowServer takes a millisecond or two to answer, and every command asks several times. It also says so when it switches the

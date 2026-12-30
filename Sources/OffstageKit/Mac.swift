@@ -18,6 +18,10 @@ protocol Mac: Sendable {
     /// Input within the last three seconds, or a mouse button that is down.
     var recentInput: Bool { get }
     var leftButtonDown: Bool { get }
+    /// macOS hides all windows from Accessibility then. Each app has a single one without a number, in the role of an app, and those
+    /// known from before are invalid until it is unlocked (26.6.2).
+    /// It takes 0.1 ms to ask.
+    var locked: Bool { get }
     func secondsSince(_ input: CGEventType) -> TimeInterval
 
     // Apps and processes
@@ -45,8 +49,12 @@ protocol Mac: Sendable {
     func number(of window: AXUIElement) -> Int
     /// Asks from a thread of its own, and waits for as long as the app takes.
     func answers(_ pid: pid_t) async -> Bool
+    /// Whether it answers within a second. Asks from a thread of its own as well.
+    func isReady(_ pid: pid_t) async -> Bool
     func owner(of element: AXUIElement, _ pid: UnsafeMutablePointer<pid_t>) -> AXError
     func copy(_ attribute: CFString, of element: AXUIElement, _ value: UnsafeMutablePointer<CFTypeRef?>) -> AXError
+    /// Several at once. The answer has an `AXValue` with the error for each one that the element does not have.
+    func copy(_ attributes: CFArray, of element: AXUIElement, _ values: UnsafeMutablePointer<CFArray?>) -> AXError
     func set(_ attribute: CFString, of element: AXUIElement, _ value: CFTypeRef) -> AXError
     func settable(_ attribute: CFString, of element: AXUIElement, _ answer: UnsafeMutablePointer<DarwinBoolean>) -> AXError
     func perform(_ action: CFString, on element: AXUIElement) -> AXError
@@ -58,6 +66,7 @@ protocol Mac: Sendable {
     func vendor(_ display: CGDirectDisplayID) -> UInt32
     func serial(_ display: CGDirectDisplayID) -> UInt32
     func isActive(_ display: CGDirectDisplayID) -> boolean_t
+    func isAsleep(_ display: CGDirectDisplayID) -> boolean_t
     func isMain(_ display: CGDirectDisplayID) -> boolean_t
     func isMirrored(_ display: CGDirectDisplayID) -> boolean_t
     func isBuiltin(_ display: CGDirectDisplayID) -> boolean_t
@@ -110,6 +119,10 @@ func AXUIElementCopyAttributeValue(_ element: AXUIElement, _ attribute: CFString
     StuckApps.ask(element) { mac.copy(attribute, of: element, value) }
 }
 @discardableResult
+func AXUIElementCopyMultipleAttributeValues(_ element: AXUIElement, _ attributes: CFArray, _ values: UnsafeMutablePointer<CFArray?>) -> AXError {
+    StuckApps.ask(element) { mac.copy(attributes, of: element, values) }
+}
+@discardableResult
 func AXUIElementSetAttributeValue(_ element: AXUIElement, _ attribute: CFString, _ value: CFTypeRef) -> AXError {
     // An app that is stuck still does this later, so send it anyway.
     StuckApps.ask(element, always: true) { mac.set(attribute, of: element, value) }
@@ -134,7 +147,12 @@ func CGMainDisplayID() -> CGDirectDisplayID { mac.mainDisplay }
 func CGDisplayBounds(_ display: CGDirectDisplayID) -> CGRect { mac.bounds(display) }
 func CGDisplayVendorNumber(_ display: CGDirectDisplayID) -> UInt32 { mac.vendor(display) }
 func CGDisplaySerialNumber(_ display: CGDirectDisplayID) -> UInt32 { mac.serial(display) }
-func CGDisplayIsActive(_ display: CGDirectDisplayID) -> boolean_t { mac.isActive(display) }
+/// While the user's screens sleep, macOS calls every display inactive, virtual ones as well. It answers -1 for one that is gone (26.6.2).
+func isConnected(_ display: CGDirectDisplayID) -> Bool { mac.isActive(display) > 0 || mac.isAsleep(display) > 0 }
+/// Apps go on and open windows. There are no pictures, and no display disconnects until they are awake.
+var displaysAsleep: Bool { mac.isAsleep(CGMainDisplayID()) > 0 }
+/// Windows cannot be moved, or displays disconnected. That waits until the user is back.
+var userAway: Bool { displaysAsleep || mac.locked }
 func CGDisplayIsMain(_ display: CGDirectDisplayID) -> boolean_t { mac.isMain(display) }
 func CGDisplayIsInMirrorSet(_ display: CGDirectDisplayID) -> boolean_t { mac.isMirrored(display) }
 func CGDisplayIsBuiltin(_ display: CGDirectDisplayID) -> boolean_t { mac.isBuiltin(display) }
@@ -218,6 +236,7 @@ struct RealMac: Mac {
             [.left, .right, .center].contains { CGEventSource.buttonState(.hidSystemState, button: $0) }
     }
     var leftButtonDown: Bool { CGEventSource.buttonState(.combinedSessionState, button: .left) }
+    var locked: Bool { (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true }
     func secondsSince(_ input: CGEventType) -> TimeInterval { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: input) }
 
     var apps: [NSRunningApplication] { NSWorkspace.shared.runningApplications }
@@ -281,9 +300,28 @@ struct RealMac: Mac {
             }
         }
     }
+    /// Many programs of a test run can start at once. Those that hang must not take every thread.
+    private static let questions: OperationQueue = {
+        let queue = OperationQueue()
+        (queue.maxConcurrentOperationCount, queue.qualityOfService) = (16, .userInitiated)
+        return queue
+    }()
+    func isReady(_ pid: pid_t) async -> Bool {
+        await withCheckedContinuation { reply in
+            Self.questions.addOperation {
+                let app = AXUIElementCreateApplication(pid)
+                AXUIElementSetMessagingTimeout(app, 1)
+                var role: CFTypeRef?
+                reply.resume(returning: ApplicationServices.AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role) == .success)
+            }
+        }
+    }
     func owner(of element: AXUIElement, _ pid: UnsafeMutablePointer<pid_t>) -> AXError { ApplicationServices.AXUIElementGetPid(element, pid) }
     func copy(_ attribute: CFString, of element: AXUIElement, _ value: UnsafeMutablePointer<CFTypeRef?>) -> AXError {
         ApplicationServices.AXUIElementCopyAttributeValue(element, attribute, value)
+    }
+    func copy(_ attributes: CFArray, of element: AXUIElement, _ values: UnsafeMutablePointer<CFArray?>) -> AXError {
+        ApplicationServices.AXUIElementCopyMultipleAttributeValues(element, attributes, [], values)
     }
     func set(_ attribute: CFString, of element: AXUIElement, _ value: CFTypeRef) -> AXError {
         defer { Self.forgetWindows() }
@@ -305,6 +343,7 @@ struct RealMac: Mac {
     func vendor(_ display: CGDirectDisplayID) -> UInt32 { CoreGraphics.CGDisplayVendorNumber(display) }
     func serial(_ display: CGDirectDisplayID) -> UInt32 { CoreGraphics.CGDisplaySerialNumber(display) }
     func isActive(_ display: CGDirectDisplayID) -> boolean_t { CoreGraphics.CGDisplayIsActive(display) }
+    func isAsleep(_ display: CGDirectDisplayID) -> boolean_t { CoreGraphics.CGDisplayIsAsleep(display) }
     func isMain(_ display: CGDirectDisplayID) -> boolean_t { CoreGraphics.CGDisplayIsMain(display) }
     func isMirrored(_ display: CGDirectDisplayID) -> boolean_t { CoreGraphics.CGDisplayIsInMirrorSet(display) }
     func isBuiltin(_ display: CGDirectDisplayID) -> boolean_t { CoreGraphics.CGDisplayIsBuiltin(display) }

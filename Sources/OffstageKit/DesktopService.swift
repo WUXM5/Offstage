@@ -39,6 +39,12 @@ package final class DesktopService {
     private var openIDs = Set<String>()
     package var onChange: (() -> Void)?
     var now: Double { mac.uptime }
+    /// Nothing is wrong with the tasks then. An answer from just before the user came back can arrive after it.
+    var locked: Bool {
+        if mac.locked { lastLocked = now }
+        return now - lastLocked < 1
+    }
+    private var lastLocked = -TimeInterval.infinity
     package var busy: Bool { allocating || recorder.desktopsInUse }
     /// An agent may think for minutes or lose its connection. Its app stays
     /// open that long after the lease ends, so that the agent can resume.
@@ -152,7 +158,7 @@ package final class DesktopService {
         if s.gate.phase == .running, let pid = s.app?.processIdentifier, ProcessBirth(pid) != s.process, (try? detach(s)) != nil { return }
         let code = Self.failure(error).code
         if code == "DISPLAY_CHANGED" { followDisplays() }
-        else if code != "APP_BUSY" { interrupt(s, reason: code, human: s.gate.human) }
+        else if code != "APP_BUSY", !locked { interrupt(s, reason: code, human: s.gate.human) }
     }
 
     func watch() {
@@ -272,7 +278,9 @@ package final class DesktopService {
                 }
             }
         }
-        let rows = sessions.values.contains { $0.endedAt == nil } ? Windows.visibleWindowSnapshot(includingPanels: true) : nil
+        // As soon as the screen is unlocked, the user would see windows that opened there in the meantime.
+        let open = sessions.values.contains { $0.endedAt == nil }, locked = open && mac.locked
+        let rows = open ? Windows.visibleWindowSnapshot(includingPanels: true) : nil
         for s in Array(sessions.values) {
             if let end = s.endedAt {
                 if now - end > 300 { sessions.removeValue(forKey: s.id) }
@@ -295,7 +303,9 @@ package final class DesktopService {
                 listen(s, to: confine(s))
                 do {
                     try s.displayCheck(recorder)
-                    if let rows { gatherEarly(s, rows); inform(s, rows) }
+                    // The command went on, and nobody else would do this.
+                    if s.gate.phase == .paused, ["DISPLAY_CHANGED", "POINTER_GUARD_UNAVAILABLE"].contains(s.gate.reason) { try? resume(s, human: false) }
+                    if let rows, !locked { gatherEarly(s, rows); inform(s, rows) }
                     activateFront(s)
                 } catch { stopped(s, error) }
                 continue
@@ -305,7 +315,7 @@ package final class DesktopService {
                 // Without an app there is nothing to come back to.
                 if now - s.deadline > (s.scopePID ?? s.pendingPID == nil ? 30 : patience) {
                     if s.gate.external != nil { interrupt(s, reason: "EXTERNAL_UNKNOWN", human: true) }
-                    else if s.gate.pending == nil { Task { @MainActor in _ = try? await self.close(s) } }
+                    else if s.gate.pending == nil, s.owned || !locked { Task { @MainActor in _ = try? await self.close(s) } }
                     continue
                 }
                 let left = Recorder.minutes(.seconds(s.deadline + patience - now))
@@ -313,6 +323,7 @@ package final class DesktopService {
             } else if s.minutesLeft != nil { s.minutesLeft = nil; onChange?() }
             if displaysMoving { continue }
             confine(s)
+            if locked { continue }
             if s.gate.phase == .paused, !s.lost, s.owned, let pid = s.scopePID ?? s.pendingPID, let rows {
                 do {
                     try s.displayCheck(recorder)
@@ -523,6 +534,7 @@ package final class DesktopService {
             scope = .run
         } else if args["window"] != nil {
             let number = try args.int("window", 1...Int(UInt32.max))
+            guard !locked else { throw DesktopError("SCREEN_LOCKED") }
             guard let w = try? Windows.find(WindowQuery(id: number)), let birth = ProcessBirth(Windows.pid(of: w)) else { throw DesktopError("STALE_TARGET") }
             let pid = Windows.pid(of: w)
             if let host, host.runs(pid), let file = mac.app(pid)?.executableURL {
@@ -653,9 +665,8 @@ package final class DesktopService {
             guard !stopping else { throw DesktopError(restarting ? "RESTARTING" : "SHUTTING_DOWN") }
             // The number can have come in meanwhile.
             try requirePorts()
-            guard !Windows.visibleWindows().values.contains(where: { $0.frame.intersects(area) }) else {
-                throw DesktopError("OCCUPIED")
-            }
+            s.guests = recorder.guestWindows
+            guard recorder.isClear(area) else { throw DesktopError("OCCUPIED") }
             try cmd.validate(now: Date().timeIntervalSince1970)
             if !reserved.isEmpty {
                 for target in reserved { try target.revalidate() }
@@ -755,6 +766,8 @@ package final class DesktopService {
         s.deadline = now + s.ttl
         // The picture is there already, and the checks go on without it. Looking at the windows again took most of the time.
         if cmd.op == "frame" { return try await frame(cmd, s) }
+        // The windows are still where they were. Only Accessibility does not see them.
+        guard !locked || ["detach", "unsubscribe", "stop-recording", "prepare-exit"].contains(cmd.op) else { throw DesktopError("SCREEN_LOCKED") }
         try await steady(s)
         await settled(s, args["target"]?.text)
         // A background census may be waiting for AppKit to populate a new dialog.
@@ -847,13 +860,13 @@ package final class DesktopService {
             onChange?()
             return extra
         } catch {
-            let failure = Self.failure(error)
+            let failure = !sent && locked ? DesktopError("SCREEN_LOCKED") : Self.failure(error)
             s.gate.finish(cmd.request, result: receipt(sent ? "unknown" : "refused", "unknown", failure.code))
             let unsafe = ["ISOLATION_BREACH","STALE_TARGET","FOCUS_MISMATCH","DISPLAY_CHANGED","PERMISSION_REQUIRED",
                           "TARGET_AMBIGUOUS","UNSAFE_DIALOG","RELEASE_UNKNOWN","OUT_OF_SCOPE","PLACEMENT_FAILED","RECOVERY_WRITE_FAILED",
                           "WINDOW_ESCAPED","WINDOW_CENSUS_FAILED","BROWSER_PIPE_FAILED","BACKGROUND_LAUNCH_FAILED"]
             // After a system drag the button is up again and nothing moved. A busy app has lost nothing, and a covered one got nothing.
-            if s.gate.phase == .running && !["SYSTEM_DRAG", "APP_BUSY", "OCCLUDED", "OCCLUDED_MIDWAY"].contains(failure.code) && (sent || s.device?.lease == nil && s.device != nil || unsafe.contains(failure.code) ||
+            if s.gate.phase == .running && !["SYSTEM_DRAG", "APP_BUSY", "OCCLUDED", "OCCLUDED_MIDWAY", "SCREEN_LOCKED", "DISPLAYS_ASLEEP"].contains(failure.code) && (sent || s.device?.lease == nil && s.device != nil || unsafe.contains(failure.code) ||
                 (cmd.op == "launch" && (s.app != nil || s.browser != nil))) {
                 interrupt(s, reason: failure.code)
             }
@@ -872,6 +885,7 @@ package final class DesktopService {
         guard !holding else { throw DesktopError("OCCUPIED") }
         guard s.gate.phase == .paused || s.gate.phase == .manual, !s.gate.human || human,
               s.gate.pending == nil, s.gate.external == nil, !s.scanning else { throw DesktopError("CONTROL_REVOKED") }
+        guard !locked || s.targets.isEmpty else { throw DesktopError("SCREEN_LOCKED") }
         try s.displayCheck(recorder)
         try s.checkBoundary()
         if s.gate.phase == .manual { s.releaseInput(); try store.save(s.journal) }

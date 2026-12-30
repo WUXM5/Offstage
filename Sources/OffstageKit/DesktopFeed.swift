@@ -6,14 +6,19 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum WindowCapture {
+    /// ScreenCaptureKit lists no displays then, and fails without a reason.
+    private static func content() async throws -> SCShareableContent {
+        guard !displaysAsleep else { throw DesktopError("DISPLAYS_ASLEEP") }
+        return try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+    }
     static func source(pid: pid_t, number: Int, frame: CGRect) async throws -> SCContentFilter {
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        let content = try await content()
         guard let w = content.windows.first(where: { Int($0.windowID) == number && $0.owningApplication?.processID == pid }),
               w.isOnScreen, w.frame.equalTo(frame) else { throw DesktopError("STALE_TARGET") }
         return SCContentFilter(desktopIndependentWindow: w)
     }
     static func source(display: CGDirectDisplayID, windows: [Int: CGRect]) async throws -> SCContentFilter {
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        let content = try await content()
         guard let screen = content.displays.first(where: { $0.displayID == display }) else { throw DesktopError("DISPLAY_CHANGED") }
         let found = content.windows.filter { windows[Int($0.windowID)] == $0.frame }
         guard found.count == windows.count else { throw DesktopError("STALE_TARGET") }

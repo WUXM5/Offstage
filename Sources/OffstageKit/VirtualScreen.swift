@@ -45,10 +45,13 @@ public final class VirtualScreen {
         // The OS can restore a user's hidden windows on a familiar display.
         // Never borrow the identity of a normal recording screen for an isolated test.
         // 0.9.0 以前用 0x5645 到 0x5648 开头，那些组合的摆法没有记下来，所以换了开头。
-        let serial = isolatedTrial ? 0x56445030 : Self.memory.serial(from: agent ? 0x56490000 : 0x564A0000, online: Self.named(),
-                                                                     frame: CGRect(origin: spot, size: size), name: Self.name)
+        // 用户的屏睡着时改不了排列，每试一次要等十几秒才报错（2026-12-30 虚拟机 26.6.2）。只接系统记得怎么摆的，一上线就在原位
+        let asleep = displaysAsleep
+        guard let serial = isolatedTrial ? 0x56445030 : Self.memory.serial(from: agent ? 0x56490000 : 0x564A0000, online: Self.named(),
+                                                                           frame: CGRect(origin: spot, size: size), name: Self.name, known: asleep)
+        else { throw Self.cannotArrange }
         let group = Self.group(before.keys, adding: [0x7664, serial, UInt32(w), UInt32(h)])
-        let start = Self.arranged.contains(group) ? nil : layout.arrival(for: size, main: CGDisplayBounds(CGMainDisplayID()))
+        let start = asleep || Self.arranged.contains(group) ? nil : layout.arrival(for: size, main: CGDisplayBounds(CGMainDisplayID()))
         let spec = DisplayHolder.Spec(
             name: agent ? "Offstage Agent \(number)" : (isolatedTrial ? "Offstage Test" : (number == 1 ? "Offstage" : "Offstage \(number)")),
             serial: serial, pixels: .init(width: max(w * 2, Int(start?.width ?? 0)), height: max(h * 2, Int(start?.height ?? 0))),
@@ -95,7 +98,7 @@ public final class VirtualScreen {
             }
             await moveAside(restoring: before, size: size, mode: mode)
             _ = await waitUntil(3) { CGDisplayCopyDisplayMode(id)?.pixelWidth == w * 2 }
-        } else {
+        } else if !asleep {
             await Self.ensureHiDPI(id, width: w, height: h)
             _ = await waitUntil(3) { CGDisplayCopyDisplayMode(id)?.pixelWidth == w * 2 }
             await moveAside(restoring: before, size: size)
@@ -107,7 +110,7 @@ public final class VirtualScreen {
                 // macOS 记着这一组屏的另一种摆法，连用户主屏的分辨率也会改回去。记下来，下次换一个身份
                 Self.remember()
                 remove()
-                throw DesktopError("DISPLAY_CHANGED")
+                throw asleep ? Self.cannotArrange : DesktopError("DISPLAY_CHANGED")
             }
         }
         Self.refreshFence()
@@ -117,6 +120,11 @@ public final class VirtualScreen {
         }
         Self.arranged.insert(Self.group(Self.origins().keys))
         Self.remember()
+    }
+
+    private static var cannotArrange: DesktopError {
+        DesktopError("DISPLAYS_ASLEEP", L("用户的屏幕睡着了，macOS 这时摆不好新的虚拟屏，所以没有接。用现成的空闲屏，或者等亮屏再试。",
+                                          "The user's screens are asleep, and macOS cannot place another virtual display until they wake, so none was connected. Use a free one, or try again when the screens are awake."))
     }
 
     /// 上一次运行的 Offstage 接的屏，还在

@@ -69,8 +69,8 @@ struct DisplayLayoutTests {
         let spot = CGRect(origin: CGPoint(x: 1470, y: 956), size: size), elsewhere = spot.offsetBy(dx: -2750, dy: 0)
         let next = CGRect(origin: CGPoint(x: 2750, y: 1756), size: size), name: (UInt32) -> String = { "v\($0)" }
         var memory = DisplayMemory(), online = ["real": main]
-        func pick(_ frame: CGRect) -> UInt32 { memory.serial(from: 5, online: online, frame: frame, name: name) }
-        #expect(pick(spot) == 5)
+        func pick(_ frame: CGRect, known: Bool = false) -> UInt32? { memory.serial(from: 5, online: online, frame: frame, name: name, known: known) }
+        #expect(pick(spot) == 5 && pick(spot, known: true) == nil)
         online["v5"] = spot
         memory.note(online)
         // The one connected keeps its identity to itself.
@@ -80,7 +80,9 @@ struct DisplayLayoutTests {
         // The same place again, also after a relaunch.
         online = ["real": main]
         memory = try JSONDecoder().decode(DisplayMemory.self, from: JSONEncoder().encode(memory))
-        #expect(pick(spot) == 5)
+        #expect(pick(spot) == 5 && pick(spot, known: true) == 5)
+        // While the screens sleep, only one that macOS puts in the right place by itself will do.
+        #expect(pick(elsewhere, known: true) == nil)
         // macOS would put it back to the old place, or change its size, or move the real display. Only the last arrangement counts.
         #expect(pick(elsewhere) == 6 && pick(CGRect(origin: spot.origin, size: main.size)) == 6)
         online["real"] = main.offsetBy(dx: 100, dy: 0)

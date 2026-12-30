@@ -102,6 +102,15 @@ final class FakeMac: Mac, @unchecked Sendable {
     private weak var watch: Watch?
     private var fenced = false
     private(set) var connections = 0
+    /// The user's screens are asleep. macOS then calls every display inactive, and keeps those that are removed until they wake (26.6.2).
+    var asleep = false { didSet { if !asleep { for id in removed { disconnect(id) }; removed = [] } } }
+    private var removed = Set<CGDirectDisplayID>()
+    /// Accessibility then shows one window for each app, without a number and in the role of an app. Its real ones are invalid (26.6.2).
+    var locked = false
+    /// Windows of apps that had one on the next display before. macOS takes them there when it connects.
+    var remembered: [Window] = []
+    /// Displays that show the same as another one.
+    var mirrored = Set<CGDirectDisplayID>()
     /// How long the main thread stood still because it waited for an app.
     private(set) var stalled: TimeInterval = 0
     var pointer: CGPoint? = CGPoint(x: 700, y: 400)
@@ -361,6 +370,7 @@ final class FakeMac: Mac, @unchecked Sendable {
             stalled += 0.25
             return .busy
         }
+        if locked, window != nil { return .nothing }
         return window.map(Found.window) ?? .app(app)
     }
     func number(of window: AXUIElement) -> Int {
@@ -373,6 +383,13 @@ final class FakeMac: Mac, @unchecked Sendable {
         }
         return true
     }
+    func isReady(_ pid: pid_t) async -> Bool {
+        guard let app = running.first(where: { $0.pid == pid }) else { return false }
+        app.questions += 1
+        let end = uptime + 1
+        while app.hangs, uptime < end { try? await sleep(.milliseconds(50)) }
+        return !app.mute && !app.hangs && !app.ended
+    }
     /// The element itself knows this. It works while the app hangs.
     func owner(of element: AXUIElement, _ pid: UnsafeMutablePointer<pid_t>) -> AXError {
         let status = ApplicationServices.AXUIElementGetPid(element, pid)
@@ -380,15 +397,18 @@ final class FakeMac: Mac, @unchecked Sendable {
         return status
     }
     func copy(_ attribute: CFString, of element: AXUIElement, _ value: UnsafeMutablePointer<CFTypeRef?>) -> AXError {
-        switch find(element) {
+        let found = find(element)
+        if case .app(let app) = found { app.questions += 1; if app.mute { return .cannotComplete } }
+        return answer(attribute, found, value)
+    }
+    private func answer(_ attribute: CFString, _ found: Found, _ value: UnsafeMutablePointer<CFTypeRef?>) -> AXError {
+        switch found {
         case .nothing: return .invalidUIElement
         case .busy: return .cannotComplete
         case .app(let app):
-            app.questions += 1
-            if app.mute { return .cannotComplete }
             switch attribute as String {
             case kAXRoleAttribute: value.pointee = kAXApplicationRole as CFString
-            case kAXWindowsAttribute: value.pointee = stack.filter { $0.app === app && $0.listed }.map(\.element) as CFArray
+            case kAXWindowsAttribute: value.pointee = (locked ? [AXUIElementCreateApplication(app.pid)] : stack.filter { $0.app === app && $0.listed }.map(\.element)) as CFArray
             default: return .attributeUnsupported
             }
         case .window(let w):
@@ -405,6 +425,21 @@ final class FakeMac: Mac, @unchecked Sendable {
             default: return .attributeUnsupported
             }
         }
+        return .success
+    }
+    /// The app answers all of them at once.
+    func copy(_ attributes: CFArray, of element: AXUIElement, _ values: UnsafeMutablePointer<CFArray?>) -> AXError {
+        let found = find(element)
+        switch found {
+        case .nothing: return .invalidUIElement
+        case .busy: return .cannotComplete
+        case .app(let app): app.questions += 1; if app.mute { return .cannotComplete }
+        case .window: break
+        }
+        values.pointee = (attributes as! [CFString]).map { attribute -> CFTypeRef in
+            var value: CFTypeRef?, missing = AXError.attributeUnsupported
+            return answer(attribute, found, &value) == .success ? value! : AXValueCreate(.axError, &missing)!
+        } as CFArray
         return .success
     }
     func set(_ attribute: CFString, of element: AXUIElement, _ value: CFTypeRef) -> AXError {
@@ -443,9 +478,10 @@ final class FakeMac: Mac, @unchecked Sendable {
     func bounds(_ display: CGDirectDisplayID) -> CGRect { screens[display] ?? .zero }
     func vendor(_ display: CGDirectDisplayID) -> UInt32 { display == Self.main ? 0x610 : 0x7664 }
     func serial(_ display: CGDirectDisplayID) -> UInt32 { display }
-    func isActive(_ display: CGDirectDisplayID) -> boolean_t { screens[display] == nil ? 0 : 1 }
+    func isActive(_ display: CGDirectDisplayID) -> boolean_t { screens[display] == nil ? -1 : asleep ? 0 : 1 }
+    func isAsleep(_ display: CGDirectDisplayID) -> boolean_t { screens[display] == nil ? -1 : asleep ? 1 : 0 }
     func isMain(_ display: CGDirectDisplayID) -> boolean_t { display == Self.main ? 1 : 0 }
-    func isMirrored(_ display: CGDirectDisplayID) -> boolean_t { 0 }
+    func isMirrored(_ display: CGDirectDisplayID) -> boolean_t { mirrored.contains(display) ? 1 : 0 }
     func isBuiltin(_ display: CGDirectDisplayID) -> boolean_t { display == Self.main ? 1 : 0 }
     @MainActor func workspace(_ display: CGDirectDisplayID, area: CGRect) -> OffstageWorkspace? {
         guard let bounds = screens[display], display != Self.main, bounds.contains(area) else { return nil }
@@ -478,10 +514,13 @@ final class FakeMac: Mac, @unchecked Sendable {
         if agent { fenced = true }
         let id = Self.main + CGDirectDisplayID(connections), all = screens.values
         screens[id] = CGRect(x: all.map(\.maxX).max()!, y: all.map(\.maxY).max()!, width: CGFloat(width), height: CGFloat(height))
+        for window in remembered { place(window, window.frame.offsetBy(dx: screens[id]!.minX, dy: screens[id]!.minY)) }
+        remembered = []
         return Display(id, self, isolatedTrial: isolatedTrial)
     }
     /// macOS moves the windows of a lost display to the main one.
     fileprivate func disconnect(_ id: CGDirectDisplayID) {
+        guard !asleep else { removed.insert(id); return }
         guard let lost = screens.removeValue(forKey: id) else { return }
         for window in stack where lost.intersects(window.frame) {
             place(window, window.frame.offsetBy(dx: -lost.minX, dy: -lost.minY))
@@ -493,5 +532,5 @@ final class FakeMac: Mac, @unchecked Sendable {
         screens[held.display].map { _ in Display(held.display, self, isolatedTrial: held.isolatedTrial) }
     }
     @MainActor func startFence(required: Bool) throws { fenced = true }
-    @MainActor func fences(_ display: CGDirectDisplayID) -> Bool { fenced && screens[display] != nil }
+    @MainActor func fences(_ display: CGDirectDisplayID) -> Bool { fenced && PointerLayout.now(owned: Set(screens.keys).subtracting([Self.main])).hides(display) }
 }

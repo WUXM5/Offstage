@@ -363,6 +363,7 @@ public enum Windows {
 
     /// 找到恰好一个窗口；没有或不止一个都报错（不止一个时列出候选，不替调用的人猜）。
     public static func find(_ q: WindowQuery) throws -> AXUIElement {
+        guard !mac.locked else { throw DesktopError("SCREEN_LOCKED") }
         if let id = q.id {
             let owner = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [[String: Any]])?
                 .first?[kCGWindowOwnerPID as String] as? pid_t

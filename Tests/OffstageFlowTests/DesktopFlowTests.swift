@@ -605,6 +605,166 @@ struct DesktopFlowTests {
         }
     }
 
+    // MARK: The user's screens sleep
+
+    /// macOS calls all displays inactive then, and Offstage took them for gone: a night of tests stopped (0.10.7).
+    @Test func tasksGoOnWhileTheScreensSleep() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            desk.recorder.spareLife = .seconds(600)
+            let task = try await desk.rpc("open", ["task": "peer", "executable": .string(tool)].merging(area) { a, _ in a })
+            let (app, window) = try desk.peer(task, tool), target = try await desk.attach(task, app, window)
+            let run = try await desk.rpc("open", ["task": "tests", "run": true]), command = mac.launch(tool)
+            _ = try await desk.rpc("attach", on: run, ["pid": .int(command.pid)])
+            mac.asleep = true
+            await mac.pass(10)
+            for item in [task, run] { #expect(try await desk.rpc("status", on: item)["state"] == "running") }
+            // A window that opens on the user's screen still comes to the display.
+            let place = try desk.area(run), late = mac.open(command, CGRect(x: 200, y: 200, width: 400, height: 300))
+            await mac.pass(1)
+            #expect(place.contains(late.drawn))
+            // Only pictures have to wait, and that is no reason to pause.
+            try await desk.rpc("capture", on: task, ["target": target], fails: "DISPLAYS_ASLEEP")
+            #expect(try await desk.rpc("status", on: task)["state"] == "running")
+            // Another one can start.
+            let next = try await desk.rpc("open", ["task": "more tests", "run": true])
+            #expect(next["screen"] != run["screen"])
+            mac.asleep = false
+            await mac.pass(10)
+            for item in [task, run, next] { #expect(try await desk.rpc("status", on: item)["state"] == "running") }
+            #expect(try await desk.rpc("status", on: task)["interruptions"] == 0)
+            for app in [app, command] { mac.quit(app) }
+            for item in [next, run, task] { #expect(try await desk.rpc("close", on: item)["closed"] == true) }
+            desk.recorder.spareLife = .zero
+        }
+    }
+
+    /// macOS keeps a display that is removed then. Each command would connect one more.
+    @Test func noDisplayIsRemovedWhileTheScreensSleep() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            func displays() -> Int { mac.screens.count - 1 }
+            let standing = try await mac.finish { try await desk.recorder.createScreen(width: 1920, height: 1080) }
+            mac.asleep = true
+            for _ in 0..<5 {
+                let run = try await desk.rpc("open", ["task": "tests", "run": true, "width": 2560, "height": 1440])
+                #expect(try await desk.rpc("close", on: run)["closed"] == true)
+                await mac.pass(5)
+            }
+            #expect(mac.connections == 2 && displays() == 2)
+            let spare = try await mac.finish { try await desk.recorder.removeSpares() }
+            #expect(spare == .later)
+            let gone = try await mac.finish { try await desk.recorder.removeScreen(standing.id) }
+            #expect(gone == .later && desk.recorder.screens.isEmpty)
+            await mac.pass(60)
+            #expect(displays() == 2)
+            mac.asleep = false
+            #expect(try await desk.until(10) { displays() == 0 })
+        }
+    }
+
+    /// The user locks the screen and goes to lunch. Tasks paused with STALE_TARGET each time (0.10.7).
+    @Test func tasksWaitWhileTheScreenIsLocked() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "peer", "executable": .string(tool)].merging(area) { a, _ in a })
+            let (app, window) = try desk.peer(task, tool), target = try await desk.attach(task, app, window)
+            let theirs = mac.launch("/bin/ls"), home = CGRect(x: 120, y: 90, width: 600, height: 400), own = mac.open(theirs, home)
+            let loan = try await desk.rpc("open", ["task": "loan", "window": .int(own.number)])
+            _ = try await desk.rpc("bind", on: loan)
+            let run = try await desk.rpc("open", ["task": "tests", "run": true]), command = mac.launch(tool)
+            _ = try await desk.rpc("attach", on: run, ["pid": .int(command.pid)])
+            await mac.pass(2)
+            mac.locked = true
+            await mac.pass(3)
+            // Its app does not know yet where this one is.
+            let place = try desk.area(run), late = mac.open(command, CGRect(x: place.minX + 80, y: place.minY + 80, width: 400, height: 300))
+            late.frame.origin = CGPoint(x: 80, y: 80)
+            await mac.pass(10)
+            for item in [task, loan, run] { #expect(try await desk.rpc("status", on: item)["state"] == "running") }
+            try await desk.rpc("windows", on: task, fails: "SCREEN_LOCKED")
+            try await desk.rpc("press", on: task, ["target": target, "control": "x"], fails: "SCREEN_LOCKED")
+            try await desk.rpc("close", on: loan, fails: "SCREEN_LOCKED")
+            try await desk.rpc("open", ["task": "another", "window": .int(own.number)], fails: "SCREEN_LOCKED")
+            mac.locked = false
+            await mac.pass(3)
+            #expect(desk.targets(try await desk.rpc("windows", on: task)) == [target])
+            #expect(late.frame.origin == late.drawn.origin)
+            for item in [task, loan] { #expect(try await desk.rpc("status", on: item)["interruptions"] == 0) }
+            #expect(try await desk.rpc("close", on: loan)["closed"] == true)
+            #expect(own.drawn == home)
+            for app in [app, command] { mac.quit(app) }
+            for item in [run, task] { #expect(try await desk.rpc("close", on: item)["closed"] == true) }
+        }
+    }
+
+    /// macOS takes windows of the user along to a display that their app was on before. That looked like a display in use, so no task
+    /// could start, and the next one connected yet another display.
+    @Test(arguments: [true, false]) func aWindowThatMacOSMovedWhileLockedGoesHomeLater(locked: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            desk.recorder.spareLife = .seconds(600)
+            let app = mac.launch("/bin/ls"), home = CGRect(x: 120, y: 90, width: 600, height: 400), window = mac.open(app, home)
+            await mac.pass(1)
+            (mac.locked, mac.asleep, mac.remembered) = (locked, locked, [window])
+            for _ in 0..<3 {
+                let run = try await desk.rpc("open", ["task": "tests", "run": true]), place = try desk.area(run)
+                #expect(place.intersects(window.drawn) == locked)
+                #expect(try await desk.rpc("close", on: run)["closed"] == true)
+                #expect(try await desk.rpc("list")["displays"]?.items?.first?.fields?["state"] == "free")
+            }
+            #expect(mac.connections == 1)
+            (mac.locked, mac.asleep) = (false, false)
+            await mac.pass(1)
+            #expect(window.drawn == home)
+            desk.recorder.spareLife = .zero
+            mac.quit(app)
+        }
+    }
+
+    /// Nobody can move the windows back until the user has unlocked the screen.
+    @Test(arguments: [true, false]) func aDisplayThatIsRemovedWhileLockedGivesItsWindowsBackLater(keep: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, recorder = desk.recorder
+            recorder.spareLife = keep ? .seconds(600) : .zero
+            let app = mac.launch(tool), home = CGRect(x: 120, y: 90, width: 600, height: 400), window = mac.open(app, home)
+            let screen = try await mac.finish { try await recorder.createScreen(width: 1920, height: 1080) }
+            _ = try await mac.finish { try await recorder.place(.window(WindowQuery(id: window.number)), on: screen.id, at: nil) }
+            #expect(window.drawn != home)
+            mac.locked = true
+            await mac.pass(5)
+            let removal = try await mac.finish { try await recorder.removeScreen(screen.id, keep: true) }
+            #expect(removal == .later && recorder.screens.isEmpty)
+            await mac.pass(30)
+            #expect(window.drawn != home && mac.screens.count == 2)
+            mac.locked = false
+            #expect(try await desk.until(10) { window.drawn == home })
+            #expect(try await desk.until(10) { mac.screens.count == (keep ? 2 : 1) })
+            #expect(window.drawn == home)
+            recorder.spareLife = .zero
+            mac.quit(app)
+        }
+    }
+
+    /// Its command went on, and nobody else would let it continue. A task of an agent waits for the agent.
+    @Test func aRunGoesOnWhenItsDisplayIsBack() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "peer", "executable": .string(tool)].merging(area) { a, _ in a })
+            let run = try await desk.rpc("open", ["task": "tests", "run": true]), command = mac.launch(tool)
+            _ = try await desk.rpc("attach", on: run, ["pid": .int(command.pid)])
+            mac.mirrored = Set(mac.screens.keys).subtracting([FakeMac.main])
+            await mac.pass(10)
+            for item in [task, run] { #expect(try await desk.rpc("status", on: item)["reason"] == "DISPLAY_CHANGED") }
+            mac.mirrored = []
+            await mac.pass(10)
+            #expect(try await desk.rpc("status", on: run)["state"] == "running")
+            #expect(try await desk.rpc("status", on: task)["state"] == "paused")
+            mac.quit(command)
+            for item in [run, task] { #expect(try await desk.rpc("close", on: item)["closed"] == true) }
+        }
+    }
+
     /// The client sends it again, to the updated one.
     @Test func aRequestThatAnUpdateCutsOffIsSentAgain() async throws {
         try await FakeDesk.run { desk in
@@ -1103,6 +1263,28 @@ struct DesktopFlowTests {
                 mac.quit(command)
                 _ = try await desk.rpc("close", on: run)
             }
+        }
+    }
+
+    /// The other tasks waited for it, and their windows stayed on the user's screen in the meantime (0.10.7).
+    @Test func aProgramThatIsBusyWhileItStartsHoldsNobodyUp() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let run = try await desk.rpc("open", ["task": "tests", "run": true]), command = mac.launch(tool)
+            _ = try await desk.rpc("attach", on: run, ["pid": .int(command.pid)])
+            await mac.pass(1)
+            let before = mac.stalled
+            for _ in 0..<10 {
+                let app = mac.launch(tool, by: command)
+                app.hangs = true
+                await mac.pass(0.8)
+                app.hangs = false
+                await mac.pass(0.2)
+                mac.quit(app)
+            }
+            #expect(mac.stalled == before)
+            mac.quit(command)
+            #expect(try await desk.rpc("close", on: run)["closed"] == true)
         }
     }
 

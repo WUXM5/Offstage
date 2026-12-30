@@ -39,7 +39,7 @@ public struct OffstageWorkspace: Decodable, Equatable, Sendable {
     package static func current(display id: CGDirectDisplayID, area: CGRect) -> Self? {
         guard let screen = NSScreen.screens.first(where: {
             ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
-        }), CGDisplayIsActive(id) != 0, CGDisplayIsMain(id) == 0,
+        }), CGDisplayIsActive(id) > 0 || CGDisplayIsAsleep(id) > 0, CGDisplayIsMain(id) == 0,
               CGDisplayIsInMirrorSet(id) == 0, CGDisplayBounds(id).contains(area), !area.isEmpty else { return nil }
         // CGDisplayCopyDisplayMode can return nil for good after an earlier
         // display disconnects and another one connects.

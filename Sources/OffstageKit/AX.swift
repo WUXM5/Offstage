@@ -20,13 +20,22 @@ public enum AX {
     public static func text(_ e: AXUIElement) -> String { value(e, kAXValueAttribute, as: String.self) ?? "" }
     public static func children(_ e: AXUIElement) -> [AXUIElement] { value(e, kAXChildrenAttribute, as: [AXUIElement].self) ?? [] }
 
-    public static func frame(_ e: AXUIElement) -> CGRect? {
-        guard let pv = value(e, kAXPositionAttribute, as: AXValue.self),
-              let sv = value(e, kAXSizeAttribute, as: AXValue.self) else { return nil }
+    /// 一次问齐。每问一次都要等应用的主线程有空。没有的项是 nil
+    private static func values(_ e: AXUIElement, _ attributes: [String]) -> [CFTypeRef?] {
+        var out: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(e, attributes as CFArray, &out) == .success,
+              let list = out as? [CFTypeRef], list.count == attributes.count else { return attributes.map { _ in nil } }
+        return list.map { CFGetTypeID($0) == AXValueGetTypeID() && AXValueGetType($0 as! AXValue) == .axError ? nil : $0 }
+    }
+
+    public static func frame(_ e: AXUIElement) -> CGRect? { look(e)?.frame }
+
+    static func look(_ window: AXUIElement) -> (frame: CGRect, role: String, minimized: Bool)? {
+        let found = values(window, [kAXPositionAttribute, kAXSizeAttribute, kAXRoleAttribute, kAXMinimizedAttribute])
         var p = CGPoint.zero, s = CGSize.zero
-        AXValueGetValue(pv, .cgPoint, &p)
-        AXValueGetValue(sv, .cgSize, &s)
-        return CGRect(origin: p, size: s)
+        guard let position = found[0], let size = found[1], CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
+              AXValueGetValue(position as! AXValue, .cgPoint, &p), AXValueGetValue(size as! AXValue, .cgSize, &s) else { return nil }
+        return (CGRect(origin: p, size: s), found[2] as? String ?? "", found[3] as? Bool == true)
     }
 
     /// sizeFirst：先设一次大小。平铺后的大窗直接挪，会被当前屏的底边顶回去。
@@ -50,6 +59,11 @@ public enum AX {
         set(app, key, kCFBooleanFalse)
         change()
         set(app, key, kCFBooleanTrue)
+    }
+
+    static func move(_ window: AXUIElement, to origin: CGPoint) {
+        var origin = origin
+        set(window, kAXPositionAttribute, AXValueCreate(.cgPoint, &origin)!)
     }
 
     /// macOS 会按当前原点限制最大尺寸，也会按当前尺寸限制移动。先缩短越界的边，

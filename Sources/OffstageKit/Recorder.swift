@@ -439,6 +439,8 @@ public final class Recorder {
         case spare
         /// 要等后面接着的屏用完才能撤
         case waiting
+        /// 用户的屏睡着或锁着，macOS 断不开屏，窗口也挪不动。先留着，用户回来后放回、撤掉
+        case later
     }
     /// 移除常驻虚拟屏，上面的窗口放回原处。keep：先当空屏留着。反复接撤会拖垮系统（见 DisplayLoad），脚本和 agent 常这么做。
     @discardableResult
@@ -447,22 +449,26 @@ public final class Recorder {
             if let spare = self.stages.first(where: { $0.id == id && $0.parked }) {
                 spare.leaving = true
                 try await self.disconnect(self.stages.drop { $0 !== spare }.filter(\.parked))
-                return self.stages.contains { $0 === spare } ? .waiting : .gone
+                return self.removal(of: spare)
             }
             let stage = try self.screen(id)
             if let s = self.sessions.first(where: { $0.stage === stage }) {
                 throw OffstageError(L("虚拟屏 \(id) 正在录（\(s.info.id)），先停止录制", "Screen \(id) is being recorded (\(s.info.id)); stop that recording first"))
             }
             if keep, self.currentLife != .zero {
+                let later = mac.locked && !stage.placed.isEmpty
                 await self.retire(stage, keep: true)
-                return .spare
+                return later ? .later : .spare
             }
             // 后面只剩空屏时一起撤，不然这块要等它们到期
             let behind = self.stages.drop { $0 !== stage }.dropFirst()
             if behind.allSatisfy(\.parked) { try await self.disconnect(Array(behind)) }
             await self.retire(stage)
-            return self.stages.contains { $0 === stage } ? .waiting : .gone
+            return self.removal(of: stage)
         }
+    }
+    private func removal(of stage: Stage) -> Removal {
+        stages.contains { $0 === stage } ? userAway ? .later : .waiting : .gone
     }
 
     /// 预览用：这段录制或这块常驻虚拟屏的画面来源。
@@ -499,11 +505,13 @@ public final class Recorder {
         Saved(screens: stages.map { stage in
             Saved.Screen(id: stage.id, display: stage.display.held, bar: stage.bar, atBottom: stage.atBottom, full: stage.full, size: stage.size,
                          temporary: stage.temporary, agent: stage.agent, parkedSince: stage.parkedSince, leaving: stage.leaving,
-                         creator: stage.creator, emptySince: stage.emptySince, windows: stage.placed.compactMap { p in
-                let pid = Windows.pid(of: p.window)
-                return ProcessBirth(pid).map { .init(id: p.id, pid: pid, birth: $0, original: p.original, minimizeAfter: p.minimizeAfter) }
-            } + stage.missing)
+                         creator: stage.creator, emptySince: stage.emptySince, windows: stage.placed.compactMap(Self.saved) + stage.missing)
         }, lastScreen: lastScreen, lastRecording: lastRecording, menuBar: menuBar)
+    }
+
+    private static func saved(_ p: Placed) -> Saved.Window? {
+        let pid = Windows.pid(of: p.window)
+        return ProcessBirth(pid).map { .init(id: p.id, pid: pid, birth: $0, original: p.original, minimizeAfter: p.minimizeAfter) }
     }
 
     func restore(_ saved: Saved) async {
@@ -720,7 +728,7 @@ public final class Recorder {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard sessions.contains(where: { $0 === s }), !Task.isCancelled else { return }
             let timeUp = duration.map { Date().timeIntervalSince(s.info.startedAt) >= $0 } ?? false
-            let windowGone = s.window.map { AX.frame($0) == nil && !StuckApps.contains($0) } ?? false
+            let windowGone = s.window.map { AX.frame($0) == nil && !StuckApps.contains($0) && !mac.locked } ?? false
             if timeUp || windowGone || s.delegate.streamStopped {
                 do { onAutoStop?(s.info, .success(try await stop(s.info.id))) } catch { onAutoStop?(s.info, .failure(error)) }
                 return
@@ -772,8 +780,7 @@ public final class Recorder {
     private func vacantDesktop(width: Int, height: Int) -> Stage? {
         stages.first { stage in
             stage.parked && stage.placed.isEmpty && stage.size == CGSize(width:width,height:height) &&
-            CGDisplayIsActive(stage.display.displayID) != 0 &&
-            !Windows.visibleWindows().values.contains { $0.frame.intersects(stage.area) }
+            isConnected(stage.display.displayID) && isClear(stage.area)
         }
     }
 
@@ -784,9 +791,8 @@ public final class Recorder {
             if let loan {
                 stage = try self.screen(loan)
                 // The last task's window can stay on screen for a moment after its app quit.
-                _ = await waitUntil(3) { !stage.placed.isEmpty || !Windows.visibleWindows().values.contains { stage.area.intersects($0.frame) } }
-                guard stage.placed.isEmpty, !self.sessions.contains(where: { $0.stage === stage }),
-                      !Windows.visibleWindows().values.contains(where: { stage.area.intersects($0.frame) })
+                _ = await waitUntil(3) { !stage.placed.isEmpty || self.isClear(stage.area) }
+                guard stage.placed.isEmpty, !self.sessions.contains(where: { $0.stage === stage }), self.isClear(stage.area)
                 else { throw DesktopError("OCCUPIED") }
             } else if let candidate {
                 stage = candidate
@@ -868,16 +874,19 @@ public final class Recorder {
     }
     static func minutes(_ left: Duration) -> Int { max(0, Int((Double(left.components.seconds) / 60).rounded(.up))) }
     /// 不等到期，现在就撤
-    public func removeSpares() async throws {
+    @discardableResult
+    public func removeSpares() async throws -> Removal {
         try await exclusive(displays: true) {
             for stage in self.stages where stage.parked { stage.leaving = true }
             try await self.disconnect(self.stages.filter(\.parked))
         }
         updateSpare()
         if spare != nil {
+            if userAway { return .later }
             throw OffstageError(L("后面接着的屏还在用，等它用完就撤。现在撤会影响那块屏。",
                                   "A display attached after this one is still in use. This one is removed when that is done, so the other keeps working."))
         }
+        return .gone
     }
 
     /// Every connected display, for an agent that looks for a free one.
@@ -887,7 +896,7 @@ public final class Recorder {
         let freeFor: Duration?, removedIn: Duration?
     }
     var displayStates: [DisplayState] {
-        let windows = Windows.visibleWindows().values, now = ContinuousClock.now
+        let windows = Windows.visibleWindows().filter { guests[$0.key] == nil }.values, now = ContinuousClock.now
         return stages.map { stage in
             let vacant = !stage.temporary && (stage.agent == nil || stage.parked) && stage.placed.isEmpty &&
                 !sessions.contains { $0.stage === stage } && !windows.contains { $0.frame.intersects(stage.area) }
@@ -897,7 +906,7 @@ public final class Recorder {
                                 removedIn: removedIn(stage))
         }
     }
-    var parkedTooLong: Bool { !expired.isEmpty }
+    var parkedTooLong: Bool { !userAway && !expired.isEmpty }
     func releaseParked() async throws {
         try await exclusive(displays: true) { try await self.disconnect(self.expired) }
     }
@@ -907,6 +916,9 @@ public final class Recorder {
     private func disconnect(_ idle: [Stage], ending owner: UUID? = nil) async throws {
         let idle = removable(idle)
         guard !idle.isEmpty else { return }
+        // 睡着时撤，系统照样留着它，要到亮屏才断开（2026-12-30 虚拟机 26.6.2）。一夜的测试每次都接新的，会越积越多。
+        // 先留着给下一个任务用，用户回来后到期的一起撤。锁屏时也等：撤屏会挪动用户的窗口，这时搬不回来
+        guard !userAway else { return idle.forEach { $0.leaving = true } }
         let physical = VirtualScreen.origins().filter { CGDisplayVendorNumber($0.key) != 0x7664 }
         let others = trackWindows(except: idle.map(\.display.bounds), ending: owner)
         // Disconnect them together, so that every app adapts once.
@@ -952,7 +964,7 @@ public final class Recorder {
             }
         }
         let held = busyWindows
-        for (id, entry) in entries where !held.contains(id) {
+        for (id, entry) in entries where !held.contains(id) && guests[id] == nil {
             let center = CGPoint(x: entry.frame.midX, y: entry.frame.midY)
             guard agentProcesses[entry.pid] == nil,
                   let stage = stages.first(where: { $0.standing && $0.area.contains(center) }),
@@ -1155,7 +1167,43 @@ public final class Recorder {
             AXUIElementSetMessagingTimeout(app, 0.25)
             for window in AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self) ?? [] { actual[Windows.id(of: window)] = AX.frame(window) }
         }
-        return DisplacedWindows(shown.filter { actual[$0.key] == $0.value.frame }, owner: owner)
+        // 锁屏时应用不说
+        return DisplacedWindows(mac.locked ? shown : shown.filter { actual[$0.key] == $0.value.frame }, owner: owner)
+    }
+
+    /// 锁屏时被系统搬到虚拟屏上的用户窗口，和它们的原位。解锁后才搬得动，在那之前不算占着那块屏。
+    /// 接上以前用过的屏，系统会把在那儿开过的应用的窗口带过去，用户自己开的也算（2026-12-30 虚拟机 26.6.2）
+    private var guests: [Int: Windows.VisibleWindow] = [:]
+    var guestWindows: Set<Int> { Set(guests.keys) }
+    private var homecoming: Task<Void, Never>?
+
+    private func keepGuests(_ windows: DisplacedWindows) async {
+        // 屏上线后约 0.15 秒内搬完
+        try? await Task.sleep(for: .milliseconds(500))
+        let now = Windows.visibleWindows()
+        let virtual = VirtualScreen.origins().keys.filter { CGDisplayVendorNumber($0) == 0x7664 }.map { CGDisplayBounds($0) }
+        for (id, old) in windows.original {
+            // 台前调度侧栏里的窗口，大小是缩略图的
+            guard guests[id] == nil, let seen = now[id], seen.pid == old.pid, seen.frame.size == old.frame.size, seen.frame != old.frame,
+                  virtual.contains(where: { $0.intersects(seen.frame) }) else { continue }
+            guests[id] = old
+        }
+        guard !guests.isEmpty, homecoming == nil else { return }
+        homecoming = Task { [weak self] in
+            while mac.locked { try? await Task.sleep(for: .milliseconds(200)) }
+            guard let self else { return }
+            var windows = DisplacedWindows(guests)
+            for _ in 0..<30 where !windows.settled {
+                moveBack(&windows, late: false)
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            (guests, homecoming) = ([:], nil)
+        }
+    }
+
+    /// 没有窗口，等着搬走的不算
+    func isClear(_ area: CGRect) -> Bool {
+        !Windows.visibleWindows().contains { guests[$0.key] == nil && area.intersects($0.value.frame) }
     }
 
     private func isUsers(_ pid: pid_t, ending owner: UUID?) -> Bool {
@@ -1167,6 +1215,7 @@ public final class Recorder {
     /// 还会被扔到主屏中央（2026-12-23 虚拟机实测，约四分之一）。只复原切换前后确实发生变化的同一扇普通窗口。
     /// 只查一次不够：应用平时过约 0.1 秒才动，用户按着鼠标时要等松手，比主屏高的窗口搬回去后要再设一次高度。
     private func restoreDisplacedWindows(_ windows: DisplacedWindows) async {
+        if mac.locked { return await keepGuests(windows) }
         var windows = windows
         let end = ContinuousClock.now + .seconds(2)
         while !windows.settled, ContinuousClock.now < end {
@@ -1266,14 +1315,15 @@ public final class Recorder {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self else { return }
-                guard pending == 0 else { continue }
+                // 锁屏时应用的窗口都读成无效，不是关了
+                guard pending == 0, !mac.locked else { continue }
                 var changed = false
                 let standing = stages.filter { !$0.temporary }
                 for stage in standing {
                     let count = stage.placed.count
                     stage.placed.removeAll { p in
                         var role: CFTypeRef?
-                        return AXUIElementCopyAttributeValue(p.window, kAXRoleAttribute as CFString, &role) == .invalidUIElement
+                        return AXUIElementCopyAttributeValue(p.window, kAXRoleAttribute as CFString, &role) == .invalidUIElement && !mac.locked
                     }
                     await recognize(stage)
                     // 屏已经移除、留着备用，窗口这时才认回来
@@ -1324,10 +1374,16 @@ public final class Recorder {
 
     /// 录完、或移除常驻屏。后面还接着别的屏时先不撤，当空屏留着，窗口照样放回原处。
     private func retire(_ stage: Stage, keep: Bool = false) async {
-        guard keep || removable([stage]).isEmpty else { return await remove(stage) }
+        guard keep || userAway || removable([stage]).isEmpty else { return await remove(stage) }
         await recognize(stage)
-        for p in stage.placed { await restore(p) }
-        evacuate(stage)
+        if mac.locked {
+            // 解锁后才挪得动，到时认回来再放回去
+            stage.missing += stage.placed.compactMap(Self.saved)
+            if !stage.missing.isEmpty { watchStandingWindows() }
+        } else {
+            for p in stage.placed { await restore(p) }
+            evacuate(stage)
+        }
         stage.placed = []
         if stage.temporary { lastScreen += 1 }
         stage.leave(as: stage.temporary ? "s\(lastScreen)" : stage.id, leaving: !keep)

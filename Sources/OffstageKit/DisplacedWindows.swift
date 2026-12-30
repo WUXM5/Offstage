@@ -7,7 +7,7 @@ struct DisplacedWindows {
     let start = ContinuousClock.now
     /// 正在结束的会话。它借的窗口已经还给用户，拔屏时一样要看着
     let owner: UUID?
-    private var original: [Int: Windows.VisibleWindow]
+    private(set) var original: [Int: Windows.VisibleWindow]
     private var last: [Int: CGRect]
     private var attempts: [Int: Int] = [:]
     private var calm = 0

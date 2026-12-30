@@ -113,16 +113,17 @@ extension DesktopSession {
     /// Accessibility announces a new window before most apps draw it, and a move about when WindowServer shows it (26.6.2, 27.2).
     func receive(_ notice: WindowWatch.Notice) {
         guard owned, dedicated || !scanning else { return }
-        func outside(_ window: AXUIElement) -> CGRect? {
+        func outside(_ window: AXUIElement, as role: String? = nil) -> CGRect? {
             AXUIElementSetMessagingTimeout(window, 0.25)
-            return AX.frame(window).flatMap { $0.isEmpty || reach.contains($0) || AX.isMinimized(window) ? nil : $0 }
+            guard let seen = AX.look(window), !seen.minimized, role == nil || role == seen.role else { return nil }
+            return seen.frame.isEmpty || reach.contains(seen.frame) ? nil : seen.frame
         }
         switch notice {
         case .opened(let window):
             if let frame = outside(window) { bring(window, from: frame) }
         case .moved(let window):
             // The agent or the user is dragging it. Apps also announce moves of other things than windows.
-            guard device?.pressed != true, let frame = outside(window), AX.role(window) == kAXWindowRole else { return }
+            guard device?.pressed != true, let frame = outside(window, as: kAXWindowRole) else { return }
             // An app that insists would move it again at once, and so on without end. The next look has a limit for that.
             let id = Windows.id(of: window), now = mac.uptime
             guard now - recalled[id, default: -.infinity] > 1 else { return }
@@ -215,8 +216,9 @@ extension DesktopSession {
 
     private func bring(_ window: AXUIElement, from frame: CGRect, to place: CGRect? = nil) {
         let target = place ?? destination(for: frame)
-        AX.arrange(window, from: frame, to: target,
-                   resizable: target.size != frame.size && AX.settable(window, kAXSizeAttribute))
+        // The user sees the window until this arrives, so ask nothing more.
+        guard target.size != frame.size else { return AX.move(window, to: target.origin) }
+        AX.arrange(window, from: frame, to: target, resizable: AX.settable(window, kAXSizeAttribute))
     }
 
     func holds(_ frame: CGRect, layer: Int) -> Bool {
@@ -227,7 +229,7 @@ extension DesktopSession {
 
     /// Displays changed. Stay with this one unless it went away.
     func follow(_ recorder: Recorder) throws {
-        guard let d = try? recorder.managedDisplay(screen), d.id == display, CGDisplayIsActive(display) != 0,
+        guard let d = try? recorder.managedDisplay(screen), d.id == display, isConnected(display),
               CGDisplayIsMain(display) == 0, CGDisplayIsInMirrorSet(display) == 0,
               CGDisplayBounds(display).contains(d.area) else { throw DesktopError("DISPLAY_CHANGED") }
         anchor(d.area)
@@ -272,10 +274,10 @@ extension DesktopSession {
     /// Do not unplug a display from underneath an unbound window. This
     /// includes a launcher that has not called attach yet.
     var displayVacant: Bool {
-        guard CGDisplayIsActive(display) != 0 else { return true }
+        guard isConnected(display) else { return true }
         guard let rows = Windows.visibleWindowSnapshot() else { return false }
         let bounds = CGDisplayBounds(display)
-        return !rows.values.contains { bounds.intersects($0.frame) }
+        return !rows.contains { !guests.contains($0.key) && bounds.intersects($0.value.frame) }
     }
 }
 
@@ -332,19 +334,23 @@ extension DesktopService {
         guard case .run = s.scope else { return }
         s.watches = s.watches.filter { apps.contains($0.key) }
         s.asked = s.asked.filter { apps.contains($0.key) }
-        for pid in apps where s.watches[pid] == nil {
+        for pid in apps where s.watches[pid] == nil && !s.asking.contains(pid) {
             // Some never answer. Ask them less often the longer that lasts, up to every 5 s.
             if let last = s.asked[pid], now - last < min((now - (s.confined[pid] ?? now)) / 4, 5) { continue }
             s.asked[pid] = now
-            let app = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(app, 0.25)
-            // It is still starting, or busy. Each of the calls below would wait for it.
-            guard AX.value(app, kAXRoleAttribute, as: String.self) != nil else { continue }
-            let watch = WindowWatch(pid: pid) { [weak self, weak s] notice in
-                guard let self, let s, !displaysMoving, s.gate.phase == .running else { return }
-                s.receive(notice)
+            s.asking.insert(pid)
+            Task { [weak self, weak s] in
+                // It is still starting, or busy. Waiting for it on the main thread held up every other task, and their windows stayed
+                // on the user's screen for up to 0.7 s (26.6.2, with slow programs that start all the time).
+                let ready = await mac.isReady(pid)
+                s?.asking.remove(pid)
+                guard ready, let s, s.endedAt == nil, s.watches[pid] == nil, s.runs(pid) else { return }
+                let watch = WindowWatch(pid: pid) { [weak self, weak s] notice in
+                    guard let self, let s, !displaysMoving, s.gate.phase == .running else { return }
+                    s.receive(notice)
+                }
+                if watch.listening { s.watches[pid] = watch }
             }
-            if watch.listening { s.watches[pid] = watch }
         }
     }
 

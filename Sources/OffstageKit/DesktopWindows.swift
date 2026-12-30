@@ -393,7 +393,7 @@ extension DesktopService {
         if item.adopted == true { return try await giveBack(item) }
         guard let el = try? Windows.find(WindowQuery(id: item.window)), Windows.pid(of: el) == item.pid,
               let current = AX.frame(el), current == item.assigned || current == item.original,
-              let display = item.display, CGDisplayIsActive(display) != 0, CGDisplayBounds(display).intersects(item.original)
+              let display = item.display, isConnected(display), CGDisplayBounds(display).intersects(item.original)
         else { throw DesktopError("RESTORE_UNCONFIRMED") }
         AX.arrange(el, from: current, to: item.original, resizable: false)
         if item.minimized { AX.set(el, kAXMinimizedAttribute, kCFBooleanTrue) }
@@ -466,6 +466,8 @@ extension DesktopService {
 
     func close(_ s: DesktopSession, finished: Bool = false) async throws -> DesktopFields {
         if s.endedAt != nil { return ["closed": true] }
+        // Its window could not go back to the user.
+        guard s.owned || !locked else { throw DesktopError("SCREEN_LOCKED") }
         guard await waitUntil(20, { !self.holding }) else { throw DesktopError("OCCUPIED") }
         guard s.gate.phase != .closing && s.endedAt == nil else { throw DesktopError("OCCUPIED") }
         if s.gate.pending != nil || s.gate.external != nil || s.scanning {

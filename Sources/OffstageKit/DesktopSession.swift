@@ -89,6 +89,8 @@ final class WindowWatch {
                      kAXUIElementDestroyedNotification, kAXMovedNotification, kAXResizedNotification] {
             let status = AXObserverAddNotification(o, app, name as CFString, Unmanaged.passUnretained(self).toOpaque())
             if name == kAXWindowCreatedNotification { listening = status == .success }
+            // Each of them would wait for an app that is busy again.
+            guard listening else { return }
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .commonModes)
     }
@@ -285,6 +287,8 @@ final class DesktopSession {
     struct Chosen: Codable, Equatable { let number: Int, pid: pid_t, birth: ProcessBirth }
     /// The apps of this run are told that they are active. See activateFront.
     var active = false
+    /// Windows of the user that macOS moved to the display while the screen was locked. They go back when it is unlocked.
+    var guests = Set<Int>()
     /// Windows a borrowed app had, or opened for the user. Those it opened for the agent belong to the task.
     var known: Set<Int>?
     var adopted = Set<Int>()
@@ -305,6 +309,7 @@ final class DesktopSession {
     var watches: [pid_t: WindowWatch] = [:]
     /// When the others were last asked whether they can.
     var asked: [pid_t: TimeInterval] = [:]
+    var asking = Set<pid_t>()
     /// When a window was last brought back on such a notice.
     var recalled: [Int: TimeInterval] = [:]
     /// Windows whose app knows where they are, and where the others were at the last look. See inform.
@@ -407,7 +412,7 @@ final class DesktopSession {
     }
     func displayCheck(_ recorder: Recorder) throws {
         guard let d = try? recorder.managedDisplay(screen), d.id == display, d.area == initialArea,
-              CGDisplayIsActive(display) != 0, CGDisplayIsMain(display) == 0,
+              isConnected(display), CGDisplayIsMain(display) == 0,
               CGDisplayIsInMirrorSet(display) == 0, CGDisplayBounds(display).contains(initialArea),
               topology == Self.physical() else { throw DesktopError("DISPLAY_CHANGED") }
         guard mac.fences(display) else { throw DesktopError("POINTER_GUARD_UNAVAILABLE") }

@@ -690,16 +690,14 @@ final class AppModel: ObservableObject {
                     r.screen = try await recorder.place(try target(req), on: id, at: cell)
                 case "remove":
                     guard let id = req.screen else { throw OffstageError(L("要写虚拟屏的 id", "Give the screen id")) }
-                    if id == "spare" { try await recorder.removeSpares() }
-                    else {
-                        let removal = try await recorder.removeScreen(id, keep: true)
-                        r.connected = removal != .gone
-                        switch removal {
-                        case .gone: break
-                        case .spare: r.note = L("窗口已放回。这块屏留着备用，同尺寸的 screen create 会直接用它，没人用会自动撤。现在就撤用 offstage screen remove spare。",
-                                                "The windows are back. The display is kept for the next screen create of the same size and removed when nobody uses it. To remove it now, run offstage screen remove spare.")
-                        case .waiting: r.note = L("后面接着的屏还在用，这块屏等它用完就撤。", "A display attached after this one is still in use. This one is removed when that is done.")
-                        }
+                    let removal = try await id == "spare" ? recorder.removeSpares() : recorder.removeScreen(id, keep: true)
+                    if id != "spare" || removal != .gone { r.connected = removal != .gone }
+                    switch removal {
+                    case .gone: break
+                    case .spare: r.note = L("窗口已放回。这块屏留着备用，同尺寸的 screen create 会直接用它，没人用会自动撤。现在就撤用 offstage screen remove spare。",
+                                            "The windows are back. The display is kept for the next screen create of the same size and removed when nobody uses it. To remove it now, run offstage screen remove spare.")
+                    case .waiting: r.note = L("后面接着的屏还在用，这块屏等它用完就撤。", "A display attached after this one is still in use. This one is removed when that is done.")
+                    case .later: r.note = L("用户的屏幕锁着或睡着了，macOS 这时挪不动窗口，也断不开虚拟屏。用户回来后会自动放回、撤掉。", "The user's screen is locked or asleep. macOS moves no windows and disconnects no displays until the user is back. Then the windows go back and the display is removed.")
                     }
                 case "list":
                     r.screens = recorder.screens

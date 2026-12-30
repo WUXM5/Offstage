@@ -9,6 +9,9 @@ private let holderLog = Logger(subsystem: "Offstage", category: "DisplayHolder")
 /// takes them over with everything on them.
 package enum DisplayHolder {
     static let version = 1
+    /// Nil in 0.10.6, which opens Offstage again only after the first crash, and only once. 2 in 0.10.7, which gives up at a second
+    /// crash within a minute.
+    static let revision = 3
 
     struct Size: Codable, Equatable { let width: Int, height: Int }
     struct Spec: Codable, Equatable { let name: String, serial: UInt32, pixels: Size, millimeters: CGSize }
@@ -25,7 +28,6 @@ package enum DisplayHolder {
     struct Answer: Codable, Equatable {
         var ok = true
         var version: Int?
-        /// Nil from 0.10.6, which opens Offstage again only after the first crash, and only once.
         var revision: Int?
         var display: UInt32?
         var displays: [UInt32]?
@@ -117,8 +119,11 @@ package enum DisplayHolder {
 
     /// Serves one run of Offstage after the other. After a crash it is opened again, and once more after each of the waits (in seconds,
     /// 30 with the time the crashed one takes to go) in which it did not come: macOS can fail to open an app that crashed a moment ago (26.7.1, 3 of 5 crashes).
-    static func serve(_ first: Int32, owner: pid_t, path: String, maker: Maker, crashWaits: [Double] = [3, 3, 6, 10], reopen: (pid_t) -> Void) {
-        var connection = first, owner = owner, displays: [UInt32: AnyObject] = [:], note: Data?, listening = false, crash: ContinuousClock.Instant?
+    /// One that crashes again within a minute is opened after the next of the pauses. After the last of them it stays closed.
+    static func serve(_ first: Int32, owner: pid_t, path: String, maker: Maker, crashWaits: [Double] = [3, 3, 6, 10],
+                      pauses: [Double] = [0, 2, 5, 10, 20], reopen: (pid_t) -> Void) {
+        var connection = first, owner = owner, displays: [UInt32: AnyObject] = [:], note: Data?, listening = false
+        var crashes = 0, crash: ContinuousClock.Instant?
         defer { if listening { unlink(path) } }
         while true {
             let ending = ExitWatch(owner)
@@ -126,7 +131,7 @@ package enum DisplayHolder {
             while let ask = try? JSONDecoder().decode(Ask.self, from: readLine(connection, limit: 1 << 26)) {
                 var answer = Answer()
                 switch ask {
-                case .hello: (answer.version, answer.revision, answer.displays, answer.note) = (version, 2, displays.keys.sorted(), note)
+                case .hello: (answer.version, answer.revision, answer.displays, answer.note) = (version, revision, displays.keys.sorted(), note)
                 case .make(let spec):
                     if let (id, display) = maker.make(spec) { (displays[id], answer.display) = (display, id) } else { answer.ok = false }
                 case .apply(let id, let sizes, let retina): answer.ok = displays[id].map { maker.apply($0, sizes, retina) } ?? false
@@ -145,13 +150,16 @@ package enum DisplayHolder {
             defer { close(server) }
             listening = listen(server, at: path)
             guard listening else { return }
+            var next: (Int32, pid_t)?
             if wait == nil {
-                // After a normal end, or when the user forced it to quit, the windows go back to the user's screen. One crash
-                // right after the other must not open it again and again.
-                guard ending.crashed, crash.map({ .now - $0 > .seconds(60) }) ?? true else { return }
+                // After a normal end, or when the user forced it to quit, the windows go back to the user's screen.
+                guard ending.crashed else { return }
+                crashes = crash.map { .now - $0 < .seconds(60) } == true ? crashes + 1 : 1
+                guard crashes <= pauses.count else { return }
+                // The user can open it in the meantime.
+                next = accept(server, within: pauses[crashes - 1])
                 crash = .now
             }
-            var next: (Int32, pid_t)?
             for seconds in wait.map({ [$0] }) ?? crashWaits where next == nil {
                 if wait == nil { reopen(owner) }
                 next = accept(server, within: seconds)
@@ -270,7 +278,7 @@ final class DisplayLink: @unchecked Sendable {
             current = nil
             return nil
         }
-        link.outdated = answer.revision == nil
+        link.outdated = (answer.revision ?? 0) < DisplayHolder.revision
         return (link, Set(answer.displays ?? []), answer.note)
     }
 

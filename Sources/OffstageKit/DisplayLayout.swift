@@ -16,13 +16,13 @@ struct DisplayMemory: Codable, Equatable {
         (hash(Array(online.keys)), hash(online.map { "\($0.key) \(Int($0.value.minX)) \(Int($0.value.minY)) \(Int($0.value.width)) \(Int($0.value.height))" }))
     }
 
-    /// online 里不含新屏。name 是一个序列号在 online 里的叫法。
-    func serial(from base: UInt32, online: [String: CGRect], frame: CGRect, name: (UInt32) -> String) -> UInt32 {
-        (base...).first { serial in
+    /// online 里不含新屏。name 是一个序列号在 online 里的叫法。known：只要系统已经记着、摆法也对的，没有时是 nil。
+    func serial(from base: UInt32, online: [String: CGRect], frame: CGRect, name: (UInt32) -> String, known: Bool = false) -> UInt32? {
+        (base..<base + 0x1000).first { serial in
             guard online[name(serial)] == nil else { return false }
             let next = Self.entry(online.merging([name(serial): frame]) { _, new in new })
-            return sets[next.set].map { $0 == next.arrangement } ?? true
-        }!
+            return sets[next.set].map { $0 == next.arrangement } ?? !known
+        }
     }
 
     mutating func note(_ online: [String: CGRect]) {
