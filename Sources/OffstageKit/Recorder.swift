@@ -1315,14 +1315,14 @@ public final class Recorder {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self else { return }
-                // 锁屏时应用的窗口都读成无效，不是关了
-                guard pending == 0, !mac.locked else { continue }
+                guard pending == 0 else { continue }
                 var changed = false
                 let standing = stages.filter { !$0.temporary }
                 for stage in standing {
                     let count = stage.placed.count
                     stage.placed.removeAll { p in
                         var role: CFTypeRef?
+                        // 锁屏时应用的窗口都读成无效，不是关了
                         return AXUIElementCopyAttributeValue(p.window, kAXRoleAttribute as CFString, &role) == .invalidUIElement && !mac.locked
                     }
                     await recognize(stage)

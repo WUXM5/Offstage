@@ -46,6 +46,7 @@ Put `offstage run` in front of the command you would run anyway. Every window th
 - Apps the command leaves open are quit when it ends, and named on stderr. To keep an app open and look at it, use a session.
 - Some apps hide their environment: those that come with macOS, Google Chrome and the apps it makes for websites, and ego lite. Offstage also recognizes them when the command starts them with `open`. If a window of one still opens on the user's screen, add `--app /path/App.app`, once per app.
 - `offstage run --active …` tells the app in front on the display that it is active, for tests that check `isActive`, `isKeyWindow` or the focus. The user keeps the front and the keyboard. It takes up to a second after the window appears, so let the test wait for the state.
+- A program that turns its run loop without ever reading events isn't told when a display connects or leaves. Its later windows then sit in the corner of the display while it believes they moved, with or without Offstage. If your test waits with `RunLoop.run` instead of `NSApp.run`, let it call `NSApp.nextEvent(matching:until:inMode:dequeue:)` about once a second.
 - Inside the command, `offstage desktop open` works on what the command started: `--window ID` with `bind`, `--executable` with `attach`, or `--app` with `launch`. The task shares the display of the run, so leave out the size. That way one `offstage run` covers a whole suite that also clicks and captures. `close` leaves the app to the command.
 - Exit code 125 means Offstage did not run the command, 127 that it was not found.
 - It cannot hold an app the user already has open and the command only brings to the front. It also does not cover XCUITest, which drives the real pointer. Use a VM for those.
@@ -161,6 +162,8 @@ Offstage does not limit the number of displays, but macOS can only keep up with 
 
 The default lease is 90 seconds. Send `heartbeat` during waits. When it runs out, input pauses and `status` reports `HEARTBEAT_EXPIRED`. The app stays open for another 10 minutes. Run `resume` and read `windows` to continue. After that Offstage closes the app.
 
+**When the user's screens sleep or are locked,** `offstage run` goes on, and a new run can start. In a session, macOS hides all windows from other apps until the screen is unlocked. Commands fail with `SCREEN_LOCKED` and the task doesn't pause, so keep sending `heartbeat` and go on when the user is back. The `target` stays valid. A display is only removed after that too. For a long unattended run that needs clicks or pictures, tell the user and put `caffeinate -d` in front of it, which keeps the screens on.
+
 Displays, windows and apps stay when Offstage crashes or is updated, and it is back in a few seconds. `offstage run` goes on by itself. Any other task pauses, and its next command fails with `RESTARTED`. Send the `end-action` of an open `begin-action`, run `resume` and read `windows` again, because targets and pictures from before no longer count. A video ends there too. After an update `stop-recording` still returns it, after a crash it fails with `RECORDING_FAILED`. A strict browser task and a reservation end with the old Offstage.
 
 After `close` the display stays connected for 10 minutes, unless the user chose otherwise, and the next task takes it. So close each task when it ends. Each time another display connects, the user's whole Mac stalls for a moment, usually a quarter of a second and sometimes a full one.
@@ -178,6 +181,8 @@ If a window hides and returns, its old `target` is dead. Read `windows` again. A
 | `OCCLUDED` | Another window covers this place, often a screenshot tool of the user. Offstage waited up to 3 seconds, and sent no click. The task keeps running. Capture again, then repeat the step |
 | `OCCLUDED_MIDWAY` | The same, but some of the clicks were sent. Capture and look before you go on |
 | `SYSTEM_DRAG` | The app started a system drag and drop, which follows the real pointer. The task keeps running. Deliver the content another way, or test it in a VM |
+| `SCREEN_LOCKED` | The user locked the screen, or it went to sleep. Nothing was sent and the task keeps running. Send `heartbeat`, and repeat the step when the screen is unlocked |
+| `DISPLAYS_ASLEEP` | The user's screens are asleep, so there are no pictures, or macOS cannot place another display. Take a free display, or wait until the screens are awake |
 | `RESTARTED` | Offstage was reopened, and the display and windows are still there. `resume`, then read `windows` |
 | `SESSION_NOT_FOUND` | The session ended. Check `recovery`, then open a new one |
 | `DISPLAY_CHANGED` | The task's display is gone. Close the session and open a new one |

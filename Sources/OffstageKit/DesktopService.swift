@@ -153,6 +153,15 @@ package final class DesktopService {
         }
     }
 
+    /// A command found something wrong with the task. Returns what to say.
+    private func refuse(_ s: DesktopSession, _ error: Error) -> DesktopError {
+        // The user locked the screen at this moment.
+        if locked { return DesktopError("SCREEN_LOCKED") }
+        let failure = Self.failure(error)
+        interrupt(s, reason: failure.code)
+        return failure
+    }
+
     func stopped(_ s: DesktopSession, _ error: Error) {
         // Its app quit during the check. That is no reason to pause.
         if s.gate.phase == .running, let pid = s.app?.processIdentifier, ProcessBirth(pid) != s.process, (try? detach(s)) != nil { return }
@@ -755,7 +764,7 @@ package final class DesktopService {
             if failed { interrupt(s, reason: "EXTERNAL_UNKNOWN", human: true) }
             else if s.gate.phase == .running {
                 do { try await scan(s) }
-                catch { interrupt(s, reason: Self.failure(error).code); throw error }
+                catch { throw refuse(s, error) }
             }
             onChange?()
             return [:]
@@ -779,17 +788,13 @@ package final class DesktopService {
         try s.gate.check(cmd.generation)
         try s.displayCheck(recorder)
         if s.dedicated && s.app != nil && !["detach", "unsubscribe", "stop-recording"].contains(cmd.op) {
-            do { try inspectWindows(s) }
-            catch {
-                interrupt(s, reason: Self.failure(error).code)
-                throw error
-            }
+            do { try inspectWindows(s) } catch { throw refuse(s, error) }
         }
         switch cmd.op {
         case "windows":
             if !s.scanning && s.gate.pending == nil {
                 do { try await scan(s) }
-                catch { if s.gate.phase == .running { interrupt(s, reason: Self.failure(error).code) }; throw error }
+                catch { throw s.gate.phase == .running ? refuse(s, error) : error }
             }
             return [:]
         case "capture", "controls", "capabilities":

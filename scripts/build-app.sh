@@ -8,8 +8,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION=0.10.7
-BUILD=30
+VERSION=0.10.8
+BUILD=31
 BUNDLE_ID="${OFFSTAGE_BUNDLE_ID:-io.github.wuxm5.vdrec}"
 SIGN="${OFFSTAGE_SIGN_IDENTITY:--}"
 ARCHS=(--arch arm64 --arch x86_64)

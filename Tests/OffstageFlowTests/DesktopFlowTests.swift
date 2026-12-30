@@ -698,6 +698,28 @@ struct DesktopFlowTests {
         }
     }
 
+    /// Right in the middle of a check, or of a command.
+    @Test(arguments: [true, false]) func lockingTheScreenPausesNoTask(command: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "peer", "executable": .string(tool)].merging(area) { a, _ in a })
+            let (app, window) = try desk.peer(task, tool), target = try await desk.attach(task, app, window)
+            for _ in 0..<8 {
+                await mac.pass(0.9)
+                mac.locksAtNextQuestion = true
+                if command { try await desk.rpc("windows", on: task, fails: "SCREEN_LOCKED") } else { await mac.pass(2) }
+                #expect(mac.locked)
+                await mac.pass(2)
+                mac.locked = false
+                #expect(try await desk.rpc("status", on: task)["interruptions"] == 0)
+            }
+            await mac.pass(2)
+            #expect(desk.targets(try await desk.rpc("windows", on: task)) == [target])
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
     /// macOS takes windows of the user along to a display that their app was on before. That looked like a display in use, so no task
     /// could start, and the next one connected yet another display.
     @Test(arguments: [true, false]) func aWindowThatMacOSMovedWhileLockedGoesHomeLater(locked: Bool) async throws {

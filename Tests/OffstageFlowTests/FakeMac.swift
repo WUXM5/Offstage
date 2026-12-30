@@ -107,6 +107,8 @@ final class FakeMac: Mac, @unchecked Sendable {
     private var removed = Set<CGDirectDisplayID>()
     /// Accessibility then shows one window for each app, without a number and in the role of an app. Its real ones are invalid (26.6.2).
     var locked = false
+    /// The user locks the screen while an app is asked.
+    var locksAtNextQuestion = false
     /// Windows of apps that had one on the next display before. macOS takes them there when it connects.
     var remembered: [Window] = []
     /// Displays that show the same as another one.
@@ -358,6 +360,7 @@ final class FakeMac: Mac, @unchecked Sendable {
         var pid: pid_t = 0
         ApplicationServices.AXUIElementGetPid(element, &pid)
         let window = stack.first { $0.reference == pid }
+        if locksAtNextQuestion, window != nil { (locked, locksAtNextQuestion) = (true, false) }
         guard let app = window?.app ?? running.first(where: { $0.pid == pid }) else { return .nothing }
         if let left = app.patience {
             app.patience = left > 0 ? left - 1 : nil

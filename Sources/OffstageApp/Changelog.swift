@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.10.8", month: 12, day: 30, items: [
+            .init(title: L("锁屏后任务接着跑", "Tasks go on after you lock the screen"),
+                  detail: L("锁屏或屏幕睡着后，Agent 跑的命令不会停，新的也能开。要点击和截图的，等你回来再接着做。只锁屏、屏还亮着时，录制也不会断。",
+                            "When your screen locks or goes to sleep, commands that agents run go on, and new ones can start. Agents that click or take screenshots go on when you're back. A recording goes on too, as long as the screen is only locked and still on.")),
+            .init(title: L("意外退出后更会自己回来", "Comes back more reliably"),
+                  detail: L("Offstage 短时间里连着意外退出，也会重新打开，虚拟屏和任务都留着。",
+                            "Offstage also opens again when it quits unexpectedly several times in a row, and your virtual displays and tasks stay.")),
+            .init(title: L("窗口更少闪过你的屏", "Fewer windows flash on your screen"),
+                  detail: L("有程序启动很慢时，别的任务的窗口以前会在你的屏上停大半秒，现在几乎看不到。",
+                            "While one program was slow to start, windows of other tasks could stay on your screen for over half a second. Now you hardly see them.")),
+        ]),
         ReleaseNote(version: "0.10.7", month: 12, day: 30, items: [
             .init(title: L("快被 macOS 注销时会提醒", "A warning before macOS logs you out"),
                   detail: L("Mac 连着跑几十万次应用后，macOS 可能突然退出登录，没保存的内容会丢。现在离得还远就会提醒你重启，太近了就先不接新任务。",

@@ -174,6 +174,8 @@ extension DesktopService {
             visible[dialog.id] = .init(pid: pid, frame: dialog.frame, layer: row.layer)
         }
         let dialogs = try dialogs(windows, visible: visible, pid: pid, session: s, since: start)
+        // Or the user locked the screen in the meantime.
+        guard !locked else { throw DesktopError("SCREEN_LOCKED") }
         // It stopped answering halfway, so windows are missing from the list that are still there.
         if StuckApps.contains(root) { s.unsettled = nil; return }
         let gated = s.dedicated
