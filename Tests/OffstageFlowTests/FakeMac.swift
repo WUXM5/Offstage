@@ -484,8 +484,8 @@ final class FakeMac: Mac, @unchecked Sendable {
     func bounds(_ display: CGDirectDisplayID) -> CGRect { screens[display] ?? .zero }
     func vendor(_ display: CGDirectDisplayID) -> UInt32 { display == Self.main ? 0x610 : 0x7664 }
     func serial(_ display: CGDirectDisplayID) -> UInt32 { display }
-    func isActive(_ display: CGDirectDisplayID) -> boolean_t { screens[display] == nil ? -1 : asleep ? 0 : 1 }
-    func isAsleep(_ display: CGDirectDisplayID) -> boolean_t { screens[display] == nil ? -1 : asleep ? 1 : 0 }
+    func isActive(_ display: CGDirectDisplayID) -> boolean_t { screens[display] == nil ? ~0 : asleep ? 0 : 1 }
+    func isAsleep(_ display: CGDirectDisplayID) -> boolean_t { screens[display] == nil ? ~0 : asleep ? 1 : 0 }
     func isMain(_ display: CGDirectDisplayID) -> boolean_t { display == Self.main ? 1 : 0 }
     func isMirrored(_ display: CGDirectDisplayID) -> boolean_t { mirrored.contains(display) ? 1 : 0 }
     func isBuiltin(_ display: CGDirectDisplayID) -> boolean_t { display == Self.main ? 1 : 0 }

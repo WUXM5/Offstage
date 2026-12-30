@@ -28,8 +28,8 @@ enum SharingIndicator {
 
 extension DesktopService {
     func connect(_ cmd: DesktopRequest, _ s: DesktopSession) async throws {
-        if let h = s.halfway, s.app != nil, h.operation == cmd.op, h.args["pid"] == cmd.args["pid"], h.args["window"] == cmd.args["window"] {
-            return try await finishConnecting(cmd, s, selected: h.selected, owned: h.owned)
+        if let h = s.halfway, s.app != nil, h.operation == cmd.op, h.args.filter({ $0.key != "wait" }) == cmd.args.filter({ $0.key != "wait" }) {
+            return try await finishConnecting(cmd, s, selected: h.selected, owned: h.owned, again: true)
         }
         guard s.app == nil else { throw DesktopError("OCCUPIED") }
         let app: NSRunningApplication
@@ -79,7 +79,7 @@ extension DesktopService {
     }
 
     /// The app is the task's. Wait for its windows.
-    private func finishConnecting(_ cmd: DesktopRequest, _ s: DesktopSession, selected: Int?, owned: Bool) async throws {
+    private func finishConnecting(_ cmd: DesktopRequest, _ s: DesktopSession, selected: Int?, owned: Bool, again: Bool = false) async throws {
         s.halfway = nil
         defer { if locked, s.targets.isEmpty { s.halfway = .init(operation: cmd.op, args: cmd.args, selected: selected, owned: owned) } }
         guard let app = s.app, let born = s.process else { throw DesktopError("STALE_TARGET") }
@@ -94,8 +94,11 @@ extension DesktopService {
             }
         }
         watchWindows(s, pid)
-        if s.adapter == .hidden { try await revealHidden(cmd, s) }
-        if s.adapter == .chrome { try await browserWindow(cmd, s); return }
+        // The first attempt can have opened its window already.
+        if !again || Windows.visibleWindowSnapshot(includingPanels: true)?.values.contains(where: { $0.pid == pid }) != true {
+            if s.adapter == .hidden { try await revealHidden(cmd, s) }
+            if s.adapter == .chrome { try await browserWindow(cmd, s); return }
+        }
         let until = now + 6
         repeat {
             try validateConnection(cmd, s)

@@ -123,7 +123,8 @@ package enum DisplayHolder {
     static func serve(_ first: Int32, owner: pid_t, path: String, maker: Maker, crashWaits: [Double] = [3, 3, 6, 10],
                       pauses: [Double] = [0, 2, 5, 10, 20], reopen: (pid_t) -> Void) {
         var connection = first, owner = owner, displays: [UInt32: AnyObject] = [:], note: Data?, listening = false
-        var crashes = 0, crash: ContinuousClock.Instant?
+        // Crashes in a row, each within a minute after it was opened again
+        var crashes = 0, opened: ContinuousClock.Instant?
         defer { if listening { unlink(path) } }
         while true {
             let ending = ExitWatch(owner)
@@ -154,11 +155,10 @@ package enum DisplayHolder {
             if wait == nil {
                 // After a normal end, or when the user forced it to quit, the windows go back to the user's screen.
                 guard ending.crashed else { return }
-                crashes = crash.map { .now - $0 < .seconds(60) } == true ? crashes + 1 : 1
+                crashes = opened.map { .now - $0 < .seconds(60) } == true ? crashes + 1 : 1
                 guard crashes <= pauses.count else { return }
                 // The user can open it in the meantime.
                 next = accept(server, within: pauses[crashes - 1])
-                crash = .now
             }
             for seconds in wait.map({ [$0] }) ?? crashWaits where next == nil {
                 if wait == nil { reopen(owner) }
@@ -166,6 +166,7 @@ package enum DisplayHolder {
             }
             guard let next else { return }
             (connection, owner) = next
+            if wait == nil { opened = .now }
         }
     }
 

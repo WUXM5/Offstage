@@ -791,11 +791,10 @@ struct DesktopFlowTests {
                 runs.append(try await desk.rpc("open", ["task": .string("tests \(number)"), "run": true]))
                 await mac.pass(3)
                 if number == 0 {
-                    // Its app is busy just then.
+                    // Its app is busy just then, and for a while after the user is back for good.
                     window.app.mute = true
                     mac.locked = false
                     await mac.pass(0.6)
-                    window.app.mute = false
                 }
             }
             #expect(try desk.area(runs[1]).intersects(windows[1].drawn))
@@ -803,7 +802,9 @@ struct DesktopFlowTests {
             await mac.pass(3)
             #expect(windows[1].drawn != homes[1])
             mac.locked = false
-            await mac.pass(3)
+            await mac.pass(20)
+            windows[0].app.mute = false
+            await mac.pass(5)
             #expect(windows.map(\.drawn) == homes)
             for run in runs { #expect(try await desk.rpc("close", on: run)["closed"] == true) }
             for window in windows { mac.quit(window.app) }
@@ -865,6 +866,79 @@ struct DesktopFlowTests {
         }
     }
 
+    /// The agent has only one of them.
+    @Test func theOtherWindowOfABorrowedAppGoesHome() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 320, y: 190, width: 500, height: 300)
+            let app = mac.launch(tool), window = mac.open(app, CGRect(x: 120, y: 90, width: 600, height: 400)), other = mac.open(app, home)
+            let loan = try await desk.rpc("open", ["task": "loan", "window": .int(window.number)])
+            _ = try await desk.rpc("bind", on: loan)
+            await mac.pass(2)
+            (mac.locked, mac.remembered) = (true, [other])
+            let run = try await desk.rpc("open", ["task": "tests", "run": true])
+            await mac.pass(3)
+            #expect(other.drawn != home)
+            mac.locked = false
+            await mac.pass(5)
+            #expect(other.drawn == home)
+            for item in [run, loan] { #expect(try await desk.rpc("close", on: item)["closed"] == true) }
+            mac.quit(app)
+        }
+    }
+
+    /// A window that is out when the screen locks has no less time to come back.
+    @Test func aWindowThatIsOutWhenTheScreenLocksComesBack() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "peer", "executable": .string(tool)].merging(area) { a, _ in a })
+            let (app, window) = try desk.peer(task, tool), place = window.frame, target = try await desk.attach(task, app, window)
+            for n in 0..<12 {
+                await mac.pass(6)
+                try await desk.rpc("heartbeat", on: task)
+                let action = n % 2 == 0 ? try await desk.rpc("begin-action", on: task, ["target": target]) : nil
+                // Its app is busy, or it would be back at once.
+                app.mute = n > 5
+                mac.place(window, CGRect(x: 80, y: 120, width: 640, height: 480))
+                await mac.pass(0.02 * Double(n / 2) * (n > 5 ? 10 : 1))
+                (mac.locked, app.mute) = (true, false)
+                await mac.pass(5)
+                if let id = action?["receipt"]?.fields?["id"] { try await desk.rpc("end-action", on: task, ["id": id]) }
+                await mac.pass(5)
+                mac.locked = false
+                await mac.pass(3)
+                #expect(try window.drawn == place && desk.area(task).contains(window.drawn), "\(n)")
+                #expect(try await desk.rpc("status", on: task)["interruptions"] == 0, "\(n)")
+            }
+            #expect(desk.targets(try await desk.rpc("windows", on: task)) == [target])
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// The user is back for a moment only.
+    @Test func windowsGoBackAfterASecondLock() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, recorder = desk.recorder, home = CGRect(x: 120, y: 90, width: 600, height: 400)
+            recorder.spareLife = .seconds(600)
+            let app = mac.launch(tool), window = mac.open(app, home)
+            for n in 0..<12 {
+                let screen = try await mac.finish { try await recorder.createScreen(width: 1920, height: 1080) }
+                _ = try await mac.finish { try await recorder.place(.window(WindowQuery(id: window.number)), on: screen.id, at: nil) }
+                let there = window.drawn
+                mac.locked = true
+                await mac.pass(2)
+                _ = try await mac.finish { try await recorder.removeScreen(screen.id, keep: true) }
+                (mac.locked, mac.locksAfter) = (false, n)
+                await mac.pass(5)
+                (mac.locked, mac.locksAfter) = (false, nil)
+                await mac.pass(15)
+                #expect(window.drawn == home, "\(n) \(there)")
+            }
+            recorder.spareLife = .zero
+            mac.quit(app)
+        }
+    }
+
     /// Only until they are home.
     @Test func aWindowThatIsBackOnTheDisplayKeepsItInUse() async throws {
         try await FakeDesk.run { desk in
@@ -920,7 +994,8 @@ struct DesktopFlowTests {
             _ = try await mac.finish { try await recorder.place(.window(WindowQuery(id: window.number)), on: screen.id, at: nil) }
             #expect(window.drawn != home)
             // Its app opened this one there by itself.
-            let extra = mac.open(app, window.drawn.offsetBy(dx: 40, dy: 40)), there = window.drawn
+            let other = mac.launch(tool), there = window.drawn
+            let extra = mac.open(app, there.offsetBy(dx: 40, dy: 40)), late = mac.open(other, there.offsetBy(dx: 80, dy: 80))
             mac.locked = true
             await mac.pass(5)
             let removal = try await mac.finish { try await recorder.removeScreen(screen.id, keep: true) }
@@ -928,16 +1003,18 @@ struct DesktopFlowTests {
             await mac.pass(30)
             #expect(window.drawn != home && mac.screens.count == 2)
             // It is busy when the user is back.
-            app.mute = true
+            (app.mute, other.mute) = (true, true)
             mac.locked = false
             await mac.pass(4)
             #expect(mac.screens.count == 2)
             app.mute = false
             #expect(try await desk.until(10) { window.drawn == home })
+            other.mute = false
             #expect(try await desk.until(10) { mac.screens.count == (keep ? 2 : 1) })
+            #expect(try await desk.until(3) { !there.intersects(late.drawn) })
             #expect(window.drawn == home && !there.intersects(extra.drawn))
             recorder.spareLife = .zero
-            mac.quit(app)
+            for app in [app, other] { mac.quit(app) }
         }
     }
 
@@ -1023,6 +1100,23 @@ struct DesktopFlowTests {
             _ = try await change { try await desk.rpc("close", on: batch) }
             #expect(mac.connections == 1)
             #expect(mac.screens.count == 1)
+        }
+    }
+
+    /// The same while the user unlocks the screen. Nobody could ask the app before.
+    @Test(arguments: [0.3, 0.8, 1.2], [1, 2.5]) func aWindowFromTheStripKeepsItsSizeAfterALock(unlocked: TimeInterval, turned: TimeInterval) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 250, y: 100, width: 1000, height: 632), window = mac.open(mac.launch("/bin/ls"), home)
+            await mac.pass(1)
+            window.drawn = CGRect(x: 16, y: 355, width: 102, height: 102)
+            mac.locked = true
+            mac.after(unlocked) { mac.locked = false }
+            mac.after(turned) { window.drawn = window.frame }
+            let run = try await desk.rpc("open", ["task": "tests", "run": true])
+            await mac.pass(8)
+            #expect(window.frame == home)
+            #expect(try await desk.rpc("close", on: run)["closed"] == true)
+            mac.quit(window.app)
         }
     }
 

@@ -1176,7 +1176,10 @@ public final class Recorder {
             for window in AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self) ?? [] { actual[Windows.id(of: window)] = AX.frame(window) }
         }
         // 锁屏时应用不说
-        return DisplacedWindows(mac.locked ? shown : shown.filter { actual[$0.key] == $0.value.frame }, owner: owner)
+        let unchecked = mac.locked
+        var windows = DisplacedWindows(unchecked ? shown : shown.filter { actual[$0.key] == $0.value.frame }, owner: owner)
+        windows.unchecked = unchecked
+        return windows
     }
 
     /// 锁屏时被系统搬到新屏上的窗口，和它们的原位。解锁后才搬得动，在那之前不算占着那块屏。
@@ -1217,13 +1220,13 @@ public final class Recorder {
                 let batch = guests
                 guard !batch.isEmpty else { homecoming = nil; return }
                 var windows = DisplacedWindows(Dictionary(batch.map { ($0.id, .init(pid: $0.pid, frame: $0.original)) }) { a, _ in a })
-                for _ in 0..<100 where !windows.settled && !mac.locked {
-                    moveBack(&windows, late: false)
+                for _ in 0..<30 where !windows.settled && !mac.locked {
+                    moveBack(&windows, late: false, claimed: true)
                     try? await Task.sleep(for: .milliseconds(100))
                 }
-                // 又锁上了，还没到家的下次再搬
-                let left = mac.locked ? windows.away : []
-                guests.removeAll { batch.contains($0) && !left.contains($0.id) }
+                // 应用正忙、又锁了屏的，接着等
+                guests.removeAll { batch.contains($0) && !windows.away.contains($0.id) }
+                if !guests.isEmpty { try? await Task.sleep(for: .seconds(1)) }
             }
         }
     }
@@ -1242,7 +1245,7 @@ public final class Recorder {
     /// 还会被扔到主屏中央（2026-12-23 虚拟机实测，约四分之一）。只复原切换前后确实发生变化的同一扇普通窗口。
     /// 只查一次不够：应用平时过约 0.1 秒才动，用户按着鼠标时要等松手，比主屏高的窗口搬回去后要再设一次高度。
     private func restoreDisplacedWindows(_ windows: DisplacedWindows, new: CGRect? = nil) async {
-        if mac.locked {
+        if mac.locked || windows.unchecked {
             if let new { await keepGuests(windows, on: new) }
             return
         }
@@ -1264,7 +1267,8 @@ public final class Recorder {
         }
     }
 
-    private func moveBack(_ windows: inout DisplacedWindows, late: Bool) {
+    /// claimed：任务认领了的应用，它的窗口也搬
+    private func moveBack(_ windows: inout DisplacedWindows, late: Bool, claimed: Bool = false) {
         guard var now = Windows.visibleWindowSnapshot() else { return }
         // 调用方已经拿到虚拟屏，这时到了屏上的窗口可能是它自己摆的
         if late { now = now.filter { window in !stages.contains { $0.display.bounds.intersects(window.value.frame) } } }
@@ -1273,7 +1277,7 @@ public final class Recorder {
             < ContinuousClock.now - windows.start
         for (id, frame) in windows.check(now, pointer: used ? mac.pointer : nil) {
             // 逐扇再核对：查找要花时间，其间用户可能开始拖，窗口也可能又动了
-            guard !pressed(), let seen = now[id], isUsers(seen.pid, ending: windows.owner), let window = try? Windows.find(WindowQuery(id: id)),
+            guard !pressed(), let seen = now[id], claimed || isUsers(seen.pid, ending: windows.owner), let window = try? Windows.find(WindowQuery(id: id)),
                   AX.value(window, "AXFullScreen", as: Bool.self) != true,
                   let actual = AX.frame(window), actual == seen.frame, !pressed() else { continue }
             AX.setFrame(window, frame, sizeFirst: true)
@@ -1359,9 +1363,12 @@ public final class Recorder {
                     // 屏已经移除、留着备用，窗口这时才认回来
                     if stage.parked {
                         for p in stage.placed { await restore(p) }
-                        if stage.owing > 0, !mac.locked {
-                            stage.owing = stage.missing.isEmpty ? 0 : stage.owing - 1
-                            if stage.owing == 0 { evacuate(stage) }
+                        if mac.locked {
+                            // 又锁上了，放没放回说不准，下次再放
+                            stage.missing += stage.placed.compactMap(Self.saved)
+                        } else if stage.owing > 0 {
+                            evacuate(stage, patience: 0.25)
+                            stage.owing = stage.missing.isEmpty && isClear(stage.area) ? 0 : stage.owing - 1
                         }
                         stage.placed = []
                     }
@@ -1390,15 +1397,15 @@ public final class Recorder {
     }
 
     /// 应用自己开到这块屏上的窗口没有原位，挪到实体屏上，不然就留在看不见的地方了。
-    private func evacuate(_ stage: Stage) {
+    private func evacuate(_ stage: Stage, patience: Float = 1) {
         // 刚放回去的那几扇，窗口服务器报的可能还是旧位置
-        let own = Set(stage.placed.map(\.id))
+        let own = Set(stage.placed.map(\.id) + stage.missing.map(\.id))
         let left = Windows.visibleWindows().filter { !own.contains($0.key) && !isGuest($0.key, $0.value.pid) && stage.area.intersects($0.value.frame) }
         guard !left.isEmpty, let host = hostArea else { return }
         lateWatch?.cancel()
         for pid in Set(left.values.map(\.pid)) {
             let app = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(app, 1)
+            AXUIElementSetMessagingTimeout(app, patience)
             // 辅助功能只列真正的窗口。标题栏按钮、提示和弹出层在窗口服务器里也各算一个，它们跟着窗口走
             for window in AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self) ?? [] {
                 guard let shown = left[Windows.id(of: window)]?.frame, let own = AX.frame(window) else { continue }

@@ -10,6 +10,8 @@ struct DisplacedWindows {
     private(set) var original: [Int: Windows.VisibleWindow]
     /// 上次看时不在原位的。还没看过时是全部
     private(set) var away: Set<Int>
+    /// 锁屏时记的，应用没有确认过。台前调度侧栏里的窗口，这里可能是缩略图的位置和大小
+    var unchecked = false
     private var last: [Int: CGRect]
     private var attempts: [Int: Int] = [:]
     private var calm = 0

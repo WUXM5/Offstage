@@ -85,7 +85,7 @@ package final class DesktopService {
         watch()
     }
 
-    private var movedWhileLocked = false
+    private var movedWhileLocked = false, wasLocked = false
 
     /// The user connected or removed a display, closed the lid or rearranged
     /// the screens. macOS and VirtualScreen need a moment to finish.
@@ -294,7 +294,12 @@ package final class DesktopService {
         }
         // As soon as the screen is unlocked, the user would see windows that opened there in the meantime.
         let open = sessions.values.contains { $0.endedAt == nil }, locked = open && mac.locked
-        if movedWhileLocked, !locked { movedWhileLocked = false; followDisplays() }
+        if wasLocked, !locked {
+            // Nobody could move them back.
+            for s in sessions.values { s.strays.restart() }
+            if movedWhileLocked { movedWhileLocked = false; followDisplays() }
+        }
+        wasLocked = locked
         let rows = open ? Windows.visibleWindowSnapshot(includingPanels: true) : nil
         for s in Array(sessions.values) {
             if let end = s.endedAt {
@@ -768,12 +773,9 @@ package final class DesktopService {
             s.gate.endExternal(token, failed: failed)
             if failed { interrupt(s, reason: "EXTERNAL_UNKNOWN", human: true) }
             else if s.gate.phase == .running {
-                do { try await scan(s) }
-                catch {
-                    let failure = refuse(s, error)
-                    // The action is over, and the next check looks at the windows.
-                    guard failure.code == "SCREEN_LOCKED" else { throw failure }
-                }
+                // The action is over, whatever can be seen of the windows now.
+                if locked { s.dirty = true }
+                else { do { try await scan(s) } catch { throw refuse(s, error) } }
             }
             onChange?()
             return [:]
