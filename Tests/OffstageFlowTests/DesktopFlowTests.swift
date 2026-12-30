@@ -943,6 +943,44 @@ struct DesktopFlowTests {
         }
     }
 
+    /// It is in the strip of Stage Manager by then, and nothing can move it. Its app does answer.
+    @Test func aWindowThatCannotBeMovedIsLeftAlone() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 320, y: 190, width: 500, height: 300), app = mac.launch("/bin/ls"), window = mac.open(app, home)
+            await mac.pass(1)
+            (mac.locked, mac.remembered) = (true, [window])
+            let run = try await desk.rpc("open", ["task": "tests", "run": true])
+            #expect(desk.recorder.saved.guests?.count == 1)
+            window.drawn = CGRect(x: 16, y: 355, width: 102, height: 102)
+            mac.locked = false
+            await mac.pass(10)
+            #expect(desk.recorder.saved.guests == nil)
+            #expect(try await desk.rpc("close", on: run)["closed"] == true)
+            mac.quit(app)
+        }
+    }
+
+    /// The screen locks just when Offstage looks whether the user closed a window.
+    @Test func aStandingDisplayKeepsItsWindowsThroughALock() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 120, y: 90, width: 600, height: 400), app = mac.launch(tool), window = mac.open(app, home)
+            let screen = try await mac.finish { try await desk.recorder.createScreen(width: 1920, height: 1080) }
+            _ = try await mac.finish { try await desk.recorder.place(.window(WindowQuery(id: window.number)), on: screen.id, at: nil) }
+            for n in 0..<4 {
+                mac.locksAfter = n
+                await mac.pass(5)
+                #expect(mac.locked)
+                mac.locked = false
+                await mac.pass(2)
+                #expect(desk.recorder.screens.first?.windows == [window.number], "\(n)")
+            }
+            try await mac.finish { try await desk.recorder.removeScreen(screen.id) }
+            await mac.pass(0.1)
+            #expect(window.drawn == home)
+            mac.quit(app)
+        }
+    }
+
     /// The user is back for a moment only.
     @Test func windowsGoBackAfterASecondLock() async throws {
         try await FakeDesk.run { desk in
