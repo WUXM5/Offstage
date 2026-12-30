@@ -107,8 +107,8 @@ final class FakeMac: Mac, @unchecked Sendable {
     private var removed = Set<CGDirectDisplayID>()
     /// Accessibility then shows one window for each app, without a number and in the role of an app. Its real ones are invalid (26.6.2).
     var locked = false
-    /// The user locks the screen while an app is asked.
-    var locksAtNextQuestion = false
+    /// The user locks the screen when an app has been asked this often about its windows.
+    var locksAfter: Int?
     /// Windows of apps that had one on the next display before. macOS takes them there when it connects.
     var remembered: [Window] = []
     /// Displays that show the same as another one.
@@ -360,7 +360,10 @@ final class FakeMac: Mac, @unchecked Sendable {
         var pid: pid_t = 0
         ApplicationServices.AXUIElementGetPid(element, &pid)
         let window = stack.first { $0.reference == pid }
-        if locksAtNextQuestion, window != nil { (locked, locksAtNextQuestion) = (true, false) }
+        if window != nil, let left = locksAfter {
+            locksAfter = left > 0 ? left - 1 : nil
+            if left == 0 { locked = true }
+        }
         guard let app = window?.app ?? running.first(where: { $0.pid == pid }) else { return .nothing }
         if let left = app.patience {
             app.patience = left > 0 ? left - 1 : nil
@@ -517,7 +520,7 @@ final class FakeMac: Mac, @unchecked Sendable {
         if agent { fenced = true }
         let id = Self.main + CGDirectDisplayID(connections), all = screens.values
         screens[id] = CGRect(x: all.map(\.maxX).max()!, y: all.map(\.maxY).max()!, width: CGFloat(width), height: CGFloat(height))
-        for window in remembered { place(window, window.frame.offsetBy(dx: screens[id]!.minX, dy: screens[id]!.minY)) }
+        for window in remembered { place(window, CGRect(origin: CGPoint(x: screens[id]!.minX + 120, y: screens[id]!.minY + 90), size: window.frame.size)) }
         remembered = []
         return Display(id, self, isolatedTrial: isolatedTrial)
     }

@@ -265,19 +265,18 @@ extension DesktopSession {
         }
     }
 
-    var needsDisplay: Bool {
+    func needsDisplay(_ recorder: Recorder) -> Bool {
         guard endedAt == nil, dedicated else { return false }
         if let pid = scopePID ?? pendingPID, let process, ProcessBirth(pid) == process { return true }
-        return hasVisibleHelpers || gate.pending != nil || gate.external != nil || !displayVacant
+        return hasVisibleHelpers || gate.pending != nil || gate.external != nil || !displayVacant(recorder)
     }
 
     /// Do not unplug a display from underneath an unbound window. This
     /// includes a launcher that has not called attach yet.
-    var displayVacant: Bool {
+    func displayVacant(_ recorder: Recorder) -> Bool {
         guard isConnected(display) else { return true }
         guard let rows = Windows.visibleWindowSnapshot() else { return false }
-        let bounds = CGDisplayBounds(display)
-        return !rows.contains { !guests.contains($0.key) && bounds.intersects($0.value.frame) }
+        return recorder.isClear(CGDisplayBounds(display), in: rows)
     }
 }
 

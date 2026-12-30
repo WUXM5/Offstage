@@ -182,6 +182,7 @@ If a window hides and returns, its old `target` is dead. Read `windows` again. A
 | `OCCLUDED_MIDWAY` | The same, but some of the clicks were sent. Capture and look before you go on |
 | `SYSTEM_DRAG` | The app started a system drag and drop, which follows the real pointer. The task keeps running. Deliver the content another way, or test it in a VM |
 | `SCREEN_LOCKED` | The user locked the screen, or it went to sleep. Nothing was sent and the task keeps running. Send `heartbeat`, and repeat the step when the screen is unlocked |
+| `SCREEN_LOCKED_MIDWAY` | The same, but part of the text, clicks or drag was sent. Capture and look before you go on |
 | `DISPLAYS_ASLEEP` | The user's screens are asleep, so there are no pictures, or macOS cannot place another display. Take a free display, or wait until the screens are awake |
 | `RESTARTED` | Offstage was reopened, and the display and windows are still there. `resume`, then read `windows` |
 | `SESSION_NOT_FOUND` | The session ended. Check `recovery`, then open a new one |

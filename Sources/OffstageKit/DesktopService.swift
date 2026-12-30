@@ -59,6 +59,7 @@ package final class DesktopService {
     package init(recorder: Recorder, folder: URL? = nil) {
         self.recorder = recorder
         store = DesktopStore(folder: folder ?? DesktopStore.support)
+        recorder.belongsToTask = { [weak self] pid in self?.sessions.values.contains { $0.endedAt == nil && $0.runs(pid) } ?? false }
         recorder.beforeDisplayChange = { [weak self] in await self?.holdForDisplays() }
         recorder.afterDisplayChange = { [weak self] in await self?.displaysChanged(quiet: 0.3) }
     }
@@ -76,11 +77,15 @@ package final class DesktopService {
 
     private func displaysChanged(quiet: Double) async {
         await settle(quiet: quiet)
+        // Windows stayed where macOS put them.
+        if mac.locked { movedWhileLocked = true }
         moves -= 1
         holds -= 1
         // A display left over from a recording or from `screen remove` has to go in time as well.
         watch()
     }
+
+    private var movedWhileLocked = false
 
     /// The user connected or removed a display, closed the lid or rearranged
     /// the screens. macOS and VirtualScreen need a moment to finish.
@@ -282,13 +287,14 @@ package final class DesktopService {
         }
         for item in reservations.values where item.expired(now) && !item.closing {
             Task { @MainActor in
-                if !self.holding && item.readyToRemove(at: self.now, active: DesktopIdle.recentInput || !item.base.displayVacant) {
+                if !self.holding && item.readyToRemove(at: self.now, active: DesktopIdle.recentInput || !item.base.displayVacant(self.recorder)) {
                     _ = try? await self.closeReservation(item)
                 }
             }
         }
         // As soon as the screen is unlocked, the user would see windows that opened there in the meantime.
         let open = sessions.values.contains { $0.endedAt == nil }, locked = open && mac.locked
+        if movedWhileLocked, !locked { movedWhileLocked = false; followDisplays() }
         let rows = open ? Windows.visibleWindowSnapshot(includingPanels: true) : nil
         for s in Array(sessions.values) {
             if let end = s.endedAt {
@@ -674,7 +680,6 @@ package final class DesktopService {
             guard !stopping else { throw DesktopError(restarting ? "RESTARTING" : "SHUTTING_DOWN") }
             // The number can have come in meanwhile.
             try requirePorts()
-            s.guests = recorder.guestWindows
             guard recorder.isClear(area) else { throw DesktopError("OCCUPIED") }
             try cmd.validate(now: Date().timeIntervalSince1970)
             if !reserved.isEmpty {
@@ -764,7 +769,11 @@ package final class DesktopService {
             if failed { interrupt(s, reason: "EXTERNAL_UNKNOWN", human: true) }
             else if s.gate.phase == .running {
                 do { try await scan(s) }
-                catch { throw refuse(s, error) }
+                catch {
+                    let failure = refuse(s, error)
+                    // The action is over, and the next check looks at the windows.
+                    guard failure.code == "SCREEN_LOCKED" else { throw failure }
+                }
             }
             onChange?()
             return [:]
@@ -865,13 +874,18 @@ package final class DesktopService {
             onChange?()
             return extra
         } catch {
-            let failure = !sent && locked ? DesktopError("SCREEN_LOCKED") : Self.failure(error)
+            let failure = locked ? DesktopError(sent ? "SCREEN_LOCKED_MIDWAY" : "SCREEN_LOCKED") : Self.failure(error)
+            // Nobody can say now when the rest of a drag would follow.
+            if locked, sent, s.device?.pressed == true || (s.device?.keysHeld ?? 0) > 0 {
+                s.releaseInput()
+                try? store.save(s.journal)
+            }
             s.gate.finish(cmd.request, result: receipt(sent ? "unknown" : "refused", "unknown", failure.code))
             let unsafe = ["ISOLATION_BREACH","STALE_TARGET","FOCUS_MISMATCH","DISPLAY_CHANGED","PERMISSION_REQUIRED",
                           "TARGET_AMBIGUOUS","UNSAFE_DIALOG","RELEASE_UNKNOWN","OUT_OF_SCOPE","PLACEMENT_FAILED","RECOVERY_WRITE_FAILED",
                           "WINDOW_ESCAPED","WINDOW_CENSUS_FAILED","BROWSER_PIPE_FAILED","BACKGROUND_LAUNCH_FAILED"]
             // After a system drag the button is up again and nothing moved. A busy app has lost nothing, and a covered one got nothing.
-            if s.gate.phase == .running && !["SYSTEM_DRAG", "APP_BUSY", "OCCLUDED", "OCCLUDED_MIDWAY", "SCREEN_LOCKED", "DISPLAYS_ASLEEP"].contains(failure.code) && (sent || s.device?.lease == nil && s.device != nil || unsafe.contains(failure.code) ||
+            if s.gate.phase == .running && !["SYSTEM_DRAG", "APP_BUSY", "OCCLUDED", "OCCLUDED_MIDWAY", "SCREEN_LOCKED", "SCREEN_LOCKED_MIDWAY", "DISPLAYS_ASLEEP"].contains(failure.code) && (sent || s.device?.lease == nil && s.device != nil || unsafe.contains(failure.code) ||
                 (cmd.op == "launch" && (s.app != nil || s.browser != nil))) {
                 interrupt(s, reason: failure.code)
             }
@@ -966,7 +980,7 @@ package final class DesktopService {
         }
         // A save sheet or a live peer must stay on its display. Removing
         // it here would make macOS move the windows onto a physical screen.
-        if !force, !reservations.isEmpty || sessions.values.contains(where: { $0.needsDisplay }) {
+        if !force, !reservations.isEmpty || sessions.values.contains(where: { $0.needsDisplay(recorder) }) {
             stopping = false
             watch()
             return false

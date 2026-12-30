@@ -28,6 +28,9 @@ enum SharingIndicator {
 
 extension DesktopService {
     func connect(_ cmd: DesktopRequest, _ s: DesktopSession) async throws {
+        if let h = s.halfway, s.app != nil, h.operation == cmd.op, h.args["pid"] == cmd.args["pid"], h.args["window"] == cmd.args["window"] {
+            return try await finishConnecting(cmd, s, selected: h.selected, owned: h.owned)
+        }
         guard s.app == nil else { throw DesktopError("OCCUPIED") }
         let app: NSRunningApplication
         let selected: Int?
@@ -72,6 +75,15 @@ extension DesktopService {
             s.noteActivation(pid)
             throw DesktopError("ISOLATION_BREACH")
         }
+        try await finishConnecting(cmd, s, selected: selected, owned: owned)
+    }
+
+    /// The app is the task's. Wait for its windows.
+    private func finishConnecting(_ cmd: DesktopRequest, _ s: DesktopSession, selected: Int?, owned: Bool) async throws {
+        s.halfway = nil
+        defer { if locked, s.targets.isEmpty { s.halfway = .init(operation: cmd.op, args: cmd.args, selected: selected, owned: owned) } }
+        guard let app = s.app, let born = s.process else { throw DesktopError("STALE_TARGET") }
+        let pid = app.processIdentifier
         try validateConnection(cmd, s)
         if owned {
             let limit = now + 5
@@ -175,7 +187,7 @@ extension DesktopService {
         }
         let dialogs = try dialogs(windows, visible: visible, pid: pid, session: s, since: start)
         // Or the user locked the screen in the meantime.
-        guard !locked else { throw DesktopError("SCREEN_LOCKED") }
+        guard !locked else { s.dirty = true; throw DesktopError("SCREEN_LOCKED") }
         // It stopped answering halfway, so windows are missing from the list that are still there.
         if StuckApps.contains(root) { s.unsettled = nil; return }
         let gated = s.dedicated
@@ -521,7 +533,7 @@ extension DesktopService {
             try store.save(s.journal)
             guard !s.journal.pendingRelease else { throw DesktopError("RELEASE_UNKNOWN") }
             if s.dedicated && !s.borrowed && s.host == nil {
-                guard await waitUntil(1, { s.displayVacant }) else { throw DesktopError("OCCUPIED") }
+                guard await waitUntil(1, { s.displayVacant(self.recorder) }) else { throw DesktopError("OCCUPIED") }
             }
             if let id = s.reservation {
                 guard let item = reservations[id] else { throw DesktopError("RESERVATION_REVOKED") }

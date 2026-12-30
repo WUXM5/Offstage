@@ -136,6 +136,7 @@ package struct DesktopError: LocalizedError, Equatable {
         case "OCCLUDED": return L("另一个应用的窗口盖住了这里，这一步没有做。任务没有停，稍后再试。", "A window of another app covers this place, so nothing was sent. The task keeps running. Try again in a moment.")
         case "DISPLAYS_ASLEEP": return L("用户的屏幕睡着了，macOS 这时不给画面。任务没有停，亮屏后再截图。", "The user's screens are asleep, and macOS gives no pictures then. The task keeps running. Capture again when the screens are awake.")
         case "SCREEN_LOCKED": return L("用户锁了屏，macOS 这时把所有窗口都藏了起来，没法操作。任务没有停，解锁后接着做，窗口编号不变。", "The user's screen is locked, and macOS hides all windows until it is unlocked. The task keeps running, and its targets stay valid. Go on after that.")
+        case "SCREEN_LOCKED_MIDWAY": return L("做到一半时用户锁了屏，可能只做了一部分。任务没有停，解锁后先重新截图看看。", "The user locked the screen in the middle of this, and part of it may be done. The task keeps running. Capture again after the screen is unlocked, before you go on.")
         case "NO_RECORDING": return L("找不到这段任务录像。路径用 stop-recording 返回的 movie。", "There is no such recording of a task. Use the movie path that stop-recording returned.")
         case "APP_BUSY": return L("应用正忙，暂时没有回应。任务没有停，稍后再试。", "The app is busy and did not answer. The task keeps running. Try again in a moment.")
         case "SESSION_NOT_FOUND": return L("找不到这个会话。它可能已经结束、Offstage 重启过，或是由别的客户端开启的。", "No such session here. It ended, Offstage restarted, or another client opened it.")

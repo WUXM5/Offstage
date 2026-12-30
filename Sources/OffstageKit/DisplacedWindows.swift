@@ -8,6 +8,8 @@ struct DisplacedWindows {
     /// 正在结束的会话。它借的窗口已经还给用户，拔屏时一样要看着
     let owner: UUID?
     private(set) var original: [Int: Windows.VisibleWindow]
+    /// 上次看时不在原位的。还没看过时是全部
+    private(set) var away: Set<Int>
     private var last: [Int: CGRect]
     private var attempts: [Int: Int] = [:]
     private var calm = 0
@@ -15,6 +17,7 @@ struct DisplacedWindows {
     init(_ before: [Int: Windows.VisibleWindow], owner: UUID? = nil) {
         self.owner = owner
         original = before
+        away = Set(before.keys)
         last = before.mapValues(\.frame)
     }
 
@@ -34,6 +37,7 @@ struct DisplacedWindows {
         let moved = original.filter { id, old in
             now[id].map { $0.pid == old.pid && $0.frame != old.frame } == true && attempts[id, default: 0] < 3
         }
+        away = Set(moved.keys)
         calm = moved.isEmpty ? calm + 1 : 0
         return moved.mapValues(\.frame)
     }

@@ -147,10 +147,10 @@ func CGMainDisplayID() -> CGDirectDisplayID { mac.mainDisplay }
 func CGDisplayBounds(_ display: CGDirectDisplayID) -> CGRect { mac.bounds(display) }
 func CGDisplayVendorNumber(_ display: CGDirectDisplayID) -> UInt32 { mac.vendor(display) }
 func CGDisplaySerialNumber(_ display: CGDirectDisplayID) -> UInt32 { mac.serial(display) }
-/// While the user's screens sleep, macOS calls every display inactive, virtual ones as well. It answers -1 for one that is gone (26.6.2).
-func isConnected(_ display: CGDirectDisplayID) -> Bool { mac.isActive(display) > 0 || mac.isAsleep(display) > 0 }
+/// While the user's screens sleep, macOS calls every display inactive, virtual ones as well. It answers -1 for one that is gone (26.6.2), and boolean_t has no sign on Intel.
+func isConnected(_ display: CGDirectDisplayID) -> Bool { mac.isActive(display) == 1 || mac.isAsleep(display) == 1 }
 /// Apps go on and open windows. There are no pictures, and no display disconnects until they are awake.
-var displaysAsleep: Bool { mac.isAsleep(CGMainDisplayID()) > 0 }
+var displaysAsleep: Bool { mac.isAsleep(CGMainDisplayID()) == 1 }
 /// Windows cannot be moved, or displays disconnected. That waits until the user is back.
 var userAway: Bool { displaysAsleep || mac.locked }
 func CGDisplayIsMain(_ display: CGDirectDisplayID) -> boolean_t { mac.isMain(display) }

@@ -287,8 +287,9 @@ final class DesktopSession {
     struct Chosen: Codable, Equatable { let number: Int, pid: pid_t, birth: ProcessBirth }
     /// The apps of this run are told that they are active. See activateFront.
     var active = false
-    /// Windows of the user that macOS moved to the display while the screen was locked. They go back when it is unlocked.
-    var guests = Set<Int>()
+    /// The user locked the screen while the task was taking over its app. The same command goes on with it.
+    var halfway: Halfway?
+    struct Halfway { let operation: String, args: DesktopFields, selected: Int?, owned: Bool }
     /// Windows a borrowed app had, or opened for the user. Those it opened for the agent belong to the task.
     var known: Set<Int>?
     var adopted = Set<Int>()

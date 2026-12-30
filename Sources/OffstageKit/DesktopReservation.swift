@@ -197,7 +197,7 @@ extension DesktopService {
         guard base.workspace?.scale == 2,
               VirtualScreen.origins().keys.allSatisfy({ $0 == base.display || !VirtualScreen.adjoins(bounds, CGDisplayBounds($0)) })
         else { throw DesktopError("DISPLAY_CHANGED") }
-        guard let point = mac.pointer, !bounds.contains(point), Windows.visibleWindowSnapshot() != nil, recorder.isClear(bounds) else { throw DesktopError("OCCUPIED") }
+        guard let point = mac.pointer, !bounds.contains(point), let rows = Windows.visibleWindowSnapshot(), recorder.isClear(bounds, in: rows) else { throw DesktopError("OCCUPIED") }
 
         let existing = Set(mac.apps.map(\.processIdentifier))
         let s = DesktopSession(id: UUID(), name: name, screen: base.screen, display: base.display,
@@ -205,7 +205,6 @@ extension DesktopService {
             title: nil, existing: existing, ttl: base.ttl, opened: Date(), now: now, reservation: base.id)
         s.executable = selected.peer
         s.adapter = selected.adapter
-        s.guests = recorder.guestWindows
         try cmd.validate(now: Date().timeIntervalSince1970)
         try reservation.claim(s.id, now: now)
         sessions[s.id] = s
@@ -216,7 +215,7 @@ extension DesktopService {
     func closeReservation(_ reservation: DesktopReservation) async throws -> DesktopFields {
         let base = reservation.base
         guard reservations[base.id] === reservation else { throw DesktopError("STALE_TARGET") }
-        guard base.displayVacant else { throw DesktopError("OCCUPIED") }
+        guard base.displayVacant(recorder) else { throw DesktopError("OCCUPIED") }
         try reservation.startClosing()
         defer {
             reservations[base.id] = nil

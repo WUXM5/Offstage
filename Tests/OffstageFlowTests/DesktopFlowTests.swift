@@ -706,7 +706,7 @@ struct DesktopFlowTests {
             let (app, window) = try desk.peer(task, tool), target = try await desk.attach(task, app, window)
             for _ in 0..<8 {
                 await mac.pass(0.9)
-                mac.locksAtNextQuestion = true
+                mac.locksAfter = 0
                 if command { try await desk.rpc("windows", on: task, fails: "SCREEN_LOCKED") } else { await mac.pass(2) }
                 #expect(mac.locked)
                 await mac.pass(2)
@@ -716,6 +716,172 @@ struct DesktopFlowTests {
             await mac.pass(2)
             #expect(desk.targets(try await desk.rpc("windows", on: task)) == [target])
             mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// The task has the app by then, and the same command has to go on with it.
+    @Test(arguments: [true, false]) func connectingGoesOnAfterALock(borrowed: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            var locks = 0
+            for n in 0..<25 {
+                let home = CGRect(x: 120, y: 90, width: 600, height: 400), task: DesktopFields, app: FakeMac.App, window: FakeMac.Window, op: DesktopFields
+                if borrowed {
+                    app = mac.launch(tool)
+                    window = mac.open(app, home)
+                    (task, op) = (try await desk.rpc("open", ["task": "loan", "window": .int(window.number)]), [:])
+                } else {
+                    task = try await desk.rpc("open", ["task": "peer", "executable": .string(tool)].merging(area) { a, _ in a })
+                    (app, window) = try desk.peer(task, tool)
+                    op = ["pid": .int(app.pid), "window": .int(window.number)]
+                }
+                mac.locksAfter = n
+                let reply = try await desk.send(borrowed ? "bind" : "attach", on: task, op)
+                if reply.code != nil {
+                    #expect(reply.code == "SCREEN_LOCKED")
+                    locks += 1
+                    await mac.pass(3)
+                    mac.locked = false
+                    await mac.pass(2)
+                    try await desk.rpc(borrowed ? "bind" : "attach", on: task, op)
+                }
+                (mac.locksAfter, mac.locked) = (nil, false)
+                await mac.pass(2)
+                #expect(desk.windows(try await desk.rpc("windows", on: task)) == [window.number])
+                #expect(try await desk.rpc("status", on: task)["interruptions"] == 0)
+                if !borrowed { mac.quit(app) }
+                #expect(try await desk.rpc("close", on: task)["closed"] == true)
+                if borrowed { #expect(window.drawn == home); mac.quit(app) }
+            }
+            #expect(locks > 3)
+        }
+    }
+
+    /// The action is over, whatever Offstage can see at the moment.
+    @Test func anActionElsewhereCanEndWhileTheScreenIsLocked() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "peer", "executable": .string(tool)].merging(area) { a, _ in a })
+            let (app, window) = try desk.peer(task, tool), target = try await desk.attach(task, app, window)
+            for _ in 0..<2 {
+                let action = try await desk.rpc("begin-action", on: task, ["target": target])
+                mac.locked = true
+                await mac.pass(2)
+                try await desk.rpc("end-action", on: task, ["id": try #require(action["receipt"]?.fields?["id"])])
+                mac.locked = false
+                await mac.pass(2)
+                #expect(desk.targets(try await desk.rpc("windows", on: task)) == [target])
+            }
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// The user is back for a moment only, and another display brings another window along. Then Offstage crashes.
+    @Test func everyWindowThatMacOSMovedGoesHome() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let homes = [CGRect(x: 120, y: 90, width: 600, height: 400), CGRect(x: 320, y: 190, width: 500, height: 300)]
+            let windows = homes.map { mac.open(mac.launch("/bin/ls"), $0) }
+            await mac.pass(1)
+            var runs: [DesktopFields] = []
+            for (number, window) in windows.enumerated() {
+                (mac.locked, mac.remembered) = (true, [window])
+                runs.append(try await desk.rpc("open", ["task": .string("tests \(number)"), "run": true]))
+                await mac.pass(3)
+                if number == 0 {
+                    // Its app is busy just then.
+                    window.app.mute = true
+                    mac.locked = false
+                    await mac.pass(0.6)
+                    window.app.mute = false
+                }
+            }
+            #expect(try desk.area(runs[1]).intersects(windows[1].drawn))
+            try await desk.restart()
+            await mac.pass(3)
+            #expect(windows[1].drawn != homes[1])
+            mac.locked = false
+            await mac.pass(3)
+            #expect(windows.map(\.drawn) == homes)
+            for run in runs { #expect(try await desk.rpc("close", on: run)["closed"] == true) }
+            for window in windows { mac.quit(window.app) }
+        }
+    }
+
+    /// The first one is on its way home while macOS still brings the second one along.
+    @Test(arguments: [0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5]) func theUserComesBackWhileADisplayConnects(after: TimeInterval) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let homes = [CGRect(x: 120, y: 90, width: 600, height: 400), CGRect(x: 320, y: 190, width: 500, height: 300)]
+            let windows = homes.map { mac.open(mac.launch("/bin/ls"), $0) }
+            await mac.pass(1)
+            (mac.locked, mac.remembered) = (true, [windows[0]])
+            let first = try await desk.rpc("open", ["task": "tests", "run": true])
+            await mac.pass(3)
+            mac.remembered = [windows[1]]
+            mac.after(after) { mac.locked = false }
+            let second = try await desk.rpc("open", ["task": "more tests", "run": true])
+            await mac.pass(5)
+            #expect(windows.map(\.drawn) == homes)
+            for run in [first, second] { #expect(try await desk.rpc("close", on: run)["closed"] == true) }
+            for window in windows { mac.quit(window.app) }
+        }
+    }
+
+    /// Both run the same app, so macOS takes the window of one along to the display of the other.
+    @Test(arguments: ["peer", "loan", "run"]) func aWindowOfAnotherTaskGoesBackToItsDisplay(kind: String) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            var task: DesktopFields, app: FakeMac.App, window: FakeMac.Window, target: DesktopValue?
+            if kind == "loan" {
+                app = mac.launch(tool)
+                window = mac.open(app, CGRect(x: 120, y: 90, width: 600, height: 400))
+                task = try await desk.rpc("open", ["task": "loan", "window": .int(window.number)])
+                target = desk.targets(try await desk.rpc("bind", on: task)).first
+            } else if kind == "peer" {
+                task = try await desk.rpc("open", ["task": "peer", "executable": .string(tool)].merging(area) { a, _ in a })
+                (app, window) = try desk.peer(task, tool)
+                target = try await desk.attach(task, app, window)
+            } else {
+                task = try await desk.rpc("open", ["task": "tests", "run": true])
+                (app, window) = try desk.peer(task, tool)
+                _ = try await desk.rpc("attach", on: task, ["pid": .int(app.pid)])
+            }
+            await mac.pass(1)
+            let place = window.drawn
+            (mac.locked, mac.remembered) = (true, [window])
+            let run = try await desk.rpc("open", ["task": "more tests", "run": true])
+            #expect(try desk.area(run).contains(window.drawn))
+            await mac.pass(5)
+            mac.locked = false
+            await mac.pass(4)
+            #expect(window.drawn == place)
+            #expect(try await desk.rpc("status", on: task)["interruptions"] == 0)
+            if let target { #expect(desk.targets(try await desk.rpc("windows", on: task)) == [target]) }
+            mac.quit(app)
+            for item in [run, task] { #expect(try await desk.rpc("close", on: item)["closed"] == true) }
+        }
+    }
+
+    /// Only until they are home.
+    @Test func aWindowThatIsBackOnTheDisplayKeepsItInUse() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let home = CGRect(x: 120, y: 90, width: 600, height: 400), app = mac.launch("/bin/ls"), window = mac.open(app, home)
+            await mac.pass(1)
+            (mac.locked, mac.remembered) = (true, [window])
+            let task = try await desk.rpc("open", ["task": "peer", "executable": .string(tool)].merging(area) { a, _ in a }), there = window.drawn
+            #expect(try desk.area(task).contains(there))
+            mac.locked = false
+            await mac.pass(3)
+            #expect(window.drawn == home)
+            mac.place(window, there)
+            await mac.pass(1)
+            try await desk.rpc("close", on: task, fails: "CLEANUP_PENDING")
+            mac.quit(app)
+            await mac.pass(1)
             #expect(try await desk.rpc("close", on: task)["closed"] == true)
         }
     }
@@ -753,16 +919,23 @@ struct DesktopFlowTests {
             let screen = try await mac.finish { try await recorder.createScreen(width: 1920, height: 1080) }
             _ = try await mac.finish { try await recorder.place(.window(WindowQuery(id: window.number)), on: screen.id, at: nil) }
             #expect(window.drawn != home)
+            // Its app opened this one there by itself.
+            let extra = mac.open(app, window.drawn.offsetBy(dx: 40, dy: 40)), there = window.drawn
             mac.locked = true
             await mac.pass(5)
             let removal = try await mac.finish { try await recorder.removeScreen(screen.id, keep: true) }
             #expect(removal == .later && recorder.screens.isEmpty)
             await mac.pass(30)
             #expect(window.drawn != home && mac.screens.count == 2)
+            // It is busy when the user is back.
+            app.mute = true
             mac.locked = false
+            await mac.pass(4)
+            #expect(mac.screens.count == 2)
+            app.mute = false
             #expect(try await desk.until(10) { window.drawn == home })
             #expect(try await desk.until(10) { mac.screens.count == (keep ? 2 : 1) })
-            #expect(window.drawn == home)
+            #expect(window.drawn == home && !there.intersects(extra.drawn))
             recorder.spareLife = .zero
             mac.quit(app)
         }
@@ -1738,15 +1911,19 @@ private final class FakeDesk {
     @discardableResult
     func rpc(_ op: String, on task: DesktopFields? = nil, _ args: DesktopFields = [:], fails code: String? = nil,
              at place: SourceLocation = #_sourceLocation) async throws -> DesktopFields {
+        let reply = try await send(op, on: task, args), data = reply.desktop ?? [:]
+        #expect(reply.code == code, "\(op): \(reply.code ?? "ok") \(data["reason"]?.text ?? "") \(data["incident"].map { "\($0)" } ?? "")", sourceLocation: place)
+        return data
+    }
+
+    func send(_ op: String, on task: DesktopFields? = nil, _ args: DesktopFields = [:]) async throws -> ControlResponse {
         let id = task?["session"]?.text, grant = id.flatMap { grants[$0] }
         let request = DesktopRequest(op, session: id, credential: grant?.credential, generation: grant?.generation, args: args)
         let reply = try await mac.finish { await self.service.handle(request) }
-        let data = reply.desktop ?? [:]
-        #expect(reply.code == code, "\(op): \(reply.code ?? "ok") \(data["reason"]?.text ?? "") \(data["incident"].map { "\($0)" } ?? "")", sourceLocation: place)
-        if reply.ok, let id = data["session"]?.text {
+        if reply.ok, let data = reply.desktop, let id = data["session"]?.text {
             grants[id] = (reply.credential ?? grants[id]?.credential, data["generation"]?.integer ?? grants[id]?.generation)
         }
-        return data
+        return reply
     }
 
     func until(_ seconds: TimeInterval, _ ready: () async throws -> Bool) async throws -> Bool {
