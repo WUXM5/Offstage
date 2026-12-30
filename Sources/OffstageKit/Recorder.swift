@@ -1163,7 +1163,7 @@ public final class Recorder {
     private func trackWindows(except areas: [CGRect] = [], ids: Set<Int> = [], ending owner: UUID? = nil) -> DisplacedWindows {
         lateWatch?.cancel()
         let shown = Windows.visibleWindows().filter { id, window in
-            // 绑定了的任务，窗口由 DesktopService 摆回去。锁屏时它也摆不了，先记下
+            // 任务认领了的应用，平时由 DesktopService 摆回去。锁屏时它也摆不了，先记下
             (isUsers(window.pid, ending: owner) || mac.locked) && !isGuest(id, window.pid) && !ids.contains(id) && !areas.contains { $0.intersects(window.frame) } &&
             mac.app(window.pid)?.activationPolicy == .regular
         }

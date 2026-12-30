@@ -77,15 +77,13 @@ package final class DesktopService {
 
     private func displaysChanged(quiet: Double) async {
         await settle(quiet: quiet)
-        // Windows stayed where macOS put them.
-        if mac.locked { movedWhileLocked = true }
         moves -= 1
         holds -= 1
         // A display left over from a recording or from `screen remove` has to go in time as well.
         watch()
     }
 
-    private var movedWhileLocked = false, wasLocked = false
+    private var wasLocked = false
 
     /// The user connected or removed a display, closed the lid or rearranged
     /// the screens. macOS and VirtualScreen need a moment to finish.
@@ -294,11 +292,8 @@ package final class DesktopService {
         }
         // As soon as the screen is unlocked, the user would see windows that opened there in the meantime.
         let open = sessions.values.contains { $0.endedAt == nil }, locked = open && mac.locked
-        if wasLocked, !locked {
-            // Nobody could move them back.
-            for s in sessions.values { s.strays.restart() }
-            if movedWhileLocked { movedWhileLocked = false; followDisplays() }
-        }
+        // Nobody could move them back.
+        if wasLocked, !locked { for s in sessions.values { s.strays.restart() } }
         wasLocked = locked
         let rows = open ? Windows.visibleWindowSnapshot(includingPanels: true) : nil
         for s in Array(sessions.values) {
