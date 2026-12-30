@@ -107,11 +107,11 @@ final class FakeMac: Mac, @unchecked Sendable {
     private var removed = Set<CGDirectDisplayID>()
     /// Accessibility then shows one window for each app, without a number and in the role of an app. Its real ones are invalid (26.6.2).
     var locked: Bool {
-        get { windowsGone && DispatchTime.now() >= flagged }
-        set { (windowsGone, flagged) = (newValue, .now()) }
+        get { windowsGone && (DispatchTime.now() >= flagged || uptime >= noticed) }
+        set { (windowsGone, flagged, noticed) = (newValue, .now(), uptime) }
     }
-    /// The windows go first. macOS says why some milliseconds later (27.2). In real time, like the wait for it.
-    private var windowsGone = false, flagged = DispatchTime.now()
+    /// The windows go first. macOS says why some milliseconds later (27.2). One wait for it is in real time, the other in this one.
+    private var windowsGone = false, flagged = DispatchTime.now(), noticed: TimeInterval = 0
     /// The user locks the screen when an app has been asked this often about its windows.
     var locksAfter: Int?
     /// Windows of apps that had one on the next display before. macOS takes them there when it connects.
@@ -367,7 +367,7 @@ final class FakeMac: Mac, @unchecked Sendable {
         let window = stack.first { $0.reference == pid }
         if window != nil, let left = locksAfter {
             locksAfter = left > 0 ? left - 1 : nil
-            if left == 0 { (windowsGone, flagged) = (true, .now() + .milliseconds(5)) }
+            if left == 0 { (windowsGone, flagged, noticed) = (true, .now() + .milliseconds(5), uptime + 0.005) }
         }
         guard let app = window?.app ?? running.first(where: { $0.pid == pid }) else { return .nothing }
         if let left = app.patience {

@@ -159,6 +159,8 @@ func screenJustLocked() -> Bool {
     }
     return mac.locked
 }
+/// The same without holding up the main thread.
+func screenJustLocked() async -> Bool { await waitUntil(0.05) { mac.locked } }
 /// Windows cannot be moved, or displays disconnected. That waits until the user is back.
 var userAway: Bool { displaysAsleep || mac.locked }
 func CGDisplayIsMain(_ display: CGDirectDisplayID) -> boolean_t { mac.isMain(display) }

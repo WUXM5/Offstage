@@ -197,7 +197,9 @@ extension DesktopService {
         }
         let dialogs = try dialogs(windows, visible: visible, pid: pid, session: s, since: start)
         // Or the user locked the screen in the meantime.
-        let gone = s.targets.keys.contains { id in !windows.contains { $0.id == id } }
+        let gone = s.targets.contains { id, target in
+            !windows.contains { $0.id == id && ($0.normal || dialogs.contains(id)) && CFEqual(target.element, $0.element) }
+        }
         guard !(gone ? lockedJustNow : locked) else { s.dirty = true; throw DesktopError("SCREEN_LOCKED") }
         // It stopped answering halfway, so windows are missing from the list that are still there.
         if StuckApps.contains(root) { s.unsettled = nil; return }

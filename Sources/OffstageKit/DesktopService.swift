@@ -771,7 +771,10 @@ package final class DesktopService {
             else if s.gate.phase == .running {
                 // The action is over, whatever can be seen of the windows now.
                 if locked { s.dirty = true }
-                else { do { try await scan(s) } catch { throw refuse(s, error) } }
+                else {
+                    do { try await scan(s) }
+                    catch { let failure = refuse(s, error); if failure.code != "SCREEN_LOCKED" { throw failure } }
+                }
             }
             onChange?()
             return [:]
@@ -873,7 +876,9 @@ package final class DesktopService {
             return extra
         } catch {
             let found = Self.failure(error), harmless = ["SYSTEM_DRAG", "APP_BUSY", "OCCLUDED", "OCCLUDED_MIDWAY"].contains(found.code)
-            let locked = harmless ? self.locked : lockedJustNow, failure = locked ? DesktopError(sent ? "SCREEN_LOCKED_MIDWAY" : "SCREEN_LOCKED") : found
+            let locked = harmless ? self.locked : lockedJustNow
+            // The browser can have the new window already.
+            let failure = locked ? DesktopError(sent || cmd.op == "new-window" ? "SCREEN_LOCKED_MIDWAY" : "SCREEN_LOCKED") : found
             // Nobody can say now when the rest of a drag would follow. A device whose event failed takes no more. The next input gets a new one.
             if locked, let d = s.device, d.lease == nil || sent && (d.pressed || d.keysHeld > 0) {
                 s.releaseInput()

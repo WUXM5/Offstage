@@ -704,10 +704,12 @@ struct DesktopFlowTests {
             let mac = desk.mac
             let task = try await desk.rpc("open", ["task": "peer", "executable": .string(tool)].merging(area) { a, _ in a })
             let (app, window) = try desk.peer(task, tool), target = try await desk.attach(task, app, window)
-            for _ in 0..<8 {
+            for n in 0..<24 {
+                try await desk.rpc("heartbeat", on: task)
                 await mac.pass(0.9)
-                mac.locksAfter = 0
-                if command { try await desk.rpc("windows", on: task, fails: "SCREEN_LOCKED") } else { await mac.pass(2) }
+                mac.locksAfter = n / 2
+                if command { #expect([nil, "SCREEN_LOCKED"].contains(try await desk.send("windows", on: task).code)) }
+                await mac.pass(2)
                 #expect(mac.locked)
                 await mac.pass(2)
                 mac.locked = false
@@ -773,8 +775,34 @@ struct DesktopFlowTests {
                 await mac.pass(2)
                 #expect(desk.targets(try await desk.rpc("windows", on: task)) == [target])
             }
+            // Or while it looks at the windows for that.
+            for n in 0..<10 {
+                let action = try await desk.rpc("begin-action", on: task, ["target": target])
+                mac.locksAfter = n
+                try await desk.rpc("end-action", on: task, ["id": try #require(action["receipt"]?.fields?["id"])])
+                await mac.pass(2)
+                (mac.locked, mac.locksAfter) = (false, nil)
+                await mac.pass(2)
+                #expect(desk.targets(try await desk.rpc("windows", on: task)) == [target])
+            }
             mac.quit(app)
             #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// An alert, for example.
+    @Test func aDialogThatMacOSMovedGoesHomeToo() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 320, y: 190, width: 420, height: 180), app = mac.launch("/bin/ls"), window = mac.open(app, home)
+            window.dialog = true
+            await mac.pass(1)
+            (mac.locked, mac.remembered) = (true, [window])
+            let run = try await desk.rpc("open", ["task": "tests", "run": true])
+            mac.locked = false
+            await mac.pass(5)
+            #expect(window.drawn == home && desk.recorder.saved.guests == nil)
+            #expect(try await desk.rpc("close", on: run)["closed"] == true)
+            mac.quit(app)
         }
     }
 
@@ -1009,6 +1037,8 @@ struct DesktopFlowTests {
             #expect(mac.screens.count == 2)
             app.mute = false
             #expect(try await desk.until(10) { window.drawn == home })
+            await mac.pass(30)
+            #expect(mac.screens.count == 2)
             other.mute = false
             #expect(try await desk.until(10) { mac.screens.count == (keep ? 2 : 1) })
             #expect(try await desk.until(3) { !there.intersects(late.drawn) })

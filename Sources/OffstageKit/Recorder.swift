@@ -167,7 +167,7 @@ public final class Recorder {
         var leaving = false
         /// 上一次运行时放在这里、还没认回来的窗口
         var missing: [Saved.Window] = []
-        /// 锁屏时用完的，上面的窗口还没放回原处，这之前不撤也不给别人用。解锁后每秒看一次，这么多次还放不回就算了
+        /// 锁屏时用完的，上面的窗口还没放回原处，这之前不撤也不给别人用。解锁后每秒看一次，应用答应了却搬不动的，这么多次就算了
         var owing = 0
         var standing: Bool { !temporary && agent == nil && !parked }
         /// 常驻屏是谁建的；任务屏和录制屏为 nil
@@ -458,9 +458,8 @@ public final class Recorder {
                 throw OffstageError(L("虚拟屏 \(id) 正在录（\(s.info.id)），先停止录制", "Screen \(id) is being recorded (\(s.info.id)); stop that recording first"))
             }
             if keep, self.currentLife != .zero {
-                let later = mac.locked && !stage.placed.isEmpty
                 await self.retire(stage, keep: true)
-                return later ? .later : .spare
+                return stage.owing > 0 ? .later : .spare
             }
             // 后面只剩空屏时一起撤，不然这块要等它们到期
             let behind = self.stages.drop { $0 !== stage }.dropFirst()
@@ -735,7 +734,8 @@ public final class Recorder {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard sessions.contains(where: { $0 === s }), !Task.isCancelled else { return }
             let timeUp = duration.map { Date().timeIntervalSince(s.info.startedAt) >= $0 } ?? false
-            let windowGone = s.window.map { AX.frame($0) == nil && !StuckApps.contains($0) && !screenJustLocked() } ?? false
+            let windowGone = s.window.map { AX.frame($0) == nil && !StuckApps.contains($0) } ?? false
+            if windowGone, await screenJustLocked() { continue }
             if timeUp || windowGone || s.delegate.streamStopped {
                 do { onAutoStop?(s.info, .success(try await stop(s.info.id))) } catch { onAutoStop?(s.info, .failure(error)) }
                 return
@@ -1224,11 +1224,18 @@ public final class Recorder {
                     moveBack(&windows, late: false, claimed: true)
                     try? await Task.sleep(for: .milliseconds(100))
                 }
-                // 应用正忙、又锁了屏的，接着等
-                guests.removeAll { batch.contains($0) && !windows.away.contains($0.id) }
+                // 又锁了屏的、应用没回话的，接着等。应用回话了还搬不动的就算了
+                let locked = await screenJustLocked()
+                guests.removeAll { batch.contains($0) && !(windows.away.contains($0.id) && (locked || !answers($0.pid))) }
                 if !guests.isEmpty { try? await Task.sleep(for: .seconds(1)) }
             }
         }
+    }
+
+    private func answers(_ pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        return AX.value(app, kAXRoleAttribute, as: String.self) != nil
     }
 
     /// 没有窗口，等着搬走的不算
@@ -1277,8 +1284,20 @@ public final class Recorder {
             < ContinuousClock.now - windows.start
         for (id, frame) in windows.check(now, pointer: used ? mac.pointer : nil) {
             // 逐扇再核对：查找要花时间，其间用户可能开始拖，窗口也可能又动了
-            guard !pressed(), let seen = now[id], claimed || isUsers(seen.pid, ending: windows.owner), let window = try? Windows.find(WindowQuery(id: id)),
-                  AX.value(window, "AXFullScreen", as: Bool.self) != true,
+            guard !pressed(), let seen = now[id], claimed || isUsers(seen.pid, ending: windows.owner) else { continue }
+            let window: AXUIElement
+            if claimed {
+                // 对话框也算，Windows.find 只找普通窗口
+                let app = AXUIElementCreateApplication(seen.pid)
+                AXUIElementSetMessagingTimeout(app, 0.25)
+                guard let all = AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self) else { continue }
+                guard let own = all.first(where: { Windows.id(of: $0) == id }) else { continue }
+                window = own
+            } else {
+                guard let own = try? Windows.find(WindowQuery(id: id)) else { continue }
+                window = own
+            }
+            guard AX.value(window, "AXFullScreen", as: Bool.self) != true,
                   let actual = AX.frame(window), actual == seen.frame, !pressed() else { continue }
             AX.setFrame(window, frame, sizeFirst: true)
             windows.attempted(id)
@@ -1354,21 +1373,23 @@ public final class Recorder {
                 let standing = stages.filter { !$0.temporary }
                 for stage in standing {
                     let count = stage.placed.count
-                    stage.placed.removeAll { p in
+                    func closed(_ p: Placed) -> Bool {
                         var role: CFTypeRef?
-                        // 锁屏时应用的窗口都读成无效，不是关了
-                        return AXUIElementCopyAttributeValue(p.window, kAXRoleAttribute as CFString, &role) == .invalidUIElement && !screenJustLocked()
+                        return AXUIElementCopyAttributeValue(p.window, kAXRoleAttribute as CFString, &role) == .invalidUIElement
                     }
+                    // 锁屏时应用的窗口都读成无效，不是关了
+                    if stage.placed.contains(where: closed), !(await screenJustLocked()) { stage.placed.removeAll(where: closed) }
                     await recognize(stage)
                     // 屏已经移除、留着备用，窗口这时才认回来
                     if stage.parked {
                         for p in stage.placed { await restore(p) }
-                        if cutOff(stage) {
+                        if await cutOff(stage) {
                             // 又锁上了，放没放回说不准，下次再放
                             stage.missing += stage.placed.compactMap(Self.saved)
                         } else if stage.owing > 0 {
-                            evacuate(stage, patience: 0.25)
-                            stage.owing = stage.missing.isEmpty && isClear(stage.area) ? 0 : stage.owing - 1
+                            // 应用正忙时不算次数。它一直不回话，窗口也不会丢：屏留着，等它
+                            let busy = evacuate(stage, patience: 0.25) || !stage.missing.isEmpty
+                            stage.owing = busy ? stage.owing : isClear(stage.area) ? 0 : stage.owing - 1
                         }
                         stage.placed = []
                     }
@@ -1381,8 +1402,9 @@ public final class Recorder {
     }
 
     /// 用户锁了屏，窗口这时放不回去
-    private func cutOff(_ stage: Stage) -> Bool {
-        stage.placed.contains { AX.frame($0.window) == nil } ? screenJustLocked() : mac.locked
+    private func cutOff(_ stage: Stage) async -> Bool {
+        if stage.placed.contains(where: { AX.frame($0.window) == nil }) { return await screenJustLocked() }
+        return mac.locked
     }
 
     private func restore(_ p: Placed) async {
@@ -1402,23 +1424,29 @@ public final class Recorder {
     }
 
     /// 应用自己开到这块屏上的窗口没有原位，挪到实体屏上，不然就留在看不见的地方了。
-    private func evacuate(_ stage: Stage, patience: Float = 1) {
+    /// 返回还有没有应用没回话
+    @discardableResult
+    private func evacuate(_ stage: Stage, patience: Float = 1) -> Bool {
         // 刚放回去的那几扇，窗口服务器报的可能还是旧位置
         let own = Set(stage.placed.map(\.id) + stage.missing.map(\.id))
         let left = Windows.visibleWindows().filter { !own.contains($0.key) && !isGuest($0.key, $0.value.pid) && stage.area.intersects($0.value.frame) }
-        guard !left.isEmpty, let host = hostArea else { return }
+        guard !left.isEmpty, let host = hostArea else { return false }
         lateWatch?.cancel()
+        var busy = false
         for pid in Set(left.values.map(\.pid)) {
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, patience)
             // 辅助功能只列真正的窗口。标题栏按钮、提示和弹出层在窗口服务器里也各算一个，它们跟着窗口走
-            for window in AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self) ?? [] {
+            let windows = AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self)
+            if windows == nil { busy = true }
+            for window in windows ?? [] {
                 guard let shown = left[Windows.id(of: window)]?.frame, let own = AX.frame(window) else { continue }
                 // 台前调度侧栏里的窗口，窗口服务器报的是缩略图（见 trackWindows）
                 let frame = shown.size == own.size ? shown : own
                 AX.setFrame(window, StrayWindows.destination(for: frame, on: stage.area, in: host))
             }
         }
+        return busy
     }
 
     /// 录完、或移除常驻屏。后面还接着别的屏时先不撤，当空屏留着，窗口照样放回原处。
@@ -1426,7 +1454,7 @@ public final class Recorder {
         guard keep || userAway || removable([stage]).isEmpty else { return await remove(stage) }
         await recognize(stage)
         if !mac.locked { for p in stage.placed { await restore(p) } }
-        if cutOff(stage) {
+        if await cutOff(stage) {
             // 解锁后才挪得动，到时认回来再放回去
             if !stage.placed.isEmpty || !stage.missing.isEmpty || !isClear(stage.area) { stage.owing = 10 }
             stage.missing += stage.placed.compactMap(Self.saved)
