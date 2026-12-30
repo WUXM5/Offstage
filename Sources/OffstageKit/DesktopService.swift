@@ -874,8 +874,8 @@ package final class DesktopService {
         } catch {
             let found = Self.failure(error), harmless = ["SYSTEM_DRAG", "APP_BUSY", "OCCLUDED", "OCCLUDED_MIDWAY"].contains(found.code)
             let locked = harmless ? self.locked : lockedJustNow, failure = locked ? DesktopError(sent ? "SCREEN_LOCKED_MIDWAY" : "SCREEN_LOCKED") : found
-            // Nobody can say now when the rest of a drag would follow.
-            if locked, sent, s.device?.pressed == true || (s.device?.keysHeld ?? 0) > 0 {
+            // Nobody can say now when the rest of a drag would follow. A device whose event failed takes no more. The next input gets a new one.
+            if locked, let d = s.device, d.lease == nil || sent && (d.pressed || d.keysHeld > 0) {
                 s.releaseInput()
                 try? store.save(s.journal)
             }
