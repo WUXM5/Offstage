@@ -732,10 +732,11 @@ public final class Recorder {
     private func watch(_ s: Session, duration: Double?) async {
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
+            var windowGone = s.window.map { AX.frame($0) == nil && !StuckApps.contains($0) } ?? false
+            // 锁屏时窗口都读不到，不是关了。到时长、被系统断开的照样停
+            if windowGone { windowGone = !(await screenJustLocked()) }
             guard sessions.contains(where: { $0 === s }), !Task.isCancelled else { return }
             let timeUp = duration.map { Date().timeIntervalSince(s.info.startedAt) >= $0 } ?? false
-            let windowGone = s.window.map { AX.frame($0) == nil && !StuckApps.contains($0) } ?? false
-            if windowGone, await screenJustLocked() { continue }
             if timeUp || windowGone || s.delegate.streamStopped {
                 do { onAutoStop?(s.info, .success(try await stop(s.info.id))) } catch { onAutoStop?(s.info, .failure(error)) }
                 return
