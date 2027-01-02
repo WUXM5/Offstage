@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.10.9", month: 1, day: 2, items: [
+            .init(title: L("看桌面、开调度中心，任务不会停", "Look at the desktop, and tasks go on"),
+                  detail: L("你点一下墙纸看桌面，或者打开调度中心，Agent 的任务以前会停下来。现在它等你收回，再接着做。",
+                            "When you clicked the wallpaper to see the desktop, or opened Mission Control, tasks used to pause. Now they wait until you're done, and go on.")),
+            .init(title: L("借走的窗口用完会还回来", "Borrowed windows come back"),
+                  detail: L("Agent 借你的窗口时，如果拖动过它或改了大小，以前用完可能留在看不见的屏上。现在会回到原来的位置，大小也变回去。",
+                            "A window that an agent borrowed from you and then moved or resized could stay on a display you can't see. Now it goes back to its old place and size.")),
+            .init(title: L("菜单收起后不会点错", "No wrong clicks after a menu closes"),
+                  detail: L("你点一下鼠标，打开着的菜单都会收起。Agent 这时再点菜单，以前会点到下面的东西，现在会先停手，重新打开菜单再选。",
+                            "Your click anywhere closes every open menu. An agent that was about to choose from one could hit what is under it. Now it holds back and opens the menu again.")),
+        ]),
         ReleaseNote(version: "0.10.8", month: 12, day: 30, items: [
             .init(title: L("锁屏后任务接着跑", "Tasks go on after you lock the screen"),
                   detail: L("锁屏或屏幕睡着后，Agent 跑的命令不会停，新的也能开。要点击和截图的，等你回来再接着做。只锁屏、屏还亮着时，录制也不会断。",
