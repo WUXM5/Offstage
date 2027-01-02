@@ -124,7 +124,7 @@ offstage desktop bind "$SESSION"
 
 This works with any app the user has open, including parts of its own interface such as tabs, sidebars or the spaces in ego lite. Use `capture --save`, find the spot, and `click` it.
 
-The window leaves the user's screen and returns on close, so tell them first. It must not be the front app. While the task runs, the app cannot come to the front by itself. If the user turns to it, it gives way at once and the task pauses. Run `resume` once they are in another app. Its other windows stay where they are, and a command that acts on the whole app, such as Command-Q or Command-H, reaches them too.
+The window leaves the user's screen and returns on close with its old size, so tell them first. It must not be the front app. While the task runs, the app cannot come to the front by itself. If the user turns to it, it gives way at once and the task pauses. Run `resume` once they are in another app. Its other windows stay where they are, and a command that acts on the whole app, such as Command-Q or Command-H, reaches them too.
 
 A window or dialog that the app opens within 3 seconds of your input comes to the display as well. It is listed in `windows` and goes to the user's screen on close. Add `--no-follow` to leave such windows on the user's screen. What the app opens at any other time is the user's. If that is a dialog, the task pauses with `UNSAFE_DIALOG`. A sheet on the borrowed window works as below. `--screen s1` uses an idle standing display.
 

@@ -16,6 +16,8 @@ final class FakeMac: Mac, @unchecked Sendable {
         var minimized = false
         var dialog = false
         var identifier: String?
+        /// Its app decides the size.
+        var fixed = false
         /// Its app took it off the screen. WindowServer still shows it until the closing animation ends.
         fileprivate(set) var hidden = false, shown = true
         /// Accessibility does not list menus and similar windows.
@@ -484,7 +486,9 @@ final class FakeMac: Mac, @unchecked Sendable {
             var frame = w.frame
             switch attribute as String {
             case kAXPositionAttribute: AXValueGetValue(value as! AXValue, .cgPoint, &frame.origin)
-            case kAXSizeAttribute: AXValueGetValue(value as! AXValue, .cgSize, &frame.size)
+            case kAXSizeAttribute:
+                guard !w.fixed else { return .failure }
+                AXValueGetValue(value as! AXValue, .cgSize, &frame.size)
             case kAXMinimizedAttribute: w.minimized = value as! Bool
             default: return .attributeUnsupported
             }
@@ -493,8 +497,9 @@ final class FakeMac: Mac, @unchecked Sendable {
         }
     }
     func settable(_ attribute: CFString, of element: AXUIElement, _ answer: UnsafeMutablePointer<DarwinBoolean>) -> AXError {
-        guard case .window = find(element) else { return .cannotComplete }
-        answer.pointee = DarwinBoolean([kAXPositionAttribute, kAXSizeAttribute, kAXMinimizedAttribute].contains(attribute as String))
+        guard case .window(let w) = find(element) else { return .cannotComplete }
+        answer.pointee = DarwinBoolean([kAXPositionAttribute, kAXSizeAttribute, kAXMinimizedAttribute].contains(attribute as String) &&
+                                       !(w.fixed && attribute as String == kAXSizeAttribute))
         return .success
     }
     func perform(_ action: CFString, on element: AXUIElement) -> AXError { .actionUnsupported }

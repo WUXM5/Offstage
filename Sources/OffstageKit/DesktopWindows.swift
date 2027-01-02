@@ -425,21 +425,24 @@ extension DesktopService {
         return found
     }
 
-    private func restore(_ item: ReturnPoint) async throws {
+    /// The task can have moved and resized a borrowed window on its own display. Anywhere else, somebody else put it there.
+    private func restore(_ item: ReturnPoint, from reach: CGRect? = nil) async throws {
         guard ProcessBirth(item.pid) == item.birth else { return }
         guard await waitUntil(3, { !StuckApps.contains(item.pid) }) else { throw DesktopError("RESTORE_UNCONFIRMED") }
         if item.adopted == true { return try await giveBack(item) }
         guard let el = try? Windows.find(WindowQuery(id: item.window)), Windows.pid(of: el) == item.pid,
-              let current = AX.frame(el), current == item.assigned || current == item.original,
+              let current = AX.frame(el), current == item.assigned || current == item.original ||
+                reach?.contains(CGPoint(x: current.midX, y: current.midY)) == true,
               let display = item.display, isConnected(display), CGDisplayBounds(display).intersects(item.original)
         else { throw DesktopError("RESTORE_UNCONFIRMED") }
-        AX.arrange(el, from: current, to: item.original, resizable: false)
+        // An app may keep the new size, and the window still goes back.
+        AX.arrange(el, from: current, to: item.original, resizable: current.size != item.original.size && AX.settable(el, kAXSizeAttribute))
         if item.minimized { AX.set(el, kAXMinimizedAttribute, kCFBooleanTrue) }
-        guard await waitUntil(1.5, { AX.frame(el) == item.original && AX.isMinimized(el) == item.minimized })
+        guard await waitUntil(1.5, { AX.frame(el)?.origin == item.original.origin && AX.isMinimized(el) == item.minimized })
         else { throw DesktopError("RESTORE_UNCONFIRMED") }
         // Accessibility reports the new frame before WindowServer moves the window. A display
         // removed in between throws the window onto the main display.
-        if !item.minimized { _ = await waitUntil(1) { Windows.visibleWindows()[item.window]?.frame == item.original } }
+        if !item.minimized { _ = await waitUntil(1) { Windows.visibleWindows()[item.window]?.frame == AX.frame(el) } }
     }
 
     /// A window that opened during the task goes to the user's screen in the size it has now.
@@ -552,7 +555,7 @@ extension DesktopService {
             }
             if s.app != nil && (s.app?.isTerminated == true || s.scopePID.flatMap(ProcessBirth.init) != s.process) { try detach(s) }
             try store.removeProfile(&s.journal)
-            for item in s.journal.windows { try await restore(item) }
+            for item in s.journal.windows { try await restore(item, from: s.reach) }
             s.journal.windows.removeAll()
             try store.save(s.journal)
             guard !s.journal.pendingRelease else { throw DesktopError("RELEASE_UNKNOWN") }

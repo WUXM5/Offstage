@@ -1611,6 +1611,39 @@ struct DesktopFlowTests {
         }
     }
 
+    /// The agent drags it by its title bar or a corner, or the app chooses another size. It stayed on the virtual display then.
+    @Test(arguments: [CGSize(width: 600, height: 400), CGSize(width: 720, height: 460), CGSize(width: 480, height: 300)], [false, true])
+    func aBorrowedWindowGoesBackAfterItChanged(size: CGSize, fixed: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 120, y: 90, width: 600, height: 400), app = mac.launch(tool), window = mac.open(app, home)
+            window.fixed = fixed
+            let task = try await desk.rpc("open", ["task": "loan", "window": .int(window.number)])
+            try await desk.rpc("bind", on: task)
+            mac.place(window, CGRect(origin: CGPoint(x: window.frame.minX - 40, y: window.frame.minY - 30), size: size))
+            await mac.pass(0.1)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+            // Nobody else can give a window of a fixed size its old one.
+            #expect(window.drawn == CGRect(origin: home.origin, size: fixed ? size : home.size))
+            mac.quit(app)
+        }
+    }
+
+    /// Somebody put it somewhere else on the user's screen in the meantime, or on another virtual display. That is where it stays.
+    @Test(arguments: [true, false]) func aBorrowedWindowThatIsNoLongerThereStaysWhereItIs(onScreen: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, app = mac.launch(tool), window = mac.open(app, CGRect(x: 120, y: 90, width: 600, height: 400))
+            let other = try desk.area(try await desk.rpc("open", ["task": "other", "executable": .string(tool)].merging(area) { a, _ in a }))
+            let task = try await desk.rpc("open", ["task": "loan", "window": .int(window.number)])
+            let place = onScreen ? CGRect(x: 300, y: 200, width: 600, height: 400) : CGRect(x: other.minX + 50, y: other.minY + 60, width: 640, height: 420)
+            try await desk.rpc("bind", on: task)
+            mac.place(window, place)
+            try await desk.rpc("close", on: task, fails: "CLEANUP_PENDING")
+            #expect(window.frame == place)
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
     /// A command of `offstage run` operates the windows it opened, by window and by program.
     @Test func commandsInsideARunShareItsDisplay() async throws {
         try await FakeDesk.run { desk in
