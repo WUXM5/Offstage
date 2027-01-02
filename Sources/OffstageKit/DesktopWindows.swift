@@ -83,7 +83,7 @@ extension DesktopService {
         s.halfway = nil
         do { try await waitForWindows(cmd, s, selected: selected, owned: owned, again: again) }
         catch {
-            if s.targets.isEmpty, lockedJustNow { s.halfway = .init(operation: cmd.op, args: cmd.args, selected: selected, owned: owned) }
+            if s.targets.isEmpty, excuse(s, Self.failure(error).code) != nil { s.halfway = .init(operation: cmd.op, args: cmd.args, selected: selected, owned: owned) }
             throw error
         }
     }
@@ -170,7 +170,7 @@ extension DesktopService {
         try s.displayCheck(recorder)
         try s.checkBoundary()
         guard let list = AX.value(root, kAXWindowsAttribute, as: [AXUIElement].self) else {
-            if s.dedicated, let rows = Windows.visibleWindowSnapshot(includingPanels: true),
+            if s.dedicated, let rows = Windows.visibleWindowSnapshot(includingPanels: true), !s.spread(rows),
                !s.targets.values.contains(where: { rows[$0.surface ?? $0.number] != nil }) {
                 for target in Array(s.targets.values) { try s.suspend(target, explicit: false) }
                 s.unsettled = nil
@@ -188,6 +188,8 @@ extension DesktopService {
         }
         guard var visible = Windows.visibleWindowSnapshot(includingPanels: true) else { throw DesktopError("WINDOW_CENSUS_FAILED") }
         try s.checkBoundary(visible)
+        // They come back by themselves, and keep their targets.
+        if s.displaced(visible) { s.unsettled = nil; return }
         try adopt(s, visible)
         var surfaces: [Int: Int] = [:]
         for (id, row) in visible where row.pid == pid && !windows.contains(where: { $0.id == id }) {
@@ -221,12 +223,16 @@ extension DesktopService {
             if let target = s.targets[id] {
                 // While its edge is dragged, the window changes with every step.
                 let held = s.device?.pressed == true && s.pointerTarget == target.ref
-                if gated, !held, let rect = AX.frame(el), rect != target.frame, s.reach.contains(rect),
+                // So can a drag that was cut off.
+                if gated || target.dragged, !held, let rect = AX.frame(el), rect != target.frame, s.reach.contains(rect),
                    visible[id]?.frame == rect {
                     s.changeLayout()
                     target.frame = rect
                 }
-                do { try target.check(s.reach, held: held) }
+                do {
+                    try target.check(s.reach, held: held)
+                    if !held { target.dragged = false }
+                }
                 catch let error as DesktopError where error.code == "APP_BUSY" { return }
                 catch let error as DesktopError where error.code == "STALE_TARGET" && ProcessBirth(pid) == birth {
                     guard s.stillSettling() else { throw error }
@@ -362,6 +368,11 @@ extension DesktopService {
             // Before the first window is bound there are no targets yet.
             let frames = windows.filter { $0.id != window.id }.compactMap { visible[$0.id]?.frame }
             let id = window.id, el = window.element
+            // A file panel that leaves the app usable looks like any other window otherwise (26.6.2, 27.2).
+            if s.owned, ["open-panel", "save-panel"].contains(AX.value(el, kAXIdentifierAttribute, as: String.self)) {
+                found.insert(id)
+                continue
+            }
             let modal = AX.value(el, kAXModalAttribute, as: Bool.self)
             let children = modal == true ? [] : AX.children(el)
             let cause: String

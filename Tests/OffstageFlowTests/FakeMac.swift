@@ -15,6 +15,7 @@ final class FakeMac: Mac, @unchecked Sendable {
         var frame: CGRect, drawn: CGRect
         var minimized = false
         var dialog = false
+        var identifier: String?
         /// Its app took it off the screen. WindowServer still shows it until the closing animation ends.
         fileprivate(set) var hidden = false, shown = true
         /// Accessibility does not list menus and similar windows.
@@ -39,6 +40,7 @@ final class FakeMac: Mac, @unchecked Sendable {
         /// It has no main loop, so Accessibility says at once that it cannot reach it.
         var mute = false
         fileprivate(set) var questions = 0
+        fileprivate var bundle: String?
         /// When it registered as an app. A process has its number before that.
         fileprivate(set) var registered: TimeInterval?
         /// How long it takes from there through `NSApplication.init`. Nil without AppKit.
@@ -54,7 +56,7 @@ final class FakeMac: Mac, @unchecked Sendable {
         override var isFinishedLaunching: Bool { true }
         override var isActive: Bool { mac.front == pid }
         override var executableURL: URL? { file }
-        override var bundleIdentifier: String? { nil }
+        override var bundleIdentifier: String? { bundle }
         override var localizedName: String? { file.lastPathComponent }
         override var activationPolicy: NSApplication.ActivationPolicy { .regular }
         override func terminate() -> Bool {
@@ -308,6 +310,23 @@ final class FakeMac: Mac, @unchecked Sendable {
         if newElement { window.elements += 1 }
     }
 
+    private var curtain: App?
+    /// The user opens Mission Control or looks at the desktop. WindowServer shows every window elsewhere or not at all, and its app does not know.
+    @MainActor func spread(by bundle: String, layer: Int, to place: (CGRect) -> CGRect?, label: CGRect? = nil) {
+        for window in stack { if let frame = place(window.frame) { window.drawn = frame } else { window.shown = false } }
+        let system = launch("/bin/sh")
+        system.bundle = bundle
+        for bounds in screens.values { open(system, bounds, layer: layer) }
+        if let label { open(system, label) }
+        curtain = system
+    }
+    /// The windows take a moment to get back.
+    @MainActor func gather() {
+        curtain.map(quit)
+        curtain = nil
+        after(0.7) { [self] in for window in stack { (window.drawn, window.shown) = (window.frame, !window.hidden) } }
+    }
+
     /// The app reports the new frame at once, WindowServer a moment later.
     func place(_ window: Window, _ frame: CGRect) {
         guard window.frame != frame else { return }
@@ -432,6 +451,9 @@ final class FakeMac: Mac, @unchecked Sendable {
             case kAXSizeAttribute: value.pointee = AXValueCreate(.cgSize, &size)
             case kAXMinimizedAttribute: value.pointee = w.minimized as CFBoolean
             case kAXModalAttribute: value.pointee = w.dialog as CFBoolean
+            case kAXIdentifierAttribute:
+                guard let identifier = w.identifier else { return .noValue }
+                value.pointee = identifier as CFString
             case kAXChildrenAttribute: value.pointee = [] as CFArray
             default: return .attributeUnsupported
             }

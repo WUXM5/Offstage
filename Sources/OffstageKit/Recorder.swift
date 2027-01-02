@@ -907,7 +907,7 @@ public final class Recorder {
         let windows = Windows.visibleWindows().filter { !isGuest($0.key, $0.value.pid) }.values, now = ContinuousClock.now
         return stages.map { stage in
             let vacant = !stage.temporary && (stage.agent == nil || stage.parked) && stage.placed.isEmpty &&
-                !sessions.contains { $0.stage === stage } && !windows.contains { $0.frame.intersects(stage.area) }
+                !sessions.contains { $0.stage === stage } && !windows.contains { $0.frame.intersects(stage.area) && !Windows.isSystems($0.pid) }
             let since = stage.parkedSince ?? stage.emptySince
             return DisplayState(id: stage.id, size: stage.size, creator: stage.creator, temporary: stage.temporary, parked: stage.parked,
                                 vacant: vacant, freeFor: vacant ? since.map { now - $0 } : nil,
@@ -1239,9 +1239,9 @@ public final class Recorder {
         return AX.value(app, kAXRoleAttribute, as: String.self) != nil
     }
 
-    /// 没有窗口，等着搬走的不算
+    /// 没有窗口，等着搬走的不算，调度中心在每块屏上写的桌面名字也不算（27.2）
     func isClear(_ area: CGRect, in rows: [Int: Windows.VisibleWindow] = Windows.visibleWindows()) -> Bool {
-        !rows.contains { area.intersects($0.value.frame) && !isGuest($0.key, $0.value.pid) }
+        !rows.contains { area.intersects($0.value.frame) && !isGuest($0.key, $0.value.pid) && !Windows.isSystems($0.value.pid) }
     }
 
     private func isUsers(_ pid: pid_t, ending owner: UUID?) -> Bool {

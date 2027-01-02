@@ -283,6 +283,16 @@ public enum Windows {
         return rect
     }
 
+    /// Mission Control and Show Desktop move all windows, on virtual displays too. Meanwhile each display is covered by a window of the
+    /// Dock, or since macOS 27 of WindowManager (26.6.2, 27.2).
+    static func areSpread(on display: CGDirectDisplayID, _ rows: [Int: VisibleWindow]) -> Bool {
+        let bounds = CGDisplayBounds(display)
+        return rows.values.contains { [18, 19].contains($0.layer) && $0.frame == bounds && isSystems($0.pid) }
+    }
+    static func isSystems(_ pid: pid_t) -> Bool { ["com.apple.dock", "com.apple.WindowManager"].contains(mac.app(pid)?.bundleIdentifier ?? "") }
+
+    static func isMenu(_ window: VisibleWindow) -> Bool { window.layer == Int(CGWindowLevelForKey(.popUpMenuWindow)) }
+
     /// Menus, popovers and other extra windows of the same app in front of the target.
     @MainActor static func popups(above target: DesktopTarget, bound: Set<Int>) -> [Int: VisibleWindow] {
         guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] else { return [:] }

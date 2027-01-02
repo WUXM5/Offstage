@@ -80,23 +80,27 @@ extension DesktopSession {
     /// one that stayed outside.
     @discardableResult
     func gather(_ rows: [Int: Windows.VisibleWindow], owns: (pid_t) -> Bool) -> (Int, Windows.VisibleWindow)? {
-        let now = mac.uptime
+        let now = mac.uptime, spread = spread(rows)
+        func find(_ id: Int, of pid: pid_t) -> AXUIElement? {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            return AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self)?.first { Windows.id(of: $0) == id }
+        }
         var outside = Set<Int>()
         var escaped: (Int, Windows.VisibleWindow)?
         for (id, row) in rows where !holds(row.frame, layer: row.layer) && owns(row.pid) {
             let dialog = Windows.content(of: id, row)
             // Only its shadow reaches past the edge.
             if let dialog, reach.contains(dialog.frame) { continue }
+            // WindowServer shows it elsewhere for the moment. Its app knows where it belongs.
+            if spread, find(dialog?.id ?? id, of: row.pid).flatMap(AX.frame).map(reach.contains) != false { continue }
             outside.insert(id)
             // An ordinary launch places its own windows during a scan.
             if !dedicated && scanning { continue }
             if !strays.admit(id, at: row.frame, now: now) { escaped = (id, row) }
             guard strays.shouldMove(id, now: now) else { continue }
-            let app = AXUIElementCreateApplication(row.pid)
-            AXUIElementSetMessagingTimeout(app, 0.25)
             // A window can be on screen a moment before Accessibility lists it.
-            guard let window = AX.value(app, kAXWindowsAttribute, as: [AXUIElement].self)?.first(where: { Windows.id(of: $0) == dialog?.id ?? id })
-            else { continue }
+            guard let window = find(dialog?.id ?? id, of: row.pid) else { continue }
             // WindowServer reports a scaled frame while a window animates in.
             guard let frame = AX.frame(window), !reach.contains(frame) else { continue }
             strays.moved(id, now: now)
@@ -289,7 +293,7 @@ extension DesktopService {
         try s.checkBoundary(rows)
         guard s.dedicated, s.gate.phase == .running, s.gate.pending == nil, !s.scanning else { return }
         let missing = s.targets.values.filter { Windows.shown($0.number, as: $0.surface, in: rows) == nil }
-        if !missing.isEmpty {
+        if !missing.isEmpty, !s.spread(rows) {
             for target in missing { try s.suspend(target, explicit: false) }
             try store.save(s.journal)
             onChange?()

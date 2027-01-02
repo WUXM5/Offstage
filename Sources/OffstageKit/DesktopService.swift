@@ -159,11 +159,18 @@ package final class DesktopService {
 
     /// A command found something wrong with the task. Returns what to say.
     private func refuse(_ s: DesktopSession, _ error: Error) -> DesktopError {
-        // The user locked the screen at this moment.
-        if lockedJustNow { return DesktopError("SCREEN_LOCKED") }
         let failure = Self.failure(error)
+        if let code = excuse(s, failure.code) { return DesktopError(code) }
         interrupt(s, reason: failure.code)
         return failure
+    }
+
+    /// The user did something at this moment that hides or moves every window. Nothing is wrong with the task then.
+    func excuse(_ s: DesktopSession, _ code: String) -> String? {
+        // The other question takes 50 ms, and the answer can be the same for as long as the user looks at the desktop.
+        if !locked, ["STALE_TARGET", "PLACEMENT_FAILED"].contains(code),
+           let rows = Windows.visibleWindowSnapshot(includingPanels: true), s.spread(rows) { return "WINDOWS_ASIDE" }
+        return lockedJustNow ? "SCREEN_LOCKED" : nil
     }
 
     func stopped(_ s: DesktopSession, _ error: Error) {
@@ -171,7 +178,7 @@ package final class DesktopService {
         if s.gate.phase == .running, let pid = s.app?.processIdentifier, ProcessBirth(pid) != s.process, (try? detach(s)) != nil { return }
         let code = Self.failure(error).code
         if code == "DISPLAY_CHANGED" { followDisplays() }
-        else if code != "APP_BUSY", !lockedJustNow { interrupt(s, reason: code, human: s.gate.human) }
+        else if code != "APP_BUSY", excuse(s, code) == nil { interrupt(s, reason: code, human: s.gate.human) }
     }
 
     func watch() {
@@ -773,7 +780,7 @@ package final class DesktopService {
                 if locked { s.dirty = true }
                 else {
                     do { try await scan(s) }
-                    catch { let failure = refuse(s, error); if failure.code != "SCREEN_LOCKED" { throw failure } }
+                    catch { let failure = refuse(s, error); if !["SCREEN_LOCKED", "WINDOWS_ASIDE"].contains(failure.code) { throw failure } }
                 }
             }
             onChange?()
@@ -786,7 +793,12 @@ package final class DesktopService {
         // The picture is there already, and the checks go on without it. Looking at the windows again took most of the time.
         if cmd.op == "frame" { return try await frame(cmd, s) }
         // The windows are still where they were. Only Accessibility does not see them.
-        guard !locked || ["detach", "unsubscribe", "stop-recording", "prepare-exit"].contains(cmd.op) else { throw DesktopError("SCREEN_LOCKED") }
+        if !["detach", "unsubscribe", "stop-recording", "prepare-exit"].contains(cmd.op) {
+            // Most of the time Mission Control is open for a moment only.
+            let back = s.displaced() ? await waitUntil(3, { !s.displaced() }) : true
+            guard !locked else { throw DesktopError("SCREEN_LOCKED") }
+            guard back else { throw DesktopError("WINDOWS_ASIDE") }
+        }
         try await steady(s)
         await settled(s, args["target"]?.text)
         // A background census may be waiting for AppKit to populate a new dialog.
@@ -808,7 +820,8 @@ package final class DesktopService {
             }
             return [:]
         case "capture", "controls", "capabilities":
-            return try await observe(cmd, s)
+            do { return try await observe(cmd, s) }
+            catch { throw excuse(s, Self.failure(error).code).map { DesktopError($0) } ?? error }
         case "verify":
             return try verify(cmd, s)
         default: break
@@ -875,12 +888,12 @@ package final class DesktopService {
             onChange?()
             return extra
         } catch {
-            let found = Self.failure(error), harmless = ["SYSTEM_DRAG", "APP_BUSY", "OCCLUDED", "OCCLUDED_MIDWAY"].contains(found.code)
-            let locked = harmless ? self.locked : lockedJustNow
+            let found = Self.failure(error), harmless = ["SYSTEM_DRAG", "APP_BUSY", "OCCLUDED", "OCCLUDED_MIDWAY", "MENU_CLOSED"].contains(found.code)
+            let excuse = harmless ? self.locked ? "SCREEN_LOCKED" : nil : excuse(s, found.code)
             // The browser can have the new window already.
-            let failure = locked ? DesktopError(sent || cmd.op == "new-window" ? "SCREEN_LOCKED_MIDWAY" : "SCREEN_LOCKED") : found
+            let failure = excuse.map { DesktopError(sent || cmd.op == "new-window" ? $0 + "_MIDWAY" : $0) } ?? found
             // Nobody can say now when the rest of a drag would follow. A device whose event failed takes no more. The next input gets a new one.
-            if locked, let d = s.device, d.lease == nil || sent && (d.pressed || d.keysHeld > 0) {
+            if excuse != nil, let d = s.device, d.lease == nil || sent && (d.pressed || d.keysHeld > 0) {
                 s.releaseInput()
                 try? store.save(s.journal)
             }
@@ -889,7 +902,7 @@ package final class DesktopService {
                           "TARGET_AMBIGUOUS","UNSAFE_DIALOG","RELEASE_UNKNOWN","OUT_OF_SCOPE","PLACEMENT_FAILED","RECOVERY_WRITE_FAILED",
                           "WINDOW_ESCAPED","WINDOW_CENSUS_FAILED","BROWSER_PIPE_FAILED","BACKGROUND_LAUNCH_FAILED"]
             // After a system drag the button is up again and nothing moved. A busy app has lost nothing, and a covered one got nothing.
-            if s.gate.phase == .running && !["SYSTEM_DRAG", "APP_BUSY", "OCCLUDED", "OCCLUDED_MIDWAY", "SCREEN_LOCKED", "SCREEN_LOCKED_MIDWAY", "DISPLAYS_ASLEEP"].contains(failure.code) && (sent || s.device?.lease == nil && s.device != nil || unsafe.contains(failure.code) ||
+            if s.gate.phase == .running && !["SYSTEM_DRAG", "APP_BUSY", "OCCLUDED", "OCCLUDED_MIDWAY", "MENU_CLOSED", "SCREEN_LOCKED", "SCREEN_LOCKED_MIDWAY", "WINDOWS_ASIDE", "WINDOWS_ASIDE_MIDWAY", "DISPLAYS_ASLEEP"].contains(failure.code) && (sent || s.device?.lease == nil && s.device != nil || unsafe.contains(failure.code) ||
                 (cmd.op == "launch" && (s.app != nil || s.browser != nil))) {
                 interrupt(s, reason: failure.code)
             }
@@ -909,6 +922,7 @@ package final class DesktopService {
         guard s.gate.phase == .paused || s.gate.phase == .manual, !s.gate.human || human,
               s.gate.pending == nil, s.gate.external == nil, !s.scanning else { throw DesktopError("CONTROL_REVOKED") }
         guard !locked || s.targets.isEmpty else { throw DesktopError("SCREEN_LOCKED") }
+        guard !s.displaced() else { throw DesktopError("WINDOWS_ASIDE") }
         try s.displayCheck(recorder)
         try s.checkBoundary()
         if s.gate.phase == .manual { s.releaseInput(); try store.save(s.journal) }

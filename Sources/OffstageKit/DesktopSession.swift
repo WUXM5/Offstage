@@ -114,6 +114,8 @@ final class DesktopTarget {
     let surface: Int?
     var frame: CGRect
     var controls: [String: AXUIElement] = [:]
+    /// The pointer moved with the button down, and the window has not settled since. Its frame can be one step behind.
+    var dragged = false
 
     init(element: AXUIElement, number: Int, pid: pid_t, birth: ProcessBirth, placement: String, frame: CGRect, dialog: Bool = false, surface: Int? = nil) {
         self.element = element
@@ -170,34 +172,42 @@ final class DesktopTarget {
     var sheets: [AXUIElement] { AX.children(element).filter { AX.role($0) == kAXSheetRole } }
     func covers(_ rect: CGRect) -> Bool { frame.contains(rect) || sheets.contains { AX.frame($0)?.contains(rect) == true } }
 
-    func enumerate(in area: CGRect, menuBar: Bool = false) -> DesktopValue {
-        controls.removeAll()
+    func enumerate(in area: CGRect, menuBar: Bool = false) async -> (list: DesktopValue, controls: [String: AXUIElement]) {
+        var found: [String: AXUIElement] = [:]
         var list: [DesktopValue] = []
         var visited = 0
-        func menu(_ el: AXUIElement, path: String) {
+        // All of it takes 0.1 s and more. A window of another task that turns up on the user's screen cannot wait that long.
+        var since = mac.uptime
+        func breathe() async {
+            guard mac.uptime - since > 0.008 else { return }
+            try? await Task.sleep(for: .milliseconds(1))
+            since = mac.uptime
+        }
+        func menu(_ el: AXUIElement, path: String) async {
             for item in AX.children(el) where list.count < 400 {
+                await breathe()
                 let title = AX.title(item)
                 guard !title.isEmpty, !Self.foreign.contains(AX.value(item, "AXIdentifier", as: String.self) ?? "") else { continue }
                 let name = path + title, submenu = AX.children(item).first
-                if let submenu { menu(submenu, path: name + " > ") }
+                if let submenu { await menu(submenu, path: name + " > ") }
                 else if AX.value(item, kAXEnabledAttribute, as: Bool.self) != false {
                     let id = UUID().uuidString
-                    controls[id] = item
+                    found[id] = item
                     list.append(.object(["control": .string(id), "role": .string(AX.role(item)), "title": .string(name), "actions": .array(["press"])]))
                 }
             }
         }
         if menuBar {
             // The first menu is the Apple menu. It can shut down the user's Mac.
-            guard let bar = AX.value(AXUIElementCreateApplication(pid), kAXMenuBarAttribute, as: AXUIElement.self) else { return .array([]) }
-            for top in AX.children(bar).dropFirst() where AX.title(top) != "Apple" { if let submenu = AX.children(top).first { menu(submenu, path: AX.title(top) + " > ") } }
-            return .array(list)
+            guard let bar = AX.value(AXUIElementCreateApplication(pid), kAXMenuBarAttribute, as: AXUIElement.self) else { return (.array([]), [:]) }
+            for top in AX.children(bar).dropFirst() where AX.title(top) != "Apple" { if let submenu = AX.children(top).first { await menu(submenu, path: AX.title(top) + " > ") } }
+            return (.array(list), found)
         }
         // Ask what is at the open menu. In a large window the search below ends before it gets there.
         var menus: [AXUIElement] = []
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.5)
-        for popup in Windows.popups(above: self, bound: []).values where popup.layer == Int(CGWindowLevelForKey(.popUpMenuWindow)) {
+        for popup in Windows.popups(above: self, bound: []).values where Windows.isMenu(popup) {
             var next: AXUIElement?, top: AXUIElement?
             AXUIElementCopyElementAtPosition(app, Float(popup.frame.midX), Float(popup.frame.midY), &next)
             while let el = next {
@@ -207,15 +217,16 @@ final class DesktopTarget {
             }
             if let top, Windows.pid(of: top) == pid, !menus.contains(where: { CFEqual($0, top) }) { menus.append(top) }
         }
-        for el in menus { menu(el, path: "") }
-        func walk(_ el: AXUIElement, depth: Int, within frame: CGRect) {
+        for el in menus { await menu(el, path: "") }
+        func walk(_ el: AXUIElement, depth: Int, within frame: CGRect) async {
             guard depth < 12, visited < 256 else { return }
+            await breathe()
             visited += 1
             let role = AX.role(el)
             guard role != "AXWebArea", AX.value(el, kAXSubroleAttribute, as: String.self) != kAXSecureTextFieldSubrole else { return }
             // An open pop-up or context menu. It has its own window, which can extend past this one.
             if role == kAXMenuRole {
-                if !menus.contains(where: { CFEqual($0, el) }) { menu(el, path: "") }
+                if !menus.contains(where: { CFEqual($0, el) }) { await menu(el, path: "") }
                 return
             }
             let frame = role == kAXSheetRole ? AX.frame(el) ?? frame : frame
@@ -229,7 +240,7 @@ final class DesktopTarget {
                 }
                 if !actions.isEmpty {
                     let id = UUID().uuidString
-                    controls[id] = el
+                    found[id] = el
                     var item: DesktopFields = ["control": .string(id), "role": .string(role), "actions": .array(actions),
                         "frame": rect.offsetBy(dx: -area.minX, dy: -area.minY).desktopValue]
                     let title = AX.title(el)
@@ -237,12 +248,12 @@ final class DesktopTarget {
                     list.append(.object(item))
                 }
             }
-            for child in AX.children(el) where visited < 256 { walk(child, depth: depth + 1, within: frame) }
+            for child in AX.children(el) where visited < 256 { await walk(child, depth: depth + 1, within: frame) }
         }
         // A sheet asks for an answer first.
-        for sheet in sheets { walk(sheet, depth: 1, within: frame) }
-        for child in AX.children(element) where AX.role(child) != kAXSheetRole { walk(child, depth: 1, within: frame) }
-        return .array(list)
+        for sheet in sheets { await walk(sheet, depth: 1, within: frame) }
+        for child in AX.children(element) where AX.role(child) != kAXSheetRole { await walk(child, depth: 1, within: frame) }
+        return (.array(list), found)
     }
 
     func owns(_ field: AXUIElement) -> Bool {
@@ -358,6 +369,26 @@ final class DesktopSession {
     /// The user started it, so it is theirs.
     var keepsMovie = false
     var progress: TaskProgress?
+    private var lastSpread = -TimeInterval.infinity
+    /// The user opened Mission Control or looks at the desktop. WindowServer shows the windows elsewhere, and their apps know nothing of it.
+    /// Afterwards they need up to 0.7 s to get back (26.6.2).
+    func spread(_ rows: [Int: Windows.VisibleWindow]) -> Bool {
+        if Windows.areSpread(on: display, rows) { lastSpread = mac.uptime }
+        return mac.uptime - lastSpread < 2
+    }
+    /// A window that opened in the meantime is in its place.
+    func displaced(_ rows: [Int: Windows.VisibleWindow]? = nil) -> Bool {
+        guard let rows = rows ?? Windows.visibleWindowSnapshot(includingPanels: true), spread(rows) else { return false }
+        return targets.values.contains { Windows.shown($0.number, as: $0.surface, in: rows)?.frame != $0.frame }
+    }
+    /// A drag keeps the place that WindowServer shows. During Mission Control that is not where the window is.
+    func check(_ target: DesktopTarget, held: Bool) throws {
+        if held, let rows = Windows.visibleWindowSnapshot(includingPanels: true), spread(rows),
+           Windows.shown(target.number, as: target.surface, in: rows)?.frame != AX.frame(target.element) { throw DesktopError("STALE_TARGET") }
+        try target.check(reach, held: held)
+    }
+    /// Where the agent saw open menus at its last look. A click of the user closes them.
+    var menus: [CGRect] = []
     var lastAction = ""
     var manualWindow: Int?
     /// Generation of a controller-initiated handoff, cleared on local interaction.
@@ -444,6 +475,7 @@ final class DesktopSession {
     func changeLayout(keepingMovie: Bool = false) {
         releaseInput()
         gate.invalidateLayout()
+        menus.removeAll()
         for t in targets.values { t.controls.removeAll() }
         if keepingMovie && stream?.movie != nil { stream?.position(nil); return }
         if let stream { finishingFeed = stream.stop() }

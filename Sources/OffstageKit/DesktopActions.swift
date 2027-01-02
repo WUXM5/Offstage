@@ -18,7 +18,7 @@ extension DesktopService {
               AXIsProcessTrusted(), !checkScreenAccess || CGPreflightScreenCaptureAccess() else { throw DesktopError("STALE_TARGET") }
         try s.displayCheck(recorder)
         try s.checkBoundary()
-        try target.check(s.reach, held: held)
+        try s.check(target, held: held)
     }
 
     func observe(_ cmd: DesktopRequest, _ s: DesktopSession) async throws -> DesktopFields {
@@ -27,8 +27,13 @@ extension DesktopService {
         try validate(cmd, s, target, layout: layout)
         switch cmd.op {
         case "controls":
-            let items = try target.enumerate(in: s.initialArea, menuBar: cmd.args.flag("menuBar"))
+            func menus() -> [CGRect] { Windows.popups(above: target, bound: Set(s.targets.keys)).values.filter(Windows.isMenu).map(\.frame) }
+            let menuBar = try cmd.args.flag("menuBar"), before = menus()
+            let (items, controls) = try await target.enumerate(in: s.initialArea, menuBar: menuBar)
             try validate(cmd, s, target, layout: layout)
+            target.controls = controls
+            // A menu can open or close while it reads, and still be in the list.
+            if !menuBar { s.menus = before + menus() }
             return ["controls": items]
         case "capabilities":
             let native = WindowEvent.supportsLocalPoint && CGPreflightPostEventAccess()
@@ -40,11 +45,13 @@ extension DesktopService {
             return ["actionsAvailable": .array(actions), "firstFrame":"unknown", "clipboard":false, "globalInput":false,
                     "newWindow": .bool(s.adapter == .chrome && s.follow), "suspendWindow": .bool(s.dedicated)]
         default:
-            var frame = target.frame
+            var frame = target.frame, menus: [CGRect] = []
             let source: SCContentFilter, config: SCStreamConfiguration, size: CGSize
             if try cmd.args.flag("popups") || target.surface != nil || !target.sheets.isEmpty {
                 // Its menus, popovers and tooltips are windows of their own, and can reach past its edges.
-                let popups = Windows.popups(above: target, bound: Set(s.targets.keys)).filter { s.holds($0.value.frame, layer: $0.value.layer) }.mapValues(\.frame)
+                let found = Windows.popups(above: target, bound: Set(s.targets.keys)).filter { s.holds($0.value.frame, layer: $0.value.layer) }
+                let popups = found.mapValues(\.frame)
+                menus = found.values.filter(Windows.isMenu).map(\.frame)
                 frame = popups.values.reduce(frame) { $0.union($1) }.intersection(s.reach)
                 let screen = CGDisplayBounds(s.display)
                 let own = target.picture
@@ -72,6 +79,7 @@ extension DesktopService {
                 out["path"] = .string(url.path)
             } else { out["image"] = .string(data.base64EncodedString()) }
             s.gate.ticket = ticket
+            s.menus = menus
             return out
         }
     }
@@ -230,6 +238,16 @@ extension DesktopService {
         }
     }
 
+    /// A click where the agent saw a menu would reach what is under it once the menu has closed.
+    private func checkMenus(_ s: DesktopSession, _ t: DesktopTarget, at point: CGPoint) throws {
+        let p = CGPoint(x: point.x + s.initialArea.minX, y: point.y + s.initialArea.minY)
+        guard s.menus.contains(where: { $0.contains(p) }),
+              !Windows.popups(above: t, bound: Set(s.targets.keys)).values.contains(where: { Windows.isMenu($0) && $0.frame.contains(p) }) else { return }
+        // It knows now. Another click there is meant for what is there.
+        s.menus = []
+        throw DesktopError("MENU_CLOSED")
+    }
+
     func input(_ cmd: DesktopRequest, _ s: DesktopSession, sent: inout Bool) async throws {
         let args = cmd.args
         let t = try s.target(args.string("target"))
@@ -244,6 +262,7 @@ extension DesktopService {
         s.lastInput = now
         // Without an event, what the app opens is not the agent's doing.
         defer { s.lastInput = sent || cmd.op == "activate" ? now : earlier }
+        defer { if sent, !["move", "relative"].contains(cmd.op) { s.menus = [] } }
         if cmd.op == "activate" { return try await activate(s, t) }
         if cmd.op == "deactivate" {
             guard canActivate(s), FrontProcess.tell(t.pid, active: false, window: t.number) else { throw DesktopError("UNSUPPORTED_BACKGROUND") }
@@ -268,6 +287,8 @@ extension DesktopService {
             s.gate.ticket = nil
             return
         }
+        if ["click", "down", "drag"].contains(cmd.op), !s.menus.isEmpty,
+           let point = args["x"] == nil ? s.pointerTarget == t.ref ? s.device?.position : nil : try coordinate(args) { try checkMenus(s, t, at: point) }
         if s.pointerTarget != t.ref {
             guard s.device?.pressed != true, (s.device?.keysHeld ?? 0) == 0 else { throw DesktopError("INVALID_SEQUENCE") }
             s.releaseInput()
@@ -285,6 +306,7 @@ extension DesktopService {
             if let click { manner.count = click }
             try perform(event, device:d, lease:lease, session:s, manner: manner)
             sent = true
+            if d.pressed, case .move = event { t.dragged = true }
             updateCursor(s, t)
         }
         var limit: TimeInterval?
@@ -298,6 +320,7 @@ extension DesktopService {
                 let holds = seen == nil || own() == seen && (args["capture"] == nil || (try? coordinate(args)) != nil)
                 do {
                     guard holds else { throw VirtualInput.Refusal.occluded }
+                    if case .down = event, let p = d.position { try checkMenus(s, t, at: p) }
                     try deliver(event, click: click)
                     s.lastInput = now
                     return
@@ -338,7 +361,8 @@ extension DesktopService {
                 if row.frame == last { break }
                 last = row.frame
             }
-            try t.check(s.reach, held: true)
+            try s.check(t, held: true)
+            t.dragged = false
             d.settle()
             if t.frame != d.grabbed { s.gate.invalidateLayout() }
         }
