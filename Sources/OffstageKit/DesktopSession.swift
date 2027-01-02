@@ -9,7 +9,7 @@ struct ReturnPoint: Codable, Equatable {
     let original: CGRect
     let minimized: Bool
     let display: UInt32?
-    let assigned: CGRect
+    var assigned: CGRect
     /// Opened during the task. It may have changed its size or closed since.
     var adopted: Bool?
 }
@@ -114,8 +114,10 @@ final class DesktopTarget {
     let surface: Int?
     var frame: CGRect
     var controls: [String: AXUIElement] = [:]
-    /// The pointer moved with the button down, and the window has not settled since. Its frame can be one step behind.
-    var dragged = false
+    /// Where the last reply to the agent said it is, from the corner of the task's area.
+    var told: CGPoint?
+    /// The user took this borrowed window back while the task was paused.
+    var taken = false
 
     init(element: AXUIElement, number: Int, pid: pid_t, birth: ProcessBirth, placement: String, frame: CGRect, dialog: Bool = false, surface: Int? = nil) {
         self.element = element
@@ -381,6 +383,24 @@ final class DesktopSession {
         guard let rows = rows ?? Windows.visibleWindowSnapshot(includingPanels: true), spread(rows) else { return false }
         return targets.values.contains { Windows.shown($0.number, as: $0.surface, in: rows)?.frame != $0.frame }
     }
+    /// The button went down in this window and is still down.
+    func drags(_ target: DesktopTarget) -> Bool { device?.pressed == true && pointerTarget == target.ref }
+    /// Where the agent takes this window to be. The display itself can move without a difference to it.
+    func place(_ target: DesktopTarget) -> CGPoint { CGPoint(x: target.frame.minX - initialArea.minX, y: target.frame.minY - initialArea.minY) }
+    func toldPlaces() { for target in targets.values { target.told = place(target) } }
+    /// Nobody took it away, even if a part of it is past the edge.
+    func mostlyHere(_ target: DesktopTarget, _ rows: [Int: Windows.VisibleWindow]?) -> Bool {
+        guard let frame = rows.flatMap({ Windows.shown(target.number, as: target.surface, in: $0)?.frame }) else { return false }
+        return reach.contains(CGPoint(x: frame.midX, y: frame.midY))
+    }
+    /// False for the moment in which its app and WindowServer report different places.
+    func agrees(_ target: DesktopTarget) throws -> Bool {
+        let held = drags(target)
+        do { try check(target, held: held) }
+        catch let error as DesktopError where error.code == "STALE_TARGET" && !held && stillSettling() { return false }
+        unsettled = nil
+        return true
+    }
     /// A drag keeps the place that WindowServer shows. During Mission Control that is not where the window is.
     func check(_ target: DesktopTarget, held: Bool) throws {
         if held, let rows = Windows.visibleWindowSnapshot(includingPanels: true), spread(rows),
@@ -472,8 +492,14 @@ final class DesktopSession {
         pointerTarget = nil
         manualWindow = nil
     }
-    func changeLayout(keepingMovie: Bool = false) {
-        releaseInput()
+    /// A window changed its place by itself. Keys may be down, another window may be dragged, and a movie goes on.
+    func follow(_ target: DesktopTarget, to frame: CGRect) {
+        target.frame = frame
+        if pointerTarget == target.ref { device?.follow(frame) }
+        changeLayout(keepingMovie: true, keepingInput: true)
+    }
+    func changeLayout(keepingMovie: Bool = false, keepingInput: Bool = false) {
+        if !keepingInput { releaseInput() }
         gate.invalidateLayout()
         menus.removeAll()
         for t in targets.values { t.controls.removeAll() }

@@ -912,8 +912,6 @@ struct DesktopFlowTests {
             await mac.pass(6)
             try await desk.rpc("click", on: task, ["target": target, "x": .number(x), "y": .number(y)])
             #expect(try await desk.rpc("status", on: task)["interruptions"] == 0)
-            // A click is no drag. What the app does with its window after that is not the agent's doing.
-            #expect(desk.service.sessions.values.allSatisfy { $0.targets.values.allSatisfy { !$0.dragged } })
             mac.quit(app)
             #expect(try await desk.rpc("close", on: task)["closed"] == true)
         }
@@ -1637,10 +1635,399 @@ struct DesktopFlowTests {
             let place = onScreen ? CGRect(x: 300, y: 200, width: 600, height: 400) : CGRect(x: other.minX + 50, y: other.minY + 60, width: 640, height: 420)
             try await desk.rpc("bind", on: task)
             mac.place(window, place)
+            await mac.pass(5)
+            #expect(window.frame == place)
+            #expect(try await desk.rpc("status", on: task)["reason"] == "STALE_TARGET")
             try await desk.rpc("close", on: task, fails: "CLEANUP_PENDING")
             #expect(window.frame == place)
             mac.quit(app)
             #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    enum Own: CaseIterable { case moves, grows, shrinks, grewPastTheEdge, movedPastTheEdge }
+    private func change(_ window: FakeMac.Window, _ own: Own, in area: CGRect) -> CGRect {
+        var frame = window.frame
+        switch own {
+        case .moves: frame = frame.offsetBy(dx: 80, dy: 60)
+        case .grows: frame.size = CGSize(width: frame.width + 90, height: frame.height + 70)
+        case .shrinks: frame.size = CGSize(width: frame.width - 120, height: frame.height - 80)
+        case .grewPastTheEdge: frame.size.width = area.maxX - frame.minX + 150
+        case .movedPastTheEdge: frame.origin.x = area.maxX - frame.width + 150
+        }
+        return frame
+    }
+
+    /// Many apps resize their window after a click. Only a program that the agent started itself was followed (0.10.9, reported 2027-01-02).
+    @Test(arguments: Own.allCases, [true, false]) func aWindowThatItsAppChangesStaysUsable(own: Own, borrowed: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 120, y: 90, width: 600, height: 400)
+            let app: FakeMac.App, window: FakeMac.Window, task: DesktopFields, target: DesktopValue
+            if borrowed {
+                app = mac.launch(tool)
+                window = mac.open(app, home)
+                task = try await desk.rpc("open", ["task": "loan", "window": .int(window.number)])
+                target = try #require(desk.targets(try await desk.rpc("bind", on: task)).first)
+            } else {
+                task = try await desk.rpc("open", ["task": "peer", "executable": .string(tool)].merging(area) { a, _ in a })
+                (app, window) = try desk.peer(task, tool)
+                target = try await desk.attach(task, app, window)
+            }
+            let area = try desk.area(task)
+            @MainActor func click() async throws {
+                try await desk.rpc("click", on: task, ["target": target, "x": .number(window.frame.midX - area.minX), "y": .number(window.frame.midY - area.minY)])
+            }
+            try await click()
+            let changed = change(window, own, in: area)
+            let old = window.frame
+            mac.place(window, changed)
+            // At once, with the place from before. What is there now is something else if the window moved.
+            let at: DesktopFields = ["target": target, "x": .number(old.minX + 100 - area.minX), "y": .number(old.minY + 100 - area.minY)]
+            let code = try await desk.send("click", on: task, at).code
+            #expect(code == (window.drawn.origin == old.origin ? nil : "WINDOW_MOVED"))
+            await mac.pass(4)
+            let frame = try #require(desk.targets(try await desk.rpc("windows", on: task)) == [target] ? window.drawn : nil)
+            #expect(area.contains(frame))
+            if area.contains(changed) { #expect(frame == changed) } else if borrowed { #expect(frame.size == changed.size) }
+            try await click()
+            let status = try await desk.rpc("status", on: task)
+            #expect(status["state"] == "running" && status["interruptions"] == 0)
+            if !borrowed { mac.quit(app) }
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+            if borrowed { #expect(window.drawn == home) }
+        }
+    }
+
+    /// Nobody looked after its windows while the task was paused, and no number of attempts helped.
+    @Test(arguments: [true, false]) func aTaskResumesAfterItsWindowChanged(borrowed: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 120, y: 90, width: 600, height: 400)
+            let app: FakeMac.App, window: FakeMac.Window, task: DesktopFields
+            if borrowed {
+                app = mac.launch(tool)
+                window = mac.open(app, home)
+                task = try await desk.rpc("open", ["task": "loan", "window": .int(window.number)])
+                try await desk.rpc("bind", on: task)
+            } else {
+                task = try await desk.rpc("open", ["task": "peer", "executable": .string(tool)].merging(area) { a, _ in a })
+                (app, window) = try desk.peer(task, tool)
+                try await desk.attach(task, app, window)
+            }
+            try await desk.rpc("pause", on: task)
+            mac.place(window, window.frame.offsetBy(dx: 40, dy: 30))
+            await mac.pass(1)
+            #expect(try await desk.rpc("resume", on: task)["state"] == "running")
+            await mac.pass(2)
+            #expect(try await desk.rpc("status", on: task)["interruptions"] == 1)
+            if !borrowed { mac.quit(app) }
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// The user operates the window in Offstage. A click resizes it, or the user drags it by its title bar.
+    @Test(arguments: [true, false]) func aWindowChangesWhileTheUserOperatesIt(dragged: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "peer", "executable": .string(tool)].merging(area) { a, _ in a })
+            let (app, window) = try desk.peer(task, tool)
+            try await desk.attach(task, app, window)
+            @MainActor func now() throws -> DesktopOverview { try #require(desk.service.overview.first) }
+            try await mac.finish { try await desk.service.operate(.takeOver, on: now()) }
+            @MainActor func send(_ action: VirtualInput.Action) throws { try desk.service.manualInput(action, window: window.number, on: now()) }
+            try send(.move(CGPoint(x: 200, y: 100)))
+            try send(.down)
+            if !dragged { try send(.up) }
+            for step in 1...3 {
+                var next = window.frame.offsetBy(dx: 20, dy: 10)
+                if !dragged { next.size.width += 30 }
+                mac.place(window, next)
+                // The pointer moves before WindowServer shows it, and after.
+                for pause in [0, 0.05] {
+                    await mac.pass(pause)
+                    try send(.move(CGPoint(x: 200 + 20 * step, y: 100 + 10 * step)))
+                }
+                if !dragged { try send(.down); try send(.up) }
+            }
+            if dragged {
+                await mac.pass(1)
+                var shown: CGRect?
+                desk.service.onChange = { shown = desk.service.overview.first?.layout.windows.first?.frame }
+                try send(.up)
+                let area = try desk.area(task)
+                #expect(shown == window.frame.offsetBy(dx: -area.minX, dy: -area.minY))
+                desk.service.onChange = nil
+            }
+            await mac.pass(1)
+            try send(.move(CGPoint(x: 240, y: 140)))
+            #expect(try now().manual)
+            try await mac.finish { try await desk.service.operate(.handBack, on: now()) }
+            await mac.pass(1)
+            #expect(try await desk.rpc("status", on: task)["state"] == "running")
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// A window that is partly off the display cannot be used. The user may be the one who moves it while the task is paused.
+    @Test(arguments: [true, false]) func aBorrowedWindowIsBroughtBackWhenTheTaskGoesOn(byUser: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 120, y: 90, width: 600, height: 400), app = mac.launch(tool), window = mac.open(app, home)
+            let task = try await desk.rpc("open", ["task": "loan", "window": .int(window.number)]), area = try desk.area(task)
+            try await desk.rpc("bind", on: task)
+            @MainActor func operate(_ action: DesktopService.OperatorAction) async throws {
+                let item = try #require(desk.service.overview.first)
+                try await mac.finish { try await desk.service.operate(action, on: item) }
+            }
+            if byUser { try await operate(.pause) } else { try await desk.rpc("pause", on: task) }
+            let outside = change(window, .movedPastTheEdge, in: area)
+            mac.place(window, outside)
+            await mac.pass(3)
+            #expect(window.drawn == outside)
+            if byUser {
+                // The user paused it, so the agent cannot go on and must not touch the window either.
+                try await desk.rpc("status", on: task)
+                try await desk.rpc("resume", on: task, fails: "CONTROL_REVOKED")
+                #expect(window.drawn == outside)
+            }
+            if byUser { try await operate(.handBack) } else { try await desk.rpc("resume", on: task) }
+            #expect(try await desk.rpc("status", on: task)["state"] == "running")
+            #expect(area.contains(window.drawn))
+            await mac.pass(4)
+            #expect(try await desk.rpc("status", on: task)["interruptions"] == 1)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+            #expect(window.drawn == home)
+            mac.quit(app)
+        }
+    }
+
+    /// The agent calculated with the place it knew. It hears of the new one with the refusal, and a second attempt is meant.
+    @Test func coordinatesFromBeforeAMoveAreRefusedOnce() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, app = mac.launch(tool), window = mac.open(app, CGRect(x: 120, y: 90, width: 600, height: 400))
+            let task = try await desk.rpc("open", ["task": "loan", "window": .int(window.number)]), area = try desk.area(task)
+            let target = try #require(desk.targets(try await desk.rpc("bind", on: task)).first)
+            let x = window.frame.minX - area.minX + 100, y = window.frame.minY - area.minY + 100
+            for (op, extra) in [("click", [:]), ("move", [:]), ("scroll", ["dx": 0, "dy": 20]), ("drag", ["toX": .number(x + 40), "toY": .number(y)])] as [(String, DesktopFields)] {
+                let at: DesktopFields = ["target": target, "x": .number(x), "y": .number(y)].merging(extra) { a, _ in a }
+                mac.place(window, window.frame.offsetBy(dx: 10, dy: 0))
+                await mac.pass(2)
+                // A loop in the background sends these, and the agent does not see the reply.
+                try await desk.rpc("heartbeat", on: task)
+                try await desk.rpc("progress", on: task, ["completed": 3, "total": 2], fails: "INVALID_ARGUMENT")
+                let reply = try await desk.rpc(op, on: task, at, fails: "WINDOW_MOVED")
+                #expect(reply["windows"]?.items?.first?.fields?["frame"]?.fields?["x"]?.double == Double(window.frame.minX - area.minX))
+                try await desk.rpc(op, on: task, at)
+            }
+            #expect(try await desk.rpc("status", on: task)["interruptions"] == 0)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+            mac.quit(app)
+        }
+    }
+
+    /// The user plugs in a monitor, and macOS moves the virtual display with everything on it. In the task's area nothing has moved.
+    @Test(arguments: [true, false]) func aDisplayThatMovesIsNoMoveOfTheWindow(paused: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 120, y: 90, width: 600, height: 400), app = mac.launch(tool), window = mac.open(app, home)
+            let task = try await desk.rpc("open", ["task": "loan", "window": .int(window.number)]), area = try desk.area(task)
+            let target = try #require(desk.targets(try await desk.rpc("bind", on: task)).first)
+            let inside = window.frame.offsetBy(dx: -area.minX, dy: -area.minY)
+            if paused { try await desk.rpc("pause", on: task) }
+            mac.plugIn(CGRect(x: 0, y: 2000, width: 1920, height: 1080), moving: 1920)
+            await mac.pass(6)
+            if paused { try await desk.rpc("resume", on: task) }
+            try await desk.rpc("click", on: task, ["target": target, "x": .number(inside.minX + 100), "y": .number(inside.minY + 100)])
+            #expect(window.drawn == inside.offsetBy(dx: area.minX + 1920, dy: area.minY))
+            #expect(try await desk.rpc("status", on: task)["interruptions"] == (paused ? 1 : 0))
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+            #expect(window.drawn == home)
+            mac.quit(app)
+        }
+    }
+
+    /// The user paused the task and took the window back. Plugging in a monitor must not move it again.
+    @Test func aWindowTheUserTookBackStaysWhenAMonitorIsPluggedIn() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, app = mac.launch(tool), window = mac.open(app, CGRect(x: 120, y: 90, width: 600, height: 400))
+            let task = try await desk.rpc("open", ["task": "loan", "window": .int(window.number)])
+            try await desk.rpc("bind", on: task)
+            try await desk.rpc("pause", on: task)
+            let place = CGRect(x: 300, y: 200, width: 600, height: 400)
+            mac.place(window, place)
+            await mac.pass(2)
+            mac.plugIn(CGRect(x: 0, y: 2000, width: 1920, height: 1080), moving: 1920)
+            await mac.pass(6)
+            #expect(window.drawn == place)
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// Its window is not there yet when the agent gives control back. Before it is, the user decides otherwise.
+    @Test func theUserLeavesWhileTheAgentGivesBack() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, app = mac.launch(tool), window = mac.open(app, CGRect(x: 120, y: 90, width: 600, height: 400))
+            let task = try await desk.rpc("open", ["task": "loan", "window": .int(window.number)])
+            try await desk.rpc("bind", on: task)
+            try await desk.rpc("take-over", on: task)
+            let outside = change(window, .movedPastTheEdge, in: try desk.area(task))
+            mac.hide(window)
+            await mac.pass(0.5)
+            mac.after(0.3) { MainActor.assumeIsolated { if let item = desk.service.overview.first { desk.service.leave(item) } } }
+            mac.after(0.35) { MainActor.assumeIsolated { mac.place(window, outside); mac.show(window) } }
+            try await desk.rpc("give-back", on: task, fails: "CONTROL_REVOKED")
+            await mac.pass(2)
+            #expect(window.drawn == outside)
+            mac.quit(app)
+            let item = try #require(desk.service.overview.first)
+            _ = try await mac.finish { try await desk.service.operate(.stop, on: item) }
+        }
+    }
+
+    /// When displays change, macOS sends a window back to the screen where the user last had it. That is not the user taking it back.
+    @Test(arguments: [false, true]) func aWindowThatMacOSSendsHomeComesBack(asleep: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 120, y: 90, width: 600, height: 400), app = mac.launch(tool), window = mac.open(app, home)
+            let task = try await desk.rpc("open", ["task": "loan", "window": .int(window.number)]), area = try desk.area(task)
+            let target = try #require(desk.targets(try await desk.rpc("bind", on: task)).first), inside = window.frame.offsetBy(dx: -area.minX, dy: -area.minY)
+            try await desk.rpc("pause", on: task)
+            await mac.pass(2)
+            // No window shows while the screens sleep.
+            if asleep { mac.hide(window); await mac.pass(3) }
+            mac.plugIn(CGRect(x: 0, y: 2000, width: 1920, height: 1080), moving: 1920)
+            if asleep { mac.show(window) }
+            mac.place(window, home)
+            await mac.pass(6)
+            #expect(window.drawn == inside.offsetBy(dx: area.minX + 1920, dy: area.minY))
+            try await desk.rpc("resume", on: task)
+            try await desk.rpc("click", on: task, ["target": target, "x": .number(inside.minX + 100), "y": .number(inside.minY + 100)])
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+            #expect(window.drawn == home)
+            mac.quit(app)
+        }
+    }
+
+    /// A movie of the window goes on while the task is paused, and nobody brings a borrowed window back then.
+    @Test func aMovieGoesOnWhileTheWindowReachesPastTheEdge() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, app = mac.launch(tool), window = mac.open(app, CGRect(x: 120, y: 90, width: 600, height: 400))
+            let task = try await desk.rpc("open", ["task": "loan", "window": .int(window.number)])
+            let target = try #require(desk.targets(try await desk.rpc("bind", on: task)).first)
+            try await desk.rpc("pause", on: task)
+            let session = try #require(desk.service.sessions.values.first { $0.endedAt == nil })
+            session.streamTarget = target.text
+            mac.place(window, change(window, .grewPastTheEdge, in: try desk.area(task)))
+            await mac.pass(5)
+            #expect(session.streamTarget != nil && session.gate.reason == "PAUSED")
+            // It is gone for a moment, twice. Each time counts for itself.
+            for _ in 0..<2 {
+                mac.hide(window)
+                await mac.pass(1)
+                mac.show(window)
+                await mac.pass(4)
+            }
+            #expect(session.streamTarget != nil && session.gate.reason == "PAUSED")
+            try await desk.rpc("resume", on: task)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+            mac.quit(app)
+        }
+    }
+
+    /// The agent holds a modifier key for several clicks, and the first one resizes the window.
+    @Test func keysStayDownWhenTheWindowChanges() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "peer", "executable": .string(tool)].merging(area) { a, _ in a })
+            let (app, window) = try desk.peer(task, tool), target = try await desk.attach(task, app, window)
+            app.key = window
+            try await desk.rpc("move", on: task, ["target": target, "x": 120, "y": 120])
+            try await desk.rpc("key-down", on: task, ["target": target, "code": 56])
+            for own in [Own.grows, .moves] {
+                mac.place(window, change(window, own, in: try desk.area(task)))
+                await mac.pass(2)
+                #expect(try await desk.rpc("status", on: task)["keysHeld"] == 1)
+            }
+            // The pointer is no longer where it was in the window.
+            try await desk.rpc("click", on: task, ["target": target], fails: "NOT_POSITIONED")
+            try await desk.rpc("key-up", on: task, ["target": target, "code": 56])
+            #expect(try await desk.rpc("status", on: task)["keysHeld"] == 0)
+            #expect(try await desk.rpc("status", on: task)["interruptions"] == 0)
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// The window follows the pointer for longer than it takes to look at it again.
+    @Test func aSlowDragIsNotDisturbed() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 120, y: 90, width: 600, height: 400), app = mac.launch(tool), window = mac.open(app, home)
+            let task = try await desk.rpc("open", ["task": "loan", "window": .int(window.number)]), area = try desk.area(task)
+            let target = try #require(desk.targets(try await desk.rpc("bind", on: task)).first)
+            let x = window.frame.minX - area.minX + 100, y = window.frame.minY - area.minY + 10
+            try await desk.rpc("down", on: task, ["target": target, "x": .number(x), "y": .number(y)])
+            for step in 1...3 {
+                mac.place(window, window.frame.offsetBy(dx: 20, dy: 0))
+                await mac.pass(1.5)
+                try await desk.rpc("move", on: task, ["target": target, "x": .number(x + Double(20 * step)), "y": .number(y)])
+            }
+            // It catches up with the pointer a little later.
+            mac.place(window, window.frame.offsetBy(dx: 5, dy: 0))
+            await mac.pass(1.5)
+            try await desk.rpc("up", on: task, ["target": target])
+            #expect(try await desk.rpc("status", on: task)["interruptions"] == 0)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+            #expect(window.drawn == home)
+            mac.quit(app)
+        }
+    }
+
+    /// Offstage shows the user where the windows are and takes their clicks there.
+    @Test func theUserSeesAWindowThatMovesByItself() async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac
+            let task = try await desk.rpc("open", ["task": "peer", "executable": .string(tool)].merging(area) { a, _ in a })
+            let (app, window) = try desk.peer(task, tool)
+            try await desk.attach(task, app, window)
+            for action in [DesktopService.OperatorAction.takeOver, .leave] {
+                let item = try #require(desk.service.overview.first)
+                try await mac.finish { try await desk.service.operate(action, on: item) }
+                mac.place(window, window.frame.offsetBy(dx: 30, dy: 20))
+                await mac.pass(0.5)
+                let area = try desk.area(task)
+                #expect(desk.service.overview.first?.layout.windows.first?.frame == window.frame.offsetBy(dx: -area.minX, dy: -area.minY))
+            }
+            // Mission Control shows it elsewhere for a while. That is not its place.
+            let place = desk.service.overview.first?.layout.windows.first?.frame
+            mac.spread(by: "com.apple.dock", layer: 18, to: Spread.missionControl.place)
+            await mac.pass(3)
+            #expect(desk.service.overview.first?.layout.windows.first?.frame == place)
+            mac.gather()
+            await mac.pass(4)
+            let item = try #require(desk.service.overview.first)
+            try await mac.finish { try await desk.service.operate(.handBack, on: item) }
+            #expect(try await desk.rpc("status", on: task)["state"] == "running")
+            mac.quit(app)
+            #expect(try await desk.rpc("close", on: task)["closed"] == true)
+        }
+    }
+
+    /// Offstage ends without a word and cannot go on with the task. It has to know the window again that the app or the agent has moved meanwhile.
+    @Test(arguments: [true, false]) func aBorrowedWindowThatMovedIsRecovered(dragged: Bool) async throws {
+        try await FakeDesk.run { desk in
+            let mac = desk.mac, home = CGRect(x: 120, y: 90, width: 600, height: 400), app = mac.launch(tool), window = mac.open(app, home)
+            let task = try await desk.rpc("open", ["task": "loan", "window": .int(window.number)])
+            let target = try #require(desk.targets(try await desk.rpc("bind", on: task)).first)
+            if dragged {
+                let area = try desk.area(task), x = window.frame.minX - area.minX + 100, y = window.frame.minY - area.minY + 10
+                mac.after(0.1) { MainActor.assumeIsolated { mac.place(window, window.frame.offsetBy(dx: 40, dy: 30)) } }
+                try await desk.rpc("drag", on: task, ["target": target, "x": .number(x), "y": .number(y), "toX": .number(x + 40), "toY": .number(y + 30)])
+            } else { mac.place(window, window.frame.offsetBy(dx: 40, dy: 30)) }
+            await mac.pass(2)
+            #expect(window.drawn != home)
+            desk.service.sessions = [:]
+            await mac.pass(1)
+            #expect(try await desk.rpc("recover", on: task)["restored"] == true)
+            #expect(window.drawn == home)
+            mac.quit(app)
         }
     }
 
@@ -2139,11 +2526,13 @@ struct DesktopFlowTests {
         }
     }
 
-    /// It looks like any other window to Accessibility, so a task without `--follow` never saw it. In an app of the user it is the user's.
-    @Test(arguments: [true, false]) func aFilePanelThatLeavesTheAppUsableIsADialog(borrowed: Bool) async throws {
+    enum Asker: CaseIterable { case task, agent, user }
+    /// It looks like any other window to Accessibility, so a task without `--follow` never saw it.
+    /// In an app of the user it is the user's, unless the agent just did something there.
+    @Test(arguments: Asker.allCases) func aFilePanelThatLeavesTheAppUsableIsADialog(asker: Asker) async throws {
         try await FakeDesk.run { desk in
             let mac = desk.mac
-            let app: FakeMac.App, window: FakeMac.Window, task: DesktopFields
+            let app: FakeMac.App, window: FakeMac.Window, task: DesktopFields, borrowed = asker != .task
             if borrowed {
                 app = mac.launch(tool)
                 window = mac.open(app, CGRect(x: 120, y: 90, width: 600, height: 400))
@@ -2155,12 +2544,13 @@ struct DesktopFlowTests {
                 try await desk.attach(task, app, window)
             }
             await mac.pass(5)
+            if asker == .agent { try #require(desk.service.sessions.values.first { $0.endedAt == nil }).lastInput = mac.uptime }
             let panel = mac.open(app, window.frame.insetBy(dx: 60, dy: 60))
             panel.identifier = "open-panel"
             await mac.pass(3)
             let reply = try await desk.rpc("windows", on: task)
-            #expect(Set(desk.windows(reply)) == (borrowed ? [window.number] : [window.number, panel.number]))
-            #expect(reply["windows"]?.items?.filter { $0.fields?["dialog"] == true }.count == (borrowed ? 0 : 1))
+            #expect(Set(desk.windows(reply)) == (asker == .user ? [window.number] : [window.number, panel.number]))
+            #expect(reply["windows"]?.items?.filter { $0.fields?["dialog"] == true }.count == (asker == .user ? 0 : 1))
             mac.close(panel)
             await mac.pass(3)
             #expect(desk.windows(try await desk.rpc("windows", on: task)) == [window.number])

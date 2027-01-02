@@ -128,7 +128,7 @@ extension DesktopService {
             return nil
         }
         var s = try current(item)
-        if action == .handBack { try await steady(s) }
+        if action == .handBack { try await regain(s, human: true) }
         else if action == .takeOver { _ = await waitUntil(20) { !self.holding } }
         s = try current(item)
         switch action {
@@ -195,7 +195,13 @@ extension DesktopService {
         do {
             try s.displayCheck(recorder)
             try s.checkBoundary()
-            try target.check(s.reach)
+            // A click can resize the window, and so does the user at its edge.
+            if let rows = Windows.visibleWindowSnapshot(includingPanels: true) { try track(s, rows) }
+            guard try s.agrees(target) else {
+                // The pointer moves on soon.
+                if case .move = action { return }
+                throw DesktopError("STALE_TARGET")
+            }
             if s.manualWindow != window {
                 guard s.device?.pressed != true, s.device?.keysHeld ?? 0 == 0 else { throw DesktopError("INVALID_SEQUENCE") }
                 s.releaseInput()
@@ -213,6 +219,8 @@ extension DesktopService {
             }
             try perform(action, device:device, lease:lease, session:s, manner:manner)
             updateCursor(s,target)
+            // The window may have followed the pointer.
+            if case .up = action { onChange?() }
         } catch VirtualInput.Refusal.occluded {
             // Nothing was sent, and the next one can work.
             throw Self.failure(VirtualInput.Refusal.occluded)

@@ -218,7 +218,7 @@ extension DesktopSession {
         return ReturnPoint(pid: pid, birth: birth, window: number, original: original, minimized: false, display: from, assigned: assigned, adopted: true)
     }
 
-    private func bring(_ window: AXUIElement, from frame: CGRect, to place: CGRect? = nil) {
+    func bring(_ window: AXUIElement, from frame: CGRect, to place: CGRect? = nil) {
         let target = place ?? destination(for: frame)
         // The user sees the window until this arrives, so ask nothing more.
         guard target.size != frame.size else { return AX.move(window, to: target.origin) }

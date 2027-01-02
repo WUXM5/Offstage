@@ -287,6 +287,8 @@ extension DesktopService {
             s.gate.ticket = nil
             return
         }
+        // It calculated with the old place and would hit something else. The reply has the new one, so this happens once.
+        if args["x"] != nil, args["capture"] == nil, cmd.op != "relative", !s.drags(t), t.told != s.place(t) { throw DesktopError("WINDOW_MOVED") }
         if ["click", "down", "drag"].contains(cmd.op), !s.menus.isEmpty,
            let point = args["x"] == nil ? s.pointerTarget == t.ref ? s.device?.position : nil : try coordinate(args) { try checkMenus(s, t, at: point) }
         if s.pointerTarget != t.ref {
@@ -306,7 +308,6 @@ extension DesktopService {
             if let click { manner.count = click }
             try perform(event, device:d, lease:lease, session:s, manner: manner)
             sent = true
-            if d.pressed, case .move = event { t.dragged = true }
             updateCursor(s, t)
         }
         var limit: TimeInterval?
@@ -362,7 +363,6 @@ extension DesktopService {
                 last = row.frame
             }
             try s.check(t, held: true)
-            t.dragged = false
             d.settle()
             if t.frame != d.grabbed { s.gate.invalidateLayout() }
         }

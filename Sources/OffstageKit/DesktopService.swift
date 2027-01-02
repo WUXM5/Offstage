@@ -120,7 +120,8 @@ package final class DesktopService {
         while now < end {
             let rows = Windows.visibleWindows()
             var waiting = false
-            for target in active.flatMap(\.targets.values) {
+            // When displays change, macOS can send a borrowed window back to where it came from. One that was gone before stays there.
+            for target in active.flatMap(\.targets.values) where !target.taken {
                 guard let row = rows[target.number], row.pid == target.pid, row.frame != target.frame else { continue }
                 AX.arrange(target.element, from: row.frame, to: target.frame, resizable: true)
                 waiting = true
@@ -140,6 +141,18 @@ package final class DesktopService {
         guard await waitUntil(20, { !self.holding }) else { throw DesktopError("OCCUPIED") }
     }
 
+    /// Its app may have moved the windows while the task was paused. They are no reason not to go on.
+    func regain(_ s: DesktopSession, human: Bool) async throws {
+        try await steady(s)
+        // The user may step in meanwhile.
+        let generation = s.gate.generation
+        _ = await waitUntil(1) {
+            guard s.gate.generation == generation, (try? checkResume(s, human: human)) != nil, let rows = Windows.visibleWindowSnapshot(includingPanels: true) else { return true }
+            try? track(s, rows)
+            return s.targets.values.allSatisfy { (try? $0.check(s.reach)) != nil }
+        }
+    }
+
     /// Let the app finish adapting before a command relies on its windows. One that does not answer gets the same time, and only this
     /// command waits for it.
     private func settled(_ s: DesktopSession, _ ref: String?) async {
@@ -150,7 +163,7 @@ package final class DesktopService {
             if let target, s.targets[target.number] === target, s.strays.isEmpty, (try? target.check(s.reach)) == nil,
                !FrontProcess.holdsFront(target.pid), s.gate.pending == nil {
                 do { try await scan(s) } catch { stopped(s, error); return }
-                if s.unsettled == nil, !stuck { return }
+                if s.unsettled == nil, s.strays.isEmpty, !stuck { return }
             }
             guard !s.strays.isEmpty || s.unsettled != nil || stuck else { return }
             try? await Task.sleep(for: .milliseconds(80))
@@ -347,16 +360,25 @@ package final class DesktopService {
             if displaysMoving { continue }
             confine(s)
             if locked { continue }
-            if s.gate.phase == .paused, !s.lost, s.owned, let pid = s.scopePID ?? s.pendingPID, let rows {
+            // The scans look after the windows of a running task.
+            if s.gate.phase != .running, !s.lost, let rows {
                 do {
                     try s.displayCheck(recorder)
-                    s.gather(rows) { $0 == pid || s.ownsHelper($0) }
+                    // The user may have paused it to move a window that is their own.
+                    try track(s, rows, bringing: s.gate.phase == .manual)
+                    if s.gate.phase == .paused, s.owned, let pid = s.scopePID ?? s.pendingPID { s.gather(rows) { $0 == pid || s.ownsHelper($0) } }
+                    // While the screens sleep, no window shows.
+                    for target in s.targets.values where Windows.shown(target.number, as: target.surface, in: rows) != nil {
+                        target.taken = s.gate.phase == .paused && !s.owned && !s.mostlyHere(target, rows)
+                    }
                 } catch let error as DesktopError where error.code == "DISPLAY_CHANGED" { followDisplays(); continue } catch {}
             }
-            if s.gate.phase != .running, let target = s.streamTarget {
+            if s.gate.phase != .running, let ref = s.streamTarget {
                 do {
                     try s.displayCheck(recorder)
-                    try s.target(target).check(s.reach)
+                    let target = try s.target(ref)
+                    // So it can reach past the edge until the task goes on. That is no reason to cut a movie short.
+                    if s.gate.phase == .paused, !s.owned, s.mostlyHere(target, rows) { s.unsettled = nil } else { _ = try s.agrees(target) }
                 } catch { stopped(s, error) }
             }
             guard s.gate.phase == .running || s.gate.phase == .manual else { continue }
@@ -463,6 +485,8 @@ package final class DesktopService {
                 guard let s = sessions[id] else { throw DesktopError("SESSION_NOT_FOUND") }
                 guard command.credential == s.owner, command.op != "acquire" else { throw DesktopError("NOT_AUTHORIZED") }
                 session = s
+                // A loop can send these in the background. The agent sees none of the replies.
+                defer { if !["heartbeat", "progress"].contains(command.op) { s.toldPlaces() } }
                 do {
                     let data = try await dispatch(command, session: s)
                     response.desktop = s.summary(privateDetails: true).merging(data) { _, b in b }
@@ -762,11 +786,11 @@ package final class DesktopService {
             return [:]
         case "resume", "give-back":
             guard cmd.generation == s.gate.generation else { throw DesktopError("CONTROL_REVOKED") }
-            try await steady(s)
-            guard cmd.generation == s.gate.generation else { throw DesktopError("CONTROL_REVOKED") }
             // A controller may withdraw its own handoff until a person acts.
             // A local pause, manual input or Esc leaves handback to the operator.
-            let ownHandoff = cmd.op == "give-back" && s.controllerHandoff == s.gate.generation
+            var ownHandoff: Bool { cmd.op == "give-back" && s.controllerHandoff == s.gate.generation }
+            try await regain(s, human: ownHandoff)
+            guard cmd.generation == s.gate.generation else { throw DesktopError("CONTROL_REVOKED") }
             try resume(s, human: ownHandoff)
             return [:]
         case "end-action":
@@ -888,7 +912,7 @@ package final class DesktopService {
             onChange?()
             return extra
         } catch {
-            let found = Self.failure(error), harmless = ["SYSTEM_DRAG", "APP_BUSY", "OCCLUDED", "OCCLUDED_MIDWAY", "MENU_CLOSED"].contains(found.code)
+            let found = Self.failure(error), harmless = ["SYSTEM_DRAG", "APP_BUSY", "OCCLUDED", "OCCLUDED_MIDWAY", "MENU_CLOSED", "WINDOW_MOVED"].contains(found.code)
             let excuse = harmless ? self.locked ? "SCREEN_LOCKED" : nil : excuse(s, found.code)
             // The browser can have the new window already.
             let failure = excuse.map { DesktopError(sent || cmd.op == "new-window" ? $0 + "_MIDWAY" : $0) } ?? found
@@ -902,7 +926,7 @@ package final class DesktopService {
                           "TARGET_AMBIGUOUS","UNSAFE_DIALOG","RELEASE_UNKNOWN","OUT_OF_SCOPE","PLACEMENT_FAILED","RECOVERY_WRITE_FAILED",
                           "WINDOW_ESCAPED","WINDOW_CENSUS_FAILED","BROWSER_PIPE_FAILED","BACKGROUND_LAUNCH_FAILED"]
             // After a system drag the button is up again and nothing moved. A busy app has lost nothing, and a covered one got nothing.
-            if s.gate.phase == .running && !["SYSTEM_DRAG", "APP_BUSY", "OCCLUDED", "OCCLUDED_MIDWAY", "MENU_CLOSED", "SCREEN_LOCKED", "SCREEN_LOCKED_MIDWAY", "WINDOWS_ASIDE", "WINDOWS_ASIDE_MIDWAY", "DISPLAYS_ASLEEP"].contains(failure.code) && (sent || s.device?.lease == nil && s.device != nil || unsafe.contains(failure.code) ||
+            if s.gate.phase == .running && !["SYSTEM_DRAG", "APP_BUSY", "OCCLUDED", "OCCLUDED_MIDWAY", "MENU_CLOSED", "WINDOW_MOVED", "SCREEN_LOCKED", "SCREEN_LOCKED_MIDWAY", "WINDOWS_ASIDE", "WINDOWS_ASIDE_MIDWAY", "DISPLAYS_ASLEEP"].contains(failure.code) && (sent || s.device?.lease == nil && s.device != nil || unsafe.contains(failure.code) ||
                 (cmd.op == "launch" && (s.app != nil || s.browser != nil))) {
                 interrupt(s, reason: failure.code)
             }
@@ -917,7 +941,7 @@ package final class DesktopService {
         interrupt(s, reason: "MANUAL", human: true, manual: s.gate.external == nil && s.gate.pending == nil && !s.scanning)
         guard s.gate.phase == .manual else { throw DesktopError("WAIT_FOR_QUIESCENCE") }
     }
-    func resume(_ s: DesktopSession, human: Bool) throws {
+    private func checkResume(_ s: DesktopSession, human: Bool) throws {
         guard !holding else { throw DesktopError("OCCUPIED") }
         guard s.gate.phase == .paused || s.gate.phase == .manual, !s.gate.human || human,
               s.gate.pending == nil, s.gate.external == nil, !s.scanning else { throw DesktopError("CONTROL_REVOKED") }
@@ -925,9 +949,13 @@ package final class DesktopService {
         guard !s.displaced() else { throw DesktopError("WINDOWS_ASIDE") }
         try s.displayCheck(recorder)
         try s.checkBoundary()
+        guard s.scopePID.map(FrontProcess.holdsFront) != true else { throw DesktopError("ISOLATION_BREACH") }
+    }
+    func resume(_ s: DesktopSession, human: Bool) throws {
+        try checkResume(s, human: human)
         if s.gate.phase == .manual { s.releaseInput(); try store.save(s.journal) }
-        guard s.scopePID.map(FrontProcess.holdsFront) != true, s.journal.pendingRelease == false else { throw DesktopError("ISOLATION_BREACH") }
-        for target in s.targets.values { try target.check(s.reach) }
+        guard s.journal.pendingRelease == false else { throw DesktopError("ISOLATION_BREACH") }
+        for target in s.targets.values { try target.check(s.reach); target.taken = false }
         try s.gate.resume(generation: s.gate.generation, byHuman: human)
         s.strays.forgive()
         Task { await holdBorrowed(s) }

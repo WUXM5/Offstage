@@ -216,23 +216,13 @@ extension DesktopService {
                 onChange?()
             }
         }
+        try track(s, visible)
         var candidates: [(Int, AXUIElement)] = []
         for window in windows where window.normal || dialogs.contains(window.id) {
             let id = window.id, el = window.element
             if s.strays.contains(id) { continue }
             if let target = s.targets[id] {
-                // While its edge is dragged, the window changes with every step.
-                let held = s.device?.pressed == true && s.pointerTarget == target.ref
-                // So can a drag that was cut off.
-                if gated || target.dragged, !held, let rect = AX.frame(el), rect != target.frame, s.reach.contains(rect),
-                   visible[id]?.frame == rect {
-                    s.changeLayout()
-                    target.frame = rect
-                }
-                do {
-                    try target.check(s.reach, held: held)
-                    if !held { target.dragged = false }
-                }
+                do { try target.check(s.reach, held: s.drags(target)) }
                 catch let error as DesktopError where error.code == "APP_BUSY" { return }
                 catch let error as DesktopError where error.code == "STALE_TARGET" && ProcessBirth(pid) == birth {
                     guard s.stillSettling() else { throw error }
@@ -352,6 +342,29 @@ extension DesktopService {
         guard !s.journal.pendingRelease || s.device != nil else { throw DesktopError("RELEASE_UNKNOWN") }
     }
 
+    /// The app moved or resized a window by itself. The task goes on with the window where it is now, and only what the agent measured
+    /// before is stale.
+    func track(_ s: DesktopSession, _ rows: [Int: Windows.VisibleWindow], bringing: Bool = true) throws {
+        // While its edge is dragged, the window changes with every step.
+        for target in s.targets.values where !s.drags(target) {
+            guard let frame = Windows.shown(target.number, as: target.surface, in: rows)?.frame else { continue }
+            let inside = s.reach.contains(frame)
+            // Accessibility takes longer to ask, and during Mission Control it says something else.
+            guard inside && frame == target.frame || AX.frame(target.element) == frame else { continue }
+            guard inside else {
+                // gather brings back what an app of the task moved. If a borrowed window is not here any more, somebody took it.
+                if bringing, !s.owned, s.mostlyHere(target, rows) { s.bring(target.element, from: frame) }
+                continue
+            }
+            if frame != target.frame { s.follow(target, to: frame); onChange?() }
+            // After a crash it is recognized by its place. The agent can have dragged it there, too.
+            if let i = s.journal.windows.firstIndex(where: { $0.window == target.number && $0.assigned != frame }) {
+                s.journal.windows[i].assigned = frame
+                try store.save(s.journal)
+            }
+        }
+    }
+
     private func ownedLaunch(_ s: DesktopSession) -> Bool {
         if case .launch = s.scope { return true }
         return false
@@ -369,7 +382,7 @@ extension DesktopService {
             let frames = windows.filter { $0.id != window.id }.compactMap { visible[$0.id]?.frame }
             let id = window.id, el = window.element
             // A file panel that leaves the app usable looks like any other window otherwise (26.6.2, 27.2).
-            if s.owned, ["open-panel", "save-panel"].contains(AX.value(el, kAXIdentifierAttribute, as: String.self)) {
+            if s.owned || s.adopted.contains(id), ["open-panel", "save-panel"].contains(AX.value(el, kAXIdentifierAttribute, as: String.self)) {
                 found.insert(id)
                 continue
             }

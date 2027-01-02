@@ -36,6 +36,8 @@ final class FakeMac: Mac, @unchecked Sendable {
         unowned let mac: FakeMac
         /// Its main thread is busy: Accessibility gets no answer, and WindowServer still shows its windows.
         var hangs = false
+        /// The window that has the keyboard, for tests that type.
+        weak var key: Window?
         /// It hangs after so many more answers.
         var patience: Int?
         var ended = false
@@ -329,6 +331,14 @@ final class FakeMac: Mac, @unchecked Sendable {
         after(0.7) { [self] in for window in stack { (window.drawn, window.shown) = (window.frame, !window.hidden) } }
     }
 
+    /// The user plugs in a monitor, and macOS moves the virtual displays with their windows.
+    func plugIn(_ monitor: CGRect, moving distance: CGFloat) {
+        for (id, bounds) in screens where id != Self.main {
+            for window in stack where bounds.contains(window.frame) { place(window, window.frame.offsetBy(dx: distance, dy: 0)) }
+            screens[id] = bounds.offsetBy(dx: distance, dy: 0)
+        }
+        screens[77] = monitor
+    }
     /// The app reports the new frame at once, WindowServer a moment later.
     func place(_ window: Window, _ frame: CGRect) {
         guard window.frame != frame else { return }
@@ -440,6 +450,7 @@ final class FakeMac: Mac, @unchecked Sendable {
         case .app(let app):
             switch attribute as String {
             case kAXRoleAttribute: value.pointee = kAXApplicationRole as CFString
+            case kAXFocusedWindowAttribute where app.key != nil: value.pointee = app.key?.element
             case kAXWindowsAttribute: value.pointee = (windowsGone ? [AXUIElementCreateApplication(app.pid)] : stack.filter { $0.app === app && $0.listed }.map(\.element)) as CFArray
             default: return .attributeUnsupported
             }

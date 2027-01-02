@@ -353,6 +353,12 @@ package final class VirtualInput {
         if let live = try? observe(false), area.contains(live.frame) { frame = live.frame }
     }
 
+    /// The app moved or resized the window by itself. Keys stay down, and the pointer is somewhere else in it now.
+    func follow(_ frame: CGRect) {
+        self.frame = frame
+        position = nil
+    }
+
     private func verify() throws -> Observation {
         let live = try observe(pressed)
         // Only its own gesture may change the frame. The window stays on the display.
