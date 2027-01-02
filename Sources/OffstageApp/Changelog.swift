@@ -23,6 +23,17 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 新的在前。每版一到三条：先说改了什么，再说对你有什么用，不写技术细节。
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.10.10", month: 1, day: 3, items: [
+            .init(title: L("窗口自己动了，任务接着做", "Tasks go on when a window moves by itself"),
+                  detail: L("有的应用会自己挪动窗口或改大小。Agent 借你的窗口干活时，碰到这种情况以前会停下来，再也接不上。现在接着做，你接管的时候也不会断。",
+                            "Some apps move or resize their own windows. That used to stop an agent working in a window of yours, for good. Now it goes on, and so do you when you have taken over.")),
+            .init(title: L("录像不再变短", "Recordings keep their full length"),
+                  detail: L("录 Agent 的任务时，窗口一动或改了大小，录像以前就停在那一刻。现在会录到最后。",
+                            "A recording of an agent's task used to end when its window moved or changed size. Now it goes on to the end.")),
+            .init(title: L("插拔显示器后能接着做", "Plug in a monitor, and go on"),
+                  detail: L("在 macOS 27 上，任务暂停时插拔显示器，Agent 借的窗口会跑回你的屏，任务接不上。现在窗口会回到虚拟屏。你自己拿回来的窗口不会动。",
+                            "On macOS 27, a window that an agent had borrowed went back to your screen when you plugged in a monitor during a pause, and the task couldn't go on. Now it returns to the virtual display. A window that you took back yourself stays with you.")),
+        ]),
         ReleaseNote(version: "0.10.9", month: 1, day: 2, items: [
             .init(title: L("看桌面、开调度中心，任务不会停", "Look at the desktop, and tasks go on"),
                   detail: L("你点一下墙纸看桌面，或者打开调度中心，Agent 的任务以前会停下来。现在它等你收回，再接着做。",
